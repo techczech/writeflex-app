@@ -37,5 +37,5 @@ export function readerRuntimeHashSource(): Promise<string> {
 
 /** The page's policy: the one script, this service's reader routes, same-origin images, inline styles. */
 export async function readerPageCsp(): Promise<string> {
-  return `default-src 'none'; script-src ${await readerRuntimeHashSource()}; connect-src 'self'; img-src 'self' data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`
+  return `default-src 'none'; script-src ${await readerRuntimeHashSource()}; connect-src 'self'; img-src 'self' data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors *`
 }

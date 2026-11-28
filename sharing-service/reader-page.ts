@@ -26,16 +26,15 @@ export const READER_PATH_PREFIX = '/s/'
 export const MADE_WITH_URL = 'https://writeflex.app'
 
 /** The "turned off" page's policy: it runs nothing. */
-const PAGE_CSP = "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+const PAGE_CSP = "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors *"
 /** Images may be opened on their own; an SVG opened that way runs nothing (sandbox). */
-const IMAGE_CSP = "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; frame-ancestors 'none'; sandbox"
+const IMAGE_CSP = "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; frame-ancestors *; sandbox"
 
 const READER_HEADERS: Readonly<Record<string, string>> = {
   'cache-control': 'no-store',
   'referrer-policy': 'no-referrer',
   'x-content-type-options': 'nosniff',
   'x-robots-tag': 'noindex, nofollow',
-  'x-frame-options': 'DENY',
 }
 
 export function escapeHtml(value: string): string {

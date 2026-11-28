@@ -2,7 +2,7 @@
 // Folio (docs/design/2026-10-14-sharing-reader-page/, frames read-only, folio, link-off), the
 // "Updated" line, the "Made with WriteFlex" end line, and plain text kept plain.
 import { describe, expect, test } from 'bun:test'
-import { MADE_WITH_URL, formatUpdated, linkOffResponse, readerPageResponse, renderReaderPage } from '../../sharing-service/reader-page.ts'
+import { MADE_WITH_URL, formatUpdated, imageResponse, linkOffResponse, readerPageResponse, renderReaderPage } from '../../sharing-service/reader-page.ts'
 import { parsePublishBody, type PublishBody } from '../../sharing-service/share-protocol.ts'
 
 const SAVED_AT = Date.UTC(2026, 9, 14, 8, 12)
@@ -204,6 +204,21 @@ test('contents derives nested sections from HTML, omits minor headings, and rend
   expect(page).toContain('.rp.folio[data-layout="folio"] h5.wf-heading')
   expect(page).toContain('aria-controls="folio-contents"')
   expect(page).toContain('class="current-section">Cover</span>')
+})
+
+test('reader pages, the link-off page and images allow cross-site embedding', async () => {
+  for (const method of ['GET', 'HEAD']) {
+    const responses = [
+      await readerPageResponse(renderReaderPage(folio()), method),
+      linkOffResponse(method),
+      imageResponse(new Uint8Array(), 'image/svg+xml', method),
+    ]
+    for (const response of responses) {
+      expect(response.headers.has('x-frame-options')).toBe(false)
+      expect(response.headers.get('content-security-policy')?.split('; ')).toContain('frame-ancestors *')
+    }
+    expect(responses[2].headers.get('content-security-policy')?.split('; ')).toContain('sandbox')
+  }
 })
 
 test('every served inline script is pinned by its actual CSP hash, including navigation with comments off', async () => {
