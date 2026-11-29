@@ -1,34 +1,10 @@
 import { describe, expect, test } from 'bun:test'
-import { documentAssets, documentAssetsProjected, assetStillCurrent } from '../../src/shared/scratchpad-inventory'
+import { documentAssetsProjected, assetStillCurrent } from '../../src/shared/scratchpad-inventory'
 
 const picture = '![Loop](assets/loop.png)'
-const svg = '```svg\n<svg xmlns="http://www.w3.org/2000/svg"><rect width="2" height="2"/></svg>\n```'
 const table = '| A | B |\n|---|---|\n| 1 | 2 |'
-const widget = '[Simulation: assets/demo.html]'
 
 describe('parser-aware document assets', () => {
-  test('exact payloads and positions come from the current unsaved source, excluding examples', () => {
-    const source = ['# Draft', picture, svg, table, widget, '```md\n' + picture + '\n' + widget + '\n```', '    ' + picture, '`' + widget + '`', '> ' + widget].join('\n\n')
-    const items = documentAssets('book/draft.md', source, 'live')
-    expect(items.map(item => item.kind)).toEqual(['pic', 'svg', 'table', 'widget'])
-    expect(items.map(item => item.markdown)).toEqual([picture, svg, table, widget])
-    for (const item of items) {
-      expect(source.slice(item.document!.from, item.document!.to)).toBe(item.markdown)
-      expect(item.origin.path).toBe('book/draft.md')
-      expect(item.document!.basis).toBe('live')
-      expect(assetStillCurrent(item, source)).toBe(true)
-    }
-    expect(documentAssets('book/draft.md', '# Draft\n', 'live')).toEqual([])
-    expect(assetStillCurrent(items[0], 'prefix\n' + source)).toBe(false)
-  })
-  test('fenced SVG only, exact CRLF, duplicate objects keep distinct positional identities', () => {
-    const source = picture + '\r\n\r\n' + picture + '\r\n\r\n' + svg.replaceAll('\n', '\r\n')
-    const items = documentAssets('draft.md', source, 'disk')
-    expect(items).toHaveLength(3)
-    expect(new Set(items.map(item => item.id)).size).toBe(3)
-    expect(items[2].markdown).toContain('\r\n')
-    expect(items[1].document!.line).toBe(3)
-  })
   test('projected inventory: pending deletion before identical assets keeps raw ranges, lines and payloads', () => {
     const gone = 'OLDGONE\n\n'
     const raw = gone + picture + '\n\n' + picture + '\n'
@@ -57,8 +33,5 @@ describe('parser-aware document assets', () => {
     expect(kept.map(item => item.kind)).toEqual(['table'])
     expect(kept[0].document!.from).toBe(deletedRaw.indexOf(table))
     expect(kept[0].document!.line).toBe(3)
-  })
-  test('whole-line widgets use the existing embed rule and never collect arbitrary prose', () => {
-    expect(documentAssets('d.md', 'See ' + widget + '\n\n[Embed: https://example.com]\n\n' + widget + ' words', 'live')).toEqual([])
   })
 })

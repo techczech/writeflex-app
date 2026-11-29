@@ -1,55 +1,6 @@
 import { expect, test } from 'bun:test'
 import { parsePlanLine, serialisePlanLine } from '../../src/shared/plan-line'
 
-test('parses unordered and ordered Folio outline lines with both gloss separators', () => {
-  expect(parsePlanLine('- [[Introduction]] — Set up the argument #VIGNETTE #opening')).toEqual({
-    marker: '-',
-    title: 'Introduction',
-    gloss: 'Set up the argument',
-    role: 'vignette',
-    tags: ['opening'],
-    frontMatter: false,
-  })
-  expect(parsePlanLine('1. [[Appendices]] - Supporting evidence #appendix #data-set')).toEqual({
-    marker: '1.',
-    title: 'Appendices',
-    gloss: 'Supporting evidence',
-    role: 'appendix',
-    tags: ['data-set'],
-    frontMatter: false,
-  })
-  expect(parsePlanLine('27. [[Late appendix]]')).toEqual({
-    marker: '27.',
-    title: 'Late appendix',
-    gloss: null,
-    role: 'section',
-    tags: [],
-    frontMatter: false,
-  })
-})
-
-test('uses the first separator after the closing wikilink and keeps separators inside the gloss', () => {
-  expect(parsePlanLine('* [[Methods - overview]] — First pass - with detail #methods')).toEqual({
-    marker: '*',
-    title: 'Methods - overview',
-    gloss: 'First pass - with detail',
-    role: 'section',
-    tags: ['methods'],
-    frontMatter: false,
-  })
-})
-
-test('parses a marker-only Folio outline line without adding gloss or tags', () => {
-  expect(parsePlanLine('* [[Conclusion]]')).toEqual({
-    marker: '*',
-    title: 'Conclusion',
-    gloss: null,
-    role: 'section',
-    tags: [],
-    frontMatter: false,
-  })
-})
-
 test('a #front-matter tag is kept as a fact of the line whatever role tag follows it (ADR-0046)', () => {
   expect(parsePlanLine('- [[A]] #front-matter #summary')).toEqual({ marker: '-', title: 'A', gloss: null, role: 'summary', tags: [], frontMatter: true })
   expect(parsePlanLine('- [[A]] #summary #Front-Matter #draft')).toMatchObject({ role: 'front-matter', tags: ['draft'], frontMatter: true })

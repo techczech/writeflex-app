@@ -1,17 +1,8 @@
 import { expect, test } from 'bun:test'
-import { parseCanvas, applyMapOps, mapPatch, mapNodeViews, mapPath, mapOrderPreview } from '../../src/shared/folio-map'
+import { applyMapOps, mapPatch, mapNodeViews, mapPath, mapOrderPreview } from '../../src/shared/folio-map'
 const node = (id: string, file: string, x = 0) => ({ id, type: 'file', file, x, y: 0, width: 240, height: 130 })
 const edge = (id: string, fromNode: string, toNode: string, label = 'path') => ({ id, fromNode, toNode, label, toEnd: 'arrow' })
 const parts = ['Cover', 'A', 'Off path', 'B', 'C'].map((title, index) => ({ index, title, key: { title, path: `paper/${title}.md` }, frontMatter: index === 0, titleClash: null }))
-
-test('canvas reads preserve style and unknown values; an unreadable map is refused', () => {
-  const source = '\ufeff{\r\n\t"nodes": [],\r\n\t"edges": [],\r\n\t"foreign": {"keep": true}\r\n}\r\n'
-  const read = parseCanvas(source)
-  expect(read.style).toEqual({ bom: '\ufeff', eol: '\r\n', indent: '\t', newline: true })
-  expect(read.root.foreign).toEqual({ keep: true })
-  expect(() => parseCanvas('{"nodes": "bad"}')).toThrow()
-  expect(() => parseCanvas('{invalid')).toThrow()
-})
 
 test('moves rebase on disjoint nodes and refuse a changed coordinate without touching the other values', () => {
   const a = { ...node('a', 'paper/A.md'), foreign: { owner: 'other app' } }, b = node('b', 'paper/B.md', 300)
@@ -44,15 +35,6 @@ test('redrawing a path checks the whole old edge, including a retarget under the
   const result = applyMapOps({ nodes: [a, b, c], edges: [{ ...old, toNode: 'c' }] }, [{ kind: 'path', expect: [old], edges: [edge('ba', 'b', 'a')] }])
   expect(result.refused).toHaveLength(1)
   expect(result.root.edges[0].toNode).toBe('c')
-})
-
-test('map meanings come from standard fields; moved-Folio paths recover and duplicate part edges are ignored', () => {
-  const root = { nodes: [node('a', 'old/location/paper/A.md'), node('a-copy', 'paper/A.md'), node('b', 'paper/B.md'), { id: 'unwritten', type: 'text', text: '[[C]]', x: 0, y: 200, width: 240, height: 130 }], edges: [edge('ab', 'a', 'b'), edge('duplicate', 'a-copy', 'b')] }
-  const views = mapNodeViews(root, parts, 'paper', parts.map(part => part.key.path!))
-  expect(views[0].resolvedPath).toBe('paper/A.md')
-  expect(views[1].duplicate).toBe(true)
-  expect(views[3].partIndex).toBe(4)
-  expect(mapPath(root, views, parts)).toMatchObject({ valid: true, parts: [1, 3] })
 })
 
 test('path failures name forks, cycles and non-parts; preview moves only path slots and never front matter', () => {

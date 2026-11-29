@@ -179,7 +179,7 @@ import {
   parseSkillProposeEditInput,
   type SkillsRegistry,
 } from './skills'
-import { ThreadIndex, ThreadManager } from './threads'
+import { ThreadIndex, ThreadManager, type PaletteSkillLaunch, type PaletteSkillTurn } from './threads'
 import { readSoundFile, soundPackDir } from './sound-pack'
 import { clipboardPayload, CLIPBOARD_KIND_LABELS } from './clipboard'
 import { modelRegistryDiagnostic } from './model-diagnostics'
@@ -347,21 +347,26 @@ function notifyDocumentMoved(state: WindowState, from: string, to: string): void
  * a rename before the save signal that follows it (verbs `housekeeping.rename_file` calls
  * `onFileRenamed` before it repairs and notifies), and the paths it wrote.
  */
-const folioFlushRequests = new Map<string, { sender: number; root: string; done: (saved: boolean) => void }>()
+const folioFlushRequests = new Map<string, { sender: number; done: (saved: boolean) => void }>()
 
-function prepareFolioInstructions(state: WindowState, dir: string): Promise<void> {
-  const root = state.workspace?.root
-  if (!root) return Promise.reject(new Error('Open a workspace first.'))
+function prepareFolioInstructions(
+  state: WindowState, dir: string, workspace = state.workspace, generation = state.bindGeneration,
+): Promise<void> {
+  if (!workspace) return Promise.reject(new Error('Open a workspace first.'))
+  const current = () => state.workspace === workspace && state.bindGeneration === generation
+  const workspaceChanged = () => new Error('The workspace changed while preparing Folio instructions. Try Make Folio again.')
+  if (!current()) return Promise.reject(workspaceChanged())
   return new Promise((resolve, reject) => {
     const id = randomUUID()
     const timer = setTimeout(() => finish(false), 10_000)
     const finish = (saved: boolean): void => {
       clearTimeout(timer)
       folioFlushRequests.delete(id)
-      if (saved) resolve()
+      if (!current()) reject(workspaceChanged())
+      else if (saved) resolve()
       else reject(new Error('Save any open AGENTS.md and CLAUDE.md editors before changing this Folio. The instructions could not be saved; nothing was changed.'))
     }
-    folioFlushRequests.set(id, { sender: state.window.webContents.id, root, done: finish })
+    folioFlushRequests.set(id, { sender: state.window.webContents.id, done: finish })
     sendSafe(state, 'folio:flush-requested', { id, dir })
   })
 }
@@ -444,10 +449,11 @@ function renameFollow(state: WindowState): RenameFollow {
   }
 }
 export function agentFileServices(state: WindowState): { prepareFolioInstructions: (dir: string) => Promise<void>; trashFile: (absolute: string) => Promise<void>; onFileRenamed: (from: string, to: string) => Promise<void>; onVersionHistoryChanged: () => void; notifyFilesChangedOnDisk: (paths: string[]) => void; folioVersions?: NonNullable<CapabilityServices['folioVersions']> } {
+  const { workspace, bindGeneration } = state
   return {
     ...folioVersionServices(state),
     onVersionHistoryChanged: () => sendSafe(state, 'versions:changed', null),
-    prepareFolioInstructions: (dir) => prepareFolioInstructions(state, dir),
+    prepareFolioInstructions: (dir) => prepareFolioInstructions(state, dir, workspace, bindGeneration),
     trashFile: (absolute) => shell.trashItem(absolute),
     // The agent's rename moves the Scratchpad's items with the document and tells sharing, as the app's own rename does.
     onFileRenamed: (from, to) => followAgentRename(renameFollow(state), from, to),
@@ -902,7 +908,8 @@ export function registerIpc(
     // designed notice for a thread that could not start (never a silent chat fallback).
     const threadError = state.threads?.activeBootError() ?? null
     const defaults = resolvedDefaults()
-    if (!state.agent) {
+    const agent = state.agent
+    if (!agent) {
       // A thread that CANNOT boot (missing/malformed skill), or that waits for a model choice ("ask
       // first"), still shows its history: the persisted session file is read directly, so the notice
       // arrives with the transcript, not an empty pane.
@@ -920,15 +927,15 @@ export function registerIpc(
     const { catalogue, models } = projectModels()
     return {
       available: true,
-      messages: attachTurnExecutions(state.agent.messages(), state.threads?.activeTurnRecords() ?? []),
-      suggestions: await state.agent.suggestions(),
-      pendingApprovals: state.agent.pendingApprovals(),
+      messages: attachTurnExecutions(agent.messages(), state.threads?.activeTurnRecords() ?? []),
+      suggestions: await agent.suggestions(),
+      pendingApprovals: agent.pendingApprovals(),
       model: process.env.WRITEFLEX_E2E === '1' && process.env.WRITEFLEX_E2E_AVAILABLE_MODELS === '1'
         ? record?.model ?? null // the scripted provider cannot adopt real registry models
-        : state.agent.currentModel() ?? record?.model ?? null,
+        : agent.currentModel() ?? record?.model ?? null,
       models,
       catalogue,
-      thinking: state.agent.thinkingLevel(),
+      thinking: agent.thinkingLevel(),
       defaults,
       thread,
       threadError,
@@ -1282,11 +1289,15 @@ export function registerIpc(
       const openState = allStates().find((candidate) => candidate.workspace?.root === counted.root)
       const target = openState?.workspace ?? new Workspace(counted.root)
       const saved = await setCollectionCounted(target, counted.dir, candidate?.old === true)
-      if (openState) notifyCollectionChanged(openState, [saved.file.path])
-      else {
-        invalidateCountedCollectionCache(counted.root)
-        bumpCollectionDigestRevisions(counted.root, [saved.file.path])
-        collectionRevision += 1
+      if (saved) {
+        if (openState?.workspace === target) {
+          notifyCollectionChanged(openState, [saved.file.path])
+          sendSafe(openState, 'file:changed-on-disk', [saved.file.path])
+        } else {
+          invalidateCountedCollectionCache(counted.root)
+          bumpCollectionDigestRevisions(counted.root, [saved.file.path])
+          collectionRevision += 1
+        }
       }
     }
     const currentIndex = candidate ? settings.changelog().findIndex(e => e.key === candidate.key && e.at === candidate.at && !e.reverted) : -1
@@ -1337,13 +1348,14 @@ export function registerIpc(
     const workspace = requestedRoot === current.root ? current : allStates().find((candidate) => candidate.workspace?.root === requestedRoot)?.workspace ?? new Workspace(requestedRoot)
     const dir = collectionDir(input)
     const old = await isCountedCollection(workspace, dir)
-    if (old === input.counted) return knownCountedCollections()
+    if (old === input.counted) return null
     const saved = await setCollectionCounted(workspace, dir, input.counted)
+    if (!saved) return null
     collectionRevision += 1
     await settings.set(countedSettingKey(workspace.root, dir), input.counted, `Counted Collection: ${dir ? basename(dir) : basename(workspace.root)}`)
     const openState = allStates().find((candidate) => candidate.workspace?.root === workspace.root)
     if (openState) notifyCollectionChanged(openState, [saved.file.path])
-    return knownCountedCollections()
+    return saved
   })
   ipcMain.handle('diary:session:get', (event) => stateForSender(event.sender.id).explicitSession?.state() ?? null)
   ipcMain.handle('diary:automatic-session:get', (event) => stateForSender(event.sender.id).diaryCapture?.current() != null)
@@ -1653,10 +1665,34 @@ export function registerIpc(
     await requireThreads(state).newChat()
     return agentState(state)
   })
-  ipcMain.handle('threads:open-skill', async (event, skillName: string) => {
+  ipcMain.handle('threads:open-skill', async (event, skillName: string, launch?: PaletteSkillLaunch) => {
     const state = stateForSender(event.sender.id)
-    await requireThreads(state).openSkillThread(skillName)
-    return agentState(state)
+    if (launch && state.workspace?.root !== launch.root) return null
+    const threads = requireThreads(state)
+    let run
+    if (launch?.scope) {
+      const { activeFile, activeCollectionDir, runOnFolder } = launch.scope
+      if (activeFile !== null) assertRelativeWorkspacePath(activeFile)
+      const dir = collectionDir({ dir: runOnFolder ?? activeCollectionDir })
+      const ambient = state.ambient!.get()
+      // The latest ambient IPC can still describe the previous Piece when the palette is used
+      // immediately after a tab switch. Keep selection and Folio position only for the chosen Piece.
+      if (activeFile !== (ambient.activeFile?.path ?? null) || activeFile === null) {
+        ambient.activeFile = activeFile === null ? null : { path: activeFile, title: activeFile.split('/').at(-1) ?? activeFile }
+        ambient.selection = null
+      }
+      if (ambient.activeFile) ambient.activeFile.collection = dir
+      run = { activeFile, activeCollectionDir: dir, ...(runOnFolder === undefined ? {} : { runOnFolder: dir }), ambient }
+    }
+    const opened = await threads.openSkillThread(skillName, launch ? { id: launch.id, run } : undefined)
+    if (!launch) return agentState(state)
+    const current = () => state.threads === threads && threads.paletteSkillIsCurrent(launch.id, opened.id)
+    if (!current()) return null
+    const next = await agentState(state)
+    return current() && next.thread?.id === opened.id ? next : null
+  })
+  ipcMain.handle('threads:retire-palette-skill', (event, id: string) => {
+    stateForSender(event.sender.id).threads?.retirePaletteSkill(id)
   })
   ipcMain.handle('threads:run-skill', async (event, input: { skillName: string; activeFile: string | null }) => {
     const state = stateForSender(event.sender.id)
@@ -2372,8 +2408,7 @@ export function registerIpc(
   ipcMain.handle('folio:flush-result', (event, input: { id: string; saved: boolean }) => {
     const pending = folioFlushRequests.get(input?.id)
     if (!pending || pending.sender !== event.sender.id) return
-    const state = stateForSender(event.sender.id)
-    pending.done(input.saved === true && state.workspace?.root === pending.root)
+    pending.done(input.saved === true)
   })
   ipcMain.handle('folio:create-nested', async (event, input: { dir?: string }) => {
     const state = stateForSender(event.sender.id)
@@ -3345,33 +3380,42 @@ export function registerIpc(
     state.ambient?.set(snapshot)
   })
 
-  ipcMain.handle('agent:prompt', async (event, input: { text: string; activeFile?: string | null; activeCollectionDir?: string; runOnFolder?: string }) => {
+  ipcMain.handle('agent:prompt', async (event, input: {
+    text: string; activeFile?: string | null; activeCollectionDir?: string; runOnFolder?: string; paletteSkill?: PaletteSkillTurn
+  }) => {
     const state = stateForSender(event.sender.id)
+    const threads = state.threads
+    const target = input.paletteSkill
+    const run = target && threads?.paletteSkillRun(target.id, target.threadId)
+    if (target && !run) return null
     const agent = await requireAgent(state)
-    // "Ask first": refuse before any side effect (thread naming, digest priming)...
-    state.threads?.assertMaySend(agent, state.threads.activeThreadId())
-    // An empty text is the run-as-is turn: substitute the canonical instruction (the model must
-    // ACT, not ask) — mapSessionMessages strips it, so the thread still reads as nothing said.
-    // A folder skill's launch names its folder (ticket 10), validated as a workspace-relative path.
-    if (input.text === '') {
-      const folder = input.runOnFolder === undefined ? undefined : collectionDir({ dir: input.runOnFolder })
-      input = { ...input, text: runAsIsInstruction(folder) }
-    }
+    const current = () => !target || (state.threads === threads && threads?.activeAgent() === agent
+      && threads.paletteSkillIsCurrent(target.id, target.threadId))
+    if (!current()) return null
+    const threadId = target?.threadId ?? state.threads?.activeThreadId() ?? null
+    // Ask first refuses before naming, digest preparation or dispatch.
+    state.threads?.assertMaySend(agent, threadId)
+    const activeFile = run ? run.activeFile : input.activeFile
+    const activeCollectionDir = run?.activeCollectionDir ?? collectionDir({ dir: input.activeCollectionDir })
+    const folder = run ? run.runOnFolder
+      : input.text === '' && input.runOnFolder !== undefined ? collectionDir({ dir: input.runOnFolder }) : undefined
+    const text = run || input.text === '' ? runAsIsInstruction(folder) : input.text
     // The first thing the writer says names the active thread in Recent (B1); failure is cosmetic.
-    void state.threads?.noteUserText(isRunAsIsInstruction(input.text) ? '' : input.text).catch(() => {})
+    if (!target) void state.threads?.noteUserText(isRunAsIsInstruction(text) ? '' : text).catch(() => {})
     const scripted = e2eScripts.get(event.sender.id) // only ever populated under the e2e fence above
-    const activeCollectionDir = collectionDir({ dir: input.activeCollectionDir })
     await agent.primeCollectionDigest(activeCollectionDir).catch(() => {})
-    // ...and again at the sink, after the async preparation above, through the one send gate.
+    if (!current()) return null
     const send = () => {
-      if (!scripted) return agent.prompt(input.text, input.activeFile, activeCollectionDir)
+      // Consume the automatic send before entering the agent. Later navigation leaves this turn alone.
+      if (target) threads?.retirePaletteSkill(target.id)
+      if (!scripted) return agent.prompt(text, activeFile, activeCollectionDir, run?.ambient)
       e2eScripts.delete(event.sender.id)
-      // Late binding (see agent:stub): the pending script joins THIS prompt's thread queue now.
-      const activeId = state.threads?.activeThreadId()
+      // The pending script joins this prompt's own thread queue at dispatch.
+      const activeId = target?.threadId ?? state.threads?.activeThreadId()
       if (state.e2eScriptQueues && activeId) queueForThread(state.e2eScriptQueues, activeId).push(agent.scriptedTurn(scripted.steps, scripted.reply))
-      return agent.runScriptedTurn(input.text, scripted.steps, input.activeFile, activeCollectionDir)
+      return agent.runScriptedTurn(text, scripted.steps, activeFile, activeCollectionDir, run?.ambient)
     }
-    return state.threads ? state.threads.sendGuarded(agent, state.threads.activeThreadId(), send) : send()
+    return state.threads ? state.threads.sendGuarded(agent, target?.threadId ?? state.threads.activeThreadId(), send) : send()
   })
   ipcMain.handle('agent:abort', async (event) => (await requireAgent(stateForSender(event.sender.id))).abort())
   ipcMain.handle('agent:set-model', async (event, input: { provider: string; modelId: string }) => {
@@ -3638,10 +3682,14 @@ export function registerIpc(
     const dir = collectionDir({ dir: request.dir as string | undefined })
     if (!(await isCountedCollection(workspace, dir))) return knownCountedCollections()
     const saved = await setCollectionCounted(workspace, dir, false)
+    if (!saved) return knownCountedCollections()
     collectionRevision += 1
     await settings.set(countedSettingKey(workspace.root, dir), false, `Counted Collection: ${dir ? basename(dir) : basename(workspace.root)}`)
     const openState = allStates().find((candidate) => candidate.workspace?.root === workspace.root)
-    if (openState) notifyCollectionChanged(openState, [saved.file.path])
+    if (openState) {
+      notifyCollectionChanged(openState, [saved.file.path])
+      sendSafe(openState, 'file:changed-on-disk', [saved.file.path])
+    }
     return knownCountedCollections()
   })
 
@@ -3827,6 +3875,7 @@ export async function bindWorkspace(
   if (state.syncReplicas && settings.get('workspace.watchExternalChanges') === false) configureWorkspaceWatcher(state, false)
   /** This binding is still the window's: not bound to another Collection since, and not closed. */
   const stillBound = (): boolean => state.workspace === workspace && state.bindGeneration === generation
+  const fileServices = agentFileServices(state)
   void areaImageJournal?.sweep(workspace, () => stillBound() && !state.window.isDestroyed()).then((removed) => {
     if (removed.length) void recordMainProcessDiagnostic('area-images.abandoned-removed', { root, removed })
   })
@@ -4014,7 +4063,7 @@ export async function bindWorkspace(
           onScrapsChanged: () => sendSafe(state, 'scraps:changed', null),
           checkpointFile: (path) => checkpointCreated(path),
           // Sharing ticket 04 (R-H): the agent's rename tells the publisher before any save signal.
-          ...agentFileServices(state),
+          ...fileServices,
         },
         // The window's ONE ChangeStore: staged prose edits ingest as pending agent Changes, accept/reject
         // moves their status, and each push re-lists the dock (Task 3, ADR-0011).
@@ -4025,7 +4074,9 @@ export async function bindWorkspace(
           notifyCollectionChanged(state, [path])
         },
         getCollectionRevision: (dir) => collectionDigestRevision(root, dir),
-        onTurnComplete: (paths, activeCollectionDir) => notifyCollectionChanged(state, [...paths, activeCollectionDir]),
+        onTurnComplete: (paths, activeCollectionDir) => {
+          if (stillBound()) notifyCollectionChanged(state, [...paths, activeCollectionDir])
+        },
         onTurnRecorded: async (execution): Promise<void> => manager.recordTurn(threadId, execution),
         onTurnActivity: (activity) => { if (isActiveThread()) sendSafe(state, 'agent:turn-activity', activity) },
         onTrace: (e) => { if (isActiveThread()) sendSafe(state, 'agent:trace', e) },

@@ -1,3 +1,4 @@
+import type { PaletteSkillLaunch, PaletteSkillScope } from '../../../main/threads'
 import type { EpubPreparationOptions, EpubPrepareReply } from '../../../shared/publication-export'
 import { EPUB_EXPORT_AVAILABLE, EPUB_UNAVAILABLE } from '../../../shared/epub-feature'
 import { useGitSync, GitPanel, GitMark, ProtectionMark } from '../sync/GitSync'
@@ -21,6 +22,7 @@ import { flushRoomPending } from '../folio-room-pending'
 import { addCollectionBatchToFolio, addCollectionTagsFlushed, runCollectionBatch } from './collection-bulk'
 import { setPieceStatusFlushed } from './piece-status'
 import { setFolderPieceModeFlushed } from './folder-piece-mode'
+import { setCountedCollectionFlushed } from './diary-counted'
 import { COLLECTION_PAGE_COMMANDS, dispatchCollectionPageCommand } from '../components/collection-page-commands'
 import { flushUntilClean, type CloseFlushResult } from './close-flush'
 import { researchCaptureTarget } from './research-capture-target'
@@ -713,6 +715,8 @@ type EditorJumpTarget =
   | { kind: 'match'; line: number; column: number; length: number }
 
 type FolderOpenTarget = { dir: string; restoredFolio?: true } | { focusedRow: SidebarFocusedRow | null }
+type CreatedDestination = { kind: 'document' | 'folio'; path: string }
+type CreateFollowUp = { workspace: object; destination?: CreatedDestination }
 
 type EditorJump = {
   workspace: object | null
@@ -936,9 +940,23 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
   }, [root, exampleChanges, guideWanted])
   useEffect(() => window.writeflex.onGuideShow?.(() => setGuideWanted((count) => count + 1)), [])
   const checklistProgress = useChecklistProgress(files)
+  const pendingPaletteSkill = useRef<PaletteSkillLaunch | null>(null)
+  const retirePaletteSkill = useCallback(() => {
+    const launch = pendingPaletteSkill.current
+    if (!launch) return
+    pendingPaletteSkill.current = null
+    void window.writeflex.threads.retirePaletteSkill(launch.id).catch(() => {})
+  }, [])
+  useLayoutEffect(() => {
+    if (typeof root === 'string') return retirePaletteSkill
+  }, [root, retirePaletteSkill])
   // Focus a folder (ticket 03): main owns it (per-window, survives relaunch); the tree narrows and
   // search scopes to it. Tabs are untouched — the strip keeps following the open file.
-  const { focus: folderFocus, setFocus: setFolderFocus } = useFolderFocus(root, folders)
+  const { focus: folderFocus, setFocus: setFolderFocusInWindow } = useFolderFocus(root, folders)
+  const setFolderFocus = useCallback((dir: string | null) => {
+    retirePaletteSkill()
+    setFolderFocusInWindow(dir)
+  }, [retirePaletteSkill, setFolderFocusInWindow])
   // The Board's Collection folder; declared before useTabs because the Board tab joins that folder's group.
   const [boardDir, setBoardDir] = useState('')
   // The record browser's Source and preview tab (ticket 04b): which document and widget it holds, and the last widget step to undo.
@@ -971,16 +989,25 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
   const collectionTabsInTransit = useRef(new Set<(path: string) => boolean>())
   const boardOpenRequest = useRef<object | null>(null)
   const pendingBoardOpen = useRef<{ workspace: object | null } | null>(null)
+  const createFollowUp = useRef<CreateFollowUp | null>(null)
   const retireOpenBoard = useCallback(() => {
     pendingBoardOpen.current = null
     boardOpenRequest.current = null
   }, [])
+  const queuedPlanOpen = useRef<{ workspace: object | null; dir: string | undefined; view: RoomView } | null>(null)
+  const planOpenRequest = useRef<object | null>(null)
+  const retirePlanOpen = useCallback(() => {
+    queuedPlanOpen.current = null
+    planOpenRequest.current = null
+  }, [])
   const retireBoardAndCollectionOpens = useCallback(() => {
     retireOpenBoard()
+    retirePlanOpen()
     queuedFolderOpen.current = null
     folderOpenRequest.current = null
     collectionRenameFollow.current = null
-  }, [retireOpenBoard])
+    createFollowUp.current = null
+  }, [retireOpenBoard, retirePlanOpen])
   const { tabs, active: activeTab, hydrated: tabsHydrated, pinned: pinnedTabs, recent: recentTabs, strip: stripTabs, groups: openTabGroups, open: openTab, replaceActive: replaceActiveTab, renamed: renameTab, close: closeTabInStrip, activate: activateTab, cycle: cycleTab, pin: pinTab, reorderPin: reorderPinnedTab } = useTabs(root, files, listingReady, canRestoreTabsEarly, boardDir, (path) => namingInFlight.current.has(path) || unsaved.textOf(path) !== undefined || externalDiskNoticesRef.current.get(path)?.kind === 'unavailable'
     || [...collectionTabsInTransit.current].some(keep => keep(path)), path => {
     if (path.includes('://')) return
@@ -1049,7 +1076,8 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
   const navigateFolioRoom = useCallback(() => {
     retireFolioEditorFocus()
     retireBoardAndCollectionOpens()
-  }, [retireFolioEditorFocus, retireBoardAndCollectionOpens])
+    retirePaletteSkill()
+  }, [retireFolioEditorFocus, retireBoardAndCollectionOpens, retirePaletteSkill])
   useLayoutEffect(() => {
     const yieldFocus = (event: Event) => {
       const request = pendingFolioEditorFocus.current
@@ -1088,10 +1116,11 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
   }, [root, retireScratchpadVersionOpen])
   // Retire at navigation entry points. Restoring tabs and mounting the requested room are part of arrival.
   const retireFolderOpen = useCallback(() => {
+    retirePaletteSkill()
     folioOpenNavigation.retire()
     retireScratchpadVersionOpen()
     retireBoardAndCollectionOpens()
-  }, [folioOpenNavigation, retireScratchpadVersionOpen, retireBoardAndCollectionOpens])
+  }, [folioOpenNavigation, retireScratchpadVersionOpen, retireBoardAndCollectionOpens, retirePaletteSkill])
   const [folderPieceChoices, setFolderPieceChoices] = useState<FolderPieceChoice[]>([])
   const [sidebarCollectionSummary, setSidebarCollectionSummary] = useState<{ pieceCount: number; folderPiecePaths: Set<string> } | null>(null)
   const boardSeenStatusesRef = useRef(new Set<string>())
@@ -1536,9 +1565,10 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
     setAgentConfigurationRequest((request) => ({ tick: request.tick + 1, focus }))
   }, [openRightTab])
   const requestAgentAction = useCallback((action: AgentActionRequest['action']) => {
+    if (action !== 'show-conversations') retirePaletteSkill()
     openRightTab('agent')
     setAgentActionRequest((request) => ({ tick: request.tick + 1, action }))
-  }, [openRightTab])
+  }, [openRightTab, retirePaletteSkill])
 
   // Late-bound writer-facing report for a structured main-process refusal: flash is declared below.
   const dismissFolioNoticeRef = useRef<(() => void) | null>(null)
@@ -2079,48 +2109,15 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
     }
   }, [root, tabsHydrated, startBoardOpen])
 
-  const planOpenRequest = useRef<object | null>(null)
-  /** Open the Plan. `folioDir` is the Folio's own folder (the line and title-bar button pass it: a
-   *  piece in a sub-folder can belong to a different Collection than the Folio it names). */
-  const openPlanIn = useCallback((folioDir?: string, view: RoomView = 'outline') => {
+  const [planOpenTick, setPlanOpenTick] = useState(0)
+  /** Open the Plan. A named Folio can own a Piece in a different Collection. */
+  const openPlanIn = useCallback((dir?: string, view: RoomView = 'outline') => {
+    if (root === null) return
     pendingEditorJump.current = null
     retireFolderOpen()
-    const workspace = documentWorkspaceRef.current
-    const request = {}
-    planOpenRequest.current = request
-    const isCurrent = (): boolean => planOpenRequest.current === request && documentWorkspaceRef.current === workspace
-    void (async () => {
-      const current = activeRef.current
-      const saved = !current || (await flushPaths([current])).status === 'saved'
-      if (!isCurrent() || activeRef.current !== current) return
-      if (!saved) {
-        flash('Could not save the current Piece — the Folio outline stayed closed.')
-        return
-      }
-      // The Folio the open folder or file belongs to, by main's rule (the Outline's): a part in `contents/` opens its Folio.
-      const planApi = { folioDirOf: (dir: string) => window.writeflex.readFolioDir(dir), collectionDirFor }
-      const targetDir = folioDir ?? (collectionDir !== null
-        ? await planDirFor({ folder: collectionDir }, planApi)
-        : boardActive ? await planDirFor({ folder: boardDir }, planApi)
-          : current ? await planDirFor({ file: current }, planApi)
-            : await planDirFor({ folder: activeCollectionDir }, planApi))
-      if (!isCurrent() || activeRef.current !== current) return
-      if (boardActive) {
-        const editable = lastEditablePath && tabsRef.current.includes(lastEditablePath)
-          ? lastEditablePath
-          : tabsRef.current.find((path) => !isSurfaceTabId(path)) ?? null
-        if (editable) activateTab(editable)
-        else close(BOARD_TAB_ID)
-      }
-      await window.writeflex.folioRoom.setState(targetDir, { view, split: false, ...(current ? { selected: { title: '', path: current } } : {}) }).catch(error => { console.warn('Could not remember the Folio view; opening Manage Folio anyway.', error) })
-      if (!isCurrent() || (!boardActive && activeRef.current !== current)) return
-      if (collectionDir === targetDir) window.dispatchEvent(new CustomEvent(ROOM_VIEW_EVENT, { detail: view }))
-      setSelectedFolderPiece(null)
-      setOpenPlanRequested(true)
-      setCollectionDir(targetDir)
-      void requestIdentityLinks.current(targetDir)
-    })()
-  }, [retireFolderOpen, activeCollectionDir, activateTab, boardActive, boardDir, close, collectionDir, flash, lastEditablePath, flushPaths])
+    queuedPlanOpen.current = { workspace: documentWorkspaceRef.current, dir, view }
+    setPlanOpenTick(tick => tick + 1)
+  }, [root, retireFolderOpen])
   // The palette and the Board/Collection buttons call this with no argument: the folder is then found as before.
   const openPlan = useCallback(() => openPlanIn(), [openPlanIn])
   const openFolioPlan = useCallback(() => { if (folioPlace) openPlanIn(folioPlace.dir) }, [folioPlace, openPlanIn])
@@ -2142,7 +2139,10 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
     root, boardDir, collectionDir, openPlanRequested,
     historicalView, compareView?.selection.fromId, compareView?.selection.toId, readingVersionNow, sharingPageOpen, sharesListOpen,
   ])
-  useLayoutEffect(() => () => { folderOpenRequest.current = null }, [committedFolderRoute])
+  useLayoutEffect(() => () => {
+    folderOpenRequest.current = null
+    createFollowUp.current = null
+  }, [committedFolderRoute])
   const committedSurface = useMemo(() => ({ workspace: committedFolderRoute.workspace }), [committedFolderRoute, workspaceFolioDir, roomTextPath])
   useLayoutEffect(() => () => {
     if (!folderOpenRequest.current?.followRestoredRoom) folderOpenRequest.current = null
@@ -2152,6 +2152,70 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
     const request = folderOpenRequest.current
     if (request && request.tab !== activeTab) folderOpenRequest.current = null
   }, [activeTab])
+  useLayoutEffect(() => {
+    if (typeof root === 'string') return retirePlanOpen
+  }, [root, retirePlanOpen])
+  useLayoutEffect(() => () => { planOpenRequest.current = null }, [committedSurface, activeTab])
+  useLayoutEffect(() => {
+    const pending = queuedPlanOpen.current
+    if (!pending) return
+    const workspace = documentWorkspaceRef.current
+    if (root === null || (pending.workspace !== null && pending.workspace !== workspace)) {
+      queuedPlanOpen.current = null
+      return
+    }
+    if (!tabsHydrated || !workspace) return
+
+    // Read the source after tab restoration and any route change made by the caller.
+    queuedPlanOpen.current = null
+    const { dir, view } = pending
+    const current = activeRef.current
+    const request = {}
+    planOpenRequest.current = request
+    const isCurrent = (): boolean => planOpenRequest.current === request
+      && documentWorkspaceRef.current === workspace && activeRef.current === current
+    void (async () => {
+      const saved = !current || (await flushPaths([current], isCurrent)).status === 'saved'
+      if (!isCurrent()) return
+      if (!saved) {
+        planOpenRequest.current = null
+        flash('Could not save the current Piece — the Folio outline stayed closed.')
+        return
+      }
+      // Use the same Folio lookup as the Outline, including for parts in a sub-folder.
+      const planApi = {
+        folioDirOf: window.writeflex.readFolioDir,
+        collectionDirFor: (path: string) => collectionDirFor(path, isCurrent),
+      }
+      const targetDir = dir ?? (collectionDir !== null
+        ? await planDirFor({ folder: collectionDir }, planApi)
+        : boardActive ? await planDirFor({ folder: boardDir }, planApi)
+          : current ? await planDirFor({ file: current }, planApi)
+            : await planDirFor({ folder: activeCollectionDir }, planApi))
+      if (!isCurrent()) return
+      await window.writeflex.folioRoom.setState(targetDir, {
+        view, split: false, ...(current ? { selected: { title: '', path: current } } : {}),
+      }).catch(error => {
+        if (isCurrent()) console.warn('Could not remember the Folio view; opening Manage Folio anyway.', error)
+      })
+      if (!isCurrent()) return
+
+      // Leaving the Board and updating the room are part of this arrival.
+      planOpenRequest.current = null
+      if (boardActive) {
+        const editable = lastEditablePath && tabsRef.current.includes(lastEditablePath)
+          ? lastEditablePath
+          : tabsRef.current.find((path) => !isSurfaceTabId(path)) ?? null
+        if (editable) activateTab(editable)
+        else close(BOARD_TAB_ID)
+      }
+      if (collectionDir === targetDir) window.dispatchEvent(new CustomEvent(ROOM_VIEW_EVENT, { detail: view }))
+      setSelectedFolderPiece(null)
+      setOpenPlanRequested(true)
+      setCollectionDir(targetDir)
+      void requestIdentityLinks.current(targetDir)
+    })()
+  }, [root, tabsHydrated, planOpenTick, activeCollectionDir, activateTab, boardActive, boardDir, close, collectionDir, flash, lastEditablePath, flushPaths])
   // For explicit Folio opens, a newly classified active file can also change the destination.
   const folioOpenContext = useMemo(() => ({ workspace: committedSurface.workspace, dir: openFolioDir }), [committedSurface, activeTab, openFolioDir])
   useLayoutEffect(() => {
@@ -2174,15 +2238,14 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
   }, [open, requestOutline, leftTab, leftPaneCollapsed, flash])
   const openFolioAt = useCallback((path: string) => {
     pendingEditorJump.current = null
-    retireBoardAndCollectionOpens()
+    retireFolderOpen()
     folioOpenNavigation.openAt(folioOpenContext, path, applyFolioOpen.current)
-  }, [retireBoardAndCollectionOpens, folioOpenNavigation, folioOpenContext])
+  }, [retireFolderOpen, folioOpenNavigation, folioOpenContext])
   const openFolio = useCallback(() => {
-    retireScratchpadVersionOpen()
     pendingEditorJump.current = null
-    retireBoardAndCollectionOpens()
+    retireFolderOpen()
     void folioOpenNavigation.openDefault(folioOpenContext, decision => applyFolioOpen.current(decision))
-  }, [retireBoardAndCollectionOpens, folioOpenNavigation, folioOpenContext, retireScratchpadVersionOpen])
+  }, [retireFolderOpen, folioOpenNavigation, folioOpenContext])
   // Running order from the Outline: the writes go through main by path (see main/folio-running-order.ts).
   const [folioRefreshTick, setFolioRefreshTick] = useState(0)
   // Late-bound: the reconciliation with the disk is declared below.
@@ -2561,11 +2624,12 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
   }, [open])
   const exitHistoricalView = useCallback(() => {
     if (!historicalView) return
+    retirePaletteSkill()
     returnToCurrent(historicalView)
     editorRef.current?.exitHistorical()
     setHistoricalView(null)
     flash('Returned to current document')
-  }, [historicalView, flash])
+  }, [historicalView, flash, retirePaletteSkill])
   const viewVersion = useCallback(
     (version: Version) => {
       void (async () => {
@@ -2574,6 +2638,7 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
           return
         }
         if (!hasCurrentVersion(version)) return
+        retirePaletteSkill()
         const result = await window.writeflex.versionContent({ id: version.id })
         if (!hasCurrentVersion(version) || loadedPath.current !== version.path) return
         if (!result || result.content === null) {
@@ -2592,7 +2657,7 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
         flash(`Viewing “${version.name}” read-only`)
       })()
     },
-    [active, flash, hasCurrentVersion],
+    [active, flash, hasCurrentVersion, retirePaletteSkill],
   )
   // Task 3 branches the exact live session into Reviewing and every older session into read-only recall.
   const viewSession = useCallback((session: SessionSummary): void => {
@@ -2606,6 +2671,7 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
         && (session.versionStamp === null || currentHistory()?.versions.some(version =>
           (version.versionId ?? version.snapshotId) === session.versionStamp))
       if (!canRecallSession()) return
+      retirePaletteSkill()
       if (sessionRecallKind(session, currentSessionIdForFile(path)) === 'current') {
         if (historicalView) {
           editorRef.current?.exitHistorical()
@@ -2665,7 +2731,7 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
       editorRef.current?.enterSessionRecall(path, view.displayContent, view.records)
       flash('Viewing a past session read-only')
     })()
-  }, [active, changeWriterMode, currentHistory, currentSessionIdForFile, flash, historicalView, isHistorySubjectCurrent])
+  }, [active, changeWriterMode, currentHistory, currentSessionIdForFile, flash, historicalView, isHistorySubjectCurrent, retirePaletteSkill])
   // Restore a version as the open document (Muse M2): like every editor write it replaces only the version
   // the buffer is based on. The buffer is flushed first through the guarded save (a standing notice or a
   // refusal stops the restore, and the writer is told why); the restore then carries that baseline as its
@@ -2803,6 +2869,7 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
         flash('Open a document before comparing versions.')
         return
       }
+      retirePaletteSkill()
       if (historicalView) {
         returnToCurrent(historicalView)
         editorRef.current?.exitHistorical()
@@ -2810,7 +2877,7 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
       }
       void documentCompare.open(fromId, toId)
     },
-    [active, documentCompare, flash, historicalView],
+    [active, documentCompare, flash, historicalView, retirePaletteSkill],
   )
   const closeCompareView = useCallback(() => {
     documentCompare.close()
@@ -3379,26 +3446,69 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
     })
     return () => { cancelled = true; dispose() }
   }, [listingReady, root])
-  const newPiece = useCallback(
-    async (dir: string) => {
-      try {
-        const path = await window.writeflex.createCollectionPiece(dir)
-        await refresh() // the new file must be in `files` before open() (useTabs containment contract)
-        open(path)
-      } catch {
-        flash('Could not create a new document.')
-      }
-    },
-    [refresh, open, flash],
-  )
+  const [createFollowUpTick, setCreateFollowUpTick] = useState(0)
+  const beginCreateFollowUp = useCallback((): CreateFollowUp | null => {
+    const workspace = documentWorkspaceRef.current
+    if (!workspace) return null
+    // An earlier creation may already have handed off to Manage Folio.
+    retirePlanOpen()
+    const request = { workspace }
+    createFollowUp.current = request
+    return request
+  }, [retirePlanOpen])
+  const isCurrentCreate = useCallback((request: CreateFollowUp): boolean =>
+    createFollowUp.current === request && documentWorkspaceRef.current === request.workspace, [])
+  const queueCreateFollowUp = useCallback((request: CreateFollowUp, destination: CreatedDestination) => {
+    if (!isCurrentCreate(request)) return
+    request.destination = destination
+    setCreateFollowUpTick(tick => tick + 1)
+  }, [isCurrentCreate])
+  useLayoutEffect(() => {
+    const request = createFollowUp.current
+    const destination = request?.destination
+    if (!request || !destination || !isCurrentCreate(request) || !tabsHydrated || !listingReady) return
+    const listed = destination.kind === 'document'
+      ? files.some(file => file.path === destination.path)
+      : folders.includes(destination.path)
+    if (!listed) return
+    // A refresh or notification can commit the listing. Consume before handing off to navigation.
+    createFollowUp.current = null
+    if (destination.kind === 'document') open(destination.path)
+    else openPlanIn(destination.path)
+  }, [createFollowUpTick, isCurrentCreate, tabsHydrated, listingReady, files, folders, open, openPlanIn])
+
+  const newPiece = useCallback(async (dir: string) => {
+    const request = beginCreateFollowUp()
+    if (!request) return
+    try {
+      const path = await window.writeflex.createCollectionPiece(dir)
+      if (documentWorkspaceRef.current !== request.workspace) return
+      await refresh()
+      queueCreateFollowUp(request, { kind: 'document', path })
+    } catch {
+      if (!isCurrentCreate(request)) return
+      createFollowUp.current = null
+      flash('Could not create a new document.')
+    }
+  }, [beginCreateFollowUp, isCurrentCreate, refresh, queueCreateFollowUp, flash])
 
   const startNestedFolio = useCallback((dir: string) => {
-    void window.writeflex.readFolioDir(dir).then(parent => {
+    const request = beginCreateFollowUp()
+    if (!request) return
+    void (async () => {
+      const parent = await window.writeflex.readFolioDir(dir)
+      if (!isCurrentCreate(request)) return
       if (parent !== null) throw new Error('This folder is already inside a Folio.')
-      return window.writeflex.createNestedFolio(dir)
-    }).then((child) => { refreshInBackground(); openPlanIn(child) })
-      .catch((error) => flash(humanReadableError(error, 'Could not create a new Folio.')))
-  }, [refreshInBackground, openPlanIn, flash])
+      const child = await window.writeflex.createNestedFolio(dir)
+      if (documentWorkspaceRef.current !== request.workspace) return
+      refreshInBackground()
+      queueCreateFollowUp(request, { kind: 'folio', path: child })
+    })().catch(error => {
+      if (!isCurrentCreate(request)) return
+      createFollowUp.current = null
+      flash(humanReadableError(error, 'Could not create a new Folio.'))
+    })
+  }, [beginCreateFollowUp, isCurrentCreate, refreshInBackground, queueCreateFollowUp, flash])
   const [collectionFolioParent, setCollectionFolioParent] = useState<{ dir: string; root: typeof root; folio: string | null } | null>(null)
   useEffect(() => {
     let cancelled = false
@@ -3866,24 +3976,42 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
     const timer = setInterval(() => soundsRef.current?.tickSession(), 1_000)
     return () => clearInterval(timer)
   }, [explicitSession?.id, explicitSession?.status, explicitSession?.durationMs, explicitSession?.tick])
-  const [contextCounted, setContextCounted] = useState(false)
+  const countedContext = useMemo(() => ({ root, dir: folderPieceContextDir }), [root, folderPieceContextDir])
+  const countedContextNow = useRef(countedContext)
+  useLayoutEffect(() => { countedContextNow.current = countedContext }, [countedContext])
+  const [countedReading, setCountedReading] = useState<{ context: typeof countedContext; counted: boolean } | null>(null)
+  const contextCounted = countedReading?.context === countedContext && countedReading.counted
+  const [countedRefresh, refreshCounted] = useState(0)
   useEffect(() => {
-    if (folderPieceContextDir === null || !root) { setContextCounted(false); return }
+    if (folderPieceContextDir === null || !root) return
     let cancelled = false
-    void window.writeflex.diary.isCounted(folderPieceContextDir).then((value) => {
-      if (!cancelled) setContextCounted(value)
-    }).catch(() => { if (!cancelled) setContextCounted(false) })
+    void window.writeflex.diary.isCounted(folderPieceContextDir).then((counted) => {
+      if (!cancelled) setCountedReading({ context: countedContext, counted })
+    }).catch(() => { if (!cancelled) setCountedReading(null) })
     return () => { cancelled = true }
-  }, [folderPieceContextDir, root, files])
+  }, [countedContext, countedRefresh, folderPieceContextDir, root, files])
   const toggleCountedCollection = useCallback(() => {
-    if (folderPieceContextDir === null) return
+    const workspace = documentWorkspaceRef.current
+    if (folderPieceContextDir === null || !root || !workspace) return
     const next = !contextCounted
-    void window.writeflex.diary.setCounted(folderPieceContextDir, next).then(() => {
-      setContextCounted(next)
-      settings.refresh()
-      flash(next ? 'Collection counts toward the Diary' : 'Collection no longer counts toward the Diary')
-    }).catch((error: unknown) => flash(humanReadableError(error, 'Could not change the Counted Collection mark.')))
-  }, [contextCounted, flash, folderPieceContextDir, settings])
+    const isCurrentWorkspace = () => documentWorkspaceRef.current === workspace
+    void setCountedCollectionFlushed(owner, window.writeflex.diary.setCounted, root, folderPieceContextDir, next, isCurrentWorkspace)
+      .then((result) => {
+        if (!result || !isCurrentWorkspace()) return
+        const { path, outcome } = result
+        if (outcome?.kind === 'moved') {
+          cancelAutosaveFor(path)
+          raiseExternalDiskNotice(path, { kind: 'changed', dirty: true, diskText: outcome.diskText })
+        }
+        settings.refresh()
+        if (countedContextNow.current !== countedContext) return
+        refreshCounted((revision) => revision + 1)
+        flash(next ? 'Collection counts toward the Diary' : 'Collection no longer counts toward the Diary')
+      })
+      .catch((error: unknown) => {
+        if (countedContextNow.current === countedContext) flash(humanReadableError(error, 'Could not change the Counted Collection mark.'))
+      })
+  }, [contextCounted, countedContext, root, folderPieceContextDir, owner, cancelAutosaveFor, raiseExternalDiskNotice, flash, settings])
   /**
    * Show or hide the Room. Opening it also collapses the left and right panes (ADR-0036): they compete
    * with the Room for the same width, and the user opened the Room to read.
@@ -3893,6 +4021,7 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
    * Only a deliberate open collapses; the Room always starts closed on launch.
    */
   const setReadingRoomVisibility = useCallback((open: boolean): void => {
+    if (readingRoomVisibility.current !== open) retirePaletteSkill()
     readingRoomVisibility.current = open
     if (open) {
       collapseLeftPane()
@@ -3912,7 +4041,7 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
       readingRoomClosing.current = null
       flash(error instanceof Error ? error.message : String(error))
     })
-  }, [collapseLeftPane, collapseRightPane, flash])
+  }, [collapseLeftPane, collapseRightPane, flash, retirePaletteSkill])
 
   /** Search the Shelf: open the Room if it is closed, then raise the Shelf inside it. */
   const searchTheShelf = useCallback((): void => {
@@ -4460,11 +4589,12 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
   }, [openPlanIn])
   const openSharingPage = useCallback(() => {
     if (!sharablePiece) { flash('Open a piece to share it.'); return }
+    retirePaletteSkill()
     closeOverlay()
     setSharingSetupOpen(false)
     setSharesListOpen(false)
     setSharingPageOpen(true)
-  }, [sharablePiece, closeOverlay, flash])
+  }, [sharablePiece, closeOverlay, flash, retirePaletteSkill])
   const closeSharingPage = useCallback(() => {
     setSharingPageOpen(false)
     focusEditor()
@@ -4472,11 +4602,12 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
   /** Ticket 10: the Shares list of the Workspace open in this window (the collection row's Shares, the page's switch, the palette). */
   const openSharesList = useCallback(() => {
     if (typeof root !== 'string' || root === '') { flash('Open a collection to see its links.'); return }
+    retirePaletteSkill()
     closeOverlay()
     setSharingSetupOpen(false)
     setSharingPageOpen(false)
     setSharesListOpen(true)
-  }, [root, closeOverlay, flash])
+  }, [root, closeOverlay, flash, retirePaletteSkill])
   const closeSharesList = useCallback(() => {
     setSharesListOpen(false)
     focusEditor()
@@ -4932,22 +5063,24 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
   // Folio versions ticket 07: Open Folio Version Read-only opens the version the Versions tab shows. From any other tab it takes the writer to the Versions tab to choose one.
   const versionRead = useAnyVersionRead()
   const openFolioVersionReadOnly = useCallback(() => {
+    retirePaletteSkill()
     retireScratchpadVersionOpen()
     const detail = { handled: false }
     window.dispatchEvent(new CustomEvent(OPEN_READ_ONLY_EVENT, { detail }))
     if (detail.handled) return
     window.dispatchEvent(new CustomEvent(ROOM_VIEW_EVENT, { detail: 'versions' }))
     flash('Choose a Folio version in the Versions tab, then open it read-only.')
-  }, [flash, retireScratchpadVersionOpen])
+  }, [flash, retirePaletteSkill, retireScratchpadVersionOpen])
   // Ticket 08: Compare Folio Versions… compares the version the Versions tab shows with the working draft; from another tab it takes the writer there to choose.
   const openFolioVersionCompare = useCallback(() => {
+    retirePaletteSkill()
     retireScratchpadVersionOpen()
     const detail = { handled: false }
     window.dispatchEvent(new CustomEvent(OPEN_COMPARE_EVENT, { detail }))
     if (detail.handled) return
     window.dispatchEvent(new CustomEvent(ROOM_VIEW_EVENT, { detail: 'versions' }))
     flash('Choose a Folio version in the Versions tab, then compare it.')
-  }, [flash, retireScratchpadVersionOpen])
+  }, [flash, retirePaletteSkill, retireScratchpadVersionOpen])
   // Ticket 11: Export This Folio Version… and Mark Version as Sent… act on the version open read-only, else the one the Versions tab shows; from another tab they take the writer there to choose.
   const openFolioVersionExport = useCallback(() => {
     const detail = { handled: false }
@@ -5006,6 +5139,7 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
   const openFolioVersionsTab = useCallback((): void => {
     const dir = cueDir
     if (dir === null) return
+    retirePaletteSkill()
     retireScratchpadVersionOpen()
     retireBoardAndCollectionOpens()
     void (async () => {
@@ -5015,7 +5149,7 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
       setOpenPlanRequested(true)
       setCollectionDir(dir)
     })()
-  }, [retireBoardAndCollectionOpens, cueDir, collectionDir, retireScratchpadVersionOpen])
+  }, [retireBoardAndCollectionOpens, cueDir, collectionDir, retirePaletteSkill, retireScratchpadVersionOpen])
   // Ticket 10: where the status line is and which folder this window is bound to, for sending a copy of a saved version's text to the Scratchpad.
   const rootNow = useRef<string | null>(null)
   rootNow.current = typeof root === 'string' && root !== '' ? root : null
@@ -5137,75 +5271,67 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
     },
     [closeOverlay, focusComposer],
   )
-  /** A folder skill starts on a folder (ticket 10): open its thread in view and fire the run there. */
-  const runSkillOnFolder = useCallback((name: string, dir: string) => {
-    closeOverlay()
+  const { replaceState: adoptSkillThread, promptPaletteSkill } = agent
+  const launchPaletteSkill = useCallback(async (name: string, scope?: PaletteSkillScope) => {
+    if (typeof root !== 'string') return
+    retirePaletteSkill()
+    const launch = { id: crypto.randomUUID(), root, scope }
+    pendingPaletteSkill.current = launch
     openRightTab('agent')
-    void window.writeflex.threads.openSkill(name).then((next) => {
-      agent.replaceState(next)
-      agent.promptAsIsOnFolder(dir)
-    }).catch((error) => {
-      setSkillToast({
-        kind: 'error',
-        skillName: name,
-        details: error instanceof Error ? error.message : String(error),
-      })
-    })
-  }, [agent, closeOverlay, openRightTab])
-  const helpWithReport = useCallback((dir: string) => runSkillOnFolder(REPORT_SKILL, dir), [runSkillOnFolder])
+    try {
+      const next = await window.writeflex.threads.openPaletteSkill(name, launch)
+      if (pendingPaletteSkill.current !== launch || !next?.thread) return
+      if (!scope || next.modelChoice) {
+        retirePaletteSkill()
+        adoptSkillThread(next)
+        if (!next.modelChoice) focusComposer()
+        return
+      }
+      adoptSkillThread(next)
+      if (next.threadError) throw new Error(next.threadError)
+      // Keep the request cancellable while main prepares the turn. Main consumes it at dispatch.
+      await promptPaletteSkill({ id: launch.id, threadId: next.thread.id }, scope)
+    } catch (error) {
+      if (pendingPaletteSkill.current !== launch) return
+      setSkillToast({ kind: 'error', skillName: name, details: error instanceof Error ? error.message : String(error) })
+    } finally {
+      if (pendingPaletteSkill.current === launch) retirePaletteSkill()
+    }
+  }, [adoptSkillThread, focusComposer, openRightTab, promptPaletteSkill, retirePaletteSkill, root])
+  /** A folder command starts on the folder named by its menu or Folio outline. */
+  const helpWithReport = useCallback((dir: string) => {
+    closeOverlay()
+    void launchPaletteSkill(REPORT_SKILL, { activeFile: null, activeCollectionDir: dir, runOnFolder: dir })
+  }, [closeOverlay, launchPaletteSkill])
   const runPaletteSkill = useCallback((name: string) => {
     closePalette()
     const skill = paletteSkills.find((entry) => entry.name === name)
-    const launch = skillLaunchTarget(skill, skillDisplayName(skill ?? name), { activeFile: active, focusedFolder: folderFocus?.path ?? null })
+    const activeFile = collectionDir === null || roomTextPath === active ? active : null
+    const launch = skillLaunchTarget(skill, skillDisplayName(skill ?? name), { activeFile, focusedFolder: folderFocus?.path ?? null })
     if (launch.kind === 'refused') {
-      setSkillToast({
-        kind: 'error',
-        skillName: name,
-        details: launch.message,
-      })
+      setSkillToast({ kind: 'error', skillName: name, details: launch.message })
       flash(launch.message)
       return
     }
-    if (launch.kind === 'folder') {
-      runSkillOnFolder(name, launch.dir)
-      return
-    }
-    // usability review verdict (skills-gate4-070 item 6): a run must be WATCHABLE — open the thread and
-    // fire in view; no background thread whose only signal is a late toast.
-    openRightTab('agent')
-    void window.writeflex.threads.openSkill(name).then((next) => {
-      agent.replaceState(next)
-      agent.promptAsIs()
-    }).catch((error) => {
-      setSkillToast({
-        kind: 'error',
-        skillName: name,
-        details: error instanceof Error ? error.message : String(error),
-      })
-    })
-  }, [active, agent, closePalette, flash, folderFocus, openRightTab, paletteSkills, runSkillOnFolder])
+    const pieceCollectionDir = activeFile === null ? shownCollectionDir ?? ''
+      : activeCollectionPath === activeFile ? activeCollectionDir : activeParentDir
+    const scope = launch.kind === 'folder'
+      ? { activeFile: null, activeCollectionDir: launch.dir, runOnFolder: launch.dir }
+      : { activeFile, activeCollectionDir: pieceCollectionDir }
+    void launchPaletteSkill(name, scope)
+  }, [active, activeCollectionDir, activeCollectionPath, activeParentDir, closePalette, collectionDir, flash, folderFocus, launchPaletteSkill, paletteSkills, roomTextPath, shownCollectionDir])
   const openPaletteSkill = useCallback((name: string) => {
-    // The thread, not the editor, is the destination after this overlay closes.
     closeOverlay()
-    openRightTab('agent')
-    void window.writeflex.threads.openSkill(name).then((next) => {
-      agent.replaceState(next)
-      focusComposer()
-    }).catch((error) => {
-      setSkillToast({
-        kind: 'error',
-        skillName: name,
-        details: error instanceof Error ? error.message : String(error),
-      })
-    })
-  }, [agent, closeOverlay, focusComposer, openRightTab])
+    void launchPaletteSkill(name)
+  }, [closeOverlay, launchPaletteSkill])
   const manageSkillsFromPalette = useCallback(() => {
     openSkillsManager()
   }, [openSkillsManager])
   const closeAgentPanel = useCallback(() => {
+    retirePaletteSkill()
     collapseRightPane()
     focusEditor()
-  }, [collapseRightPane, focusEditor])
+  }, [collapseRightPane, focusEditor, retirePaletteSkill])
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent): void {
@@ -6479,8 +6605,13 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
     window.addEventListener('keydown', onKeyDown, true)
     // From here keys reach this listener; a chord pressed before it existed waits for the saved shortcuts.
     stopHoldingEarlyChords()
-    return () => window.removeEventListener('keydown', onKeyDown, true)
-  }, [overlayActive, overlayOpenRef, shortcutOverrides, collectionDir, configureActionBarOpen])
+    const e2e = window.writeflex.e2eEnabled ? window.__writeflexE2E : undefined
+    if (e2e && settingsLoaded && appChordIndexRef.current.size > 0) e2e.appShortcutsReady = true
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true)
+      if (e2e) delete e2e.appShortcutsReady
+    }
+  }, [overlayActive, overlayOpenRef, shortcutOverrides, collectionDir, configureActionBarOpen, settingsLoaded])
   // A chord pressed before the app listened (early-chords.ts), decided once the saved shortcuts have
   // loaded and the workspace is known: only a command that opens a surface and is safe to run late, as
   // bound now, with a handler. None runs on the start screen.
@@ -6934,6 +7065,7 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
   // still here afterwards, the switch did not happen: another window shows the root (focused), the
   // folder is busy, the dialog was cancelled, or the close was kept open (a write failed).
   const switchToRoot = useCallback(async (target: RootSwitchTarget): Promise<void> => {
+    retirePaletteSkill()
     cancelPendingExport()
     try {
       const result = await window.writeflex.switchRoot(target)
@@ -6943,7 +7075,7 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
     } catch (error) {
       flash(humanReadableError(error, 'WriteFlex could not open that folder.'))
     }
-  }, [flash, cancelPendingExport])
+  }, [flash, cancelPendingExport, retirePaletteSkill])
   const chooseFromSwitcher = useCallback((choice: SwitcherChoice) => {
     if (choice.kind === 'root') void switchToRoot({ root: choice.root })
     else if (choice.kind === 'open-folder') void switchToRoot({ dialog: true })
@@ -7889,7 +8021,7 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
   const requestEditorJump = useCallback((path: string, target: EditorJumpTarget, room: string | null = null) => {
     if (alternateReader || anyVersionRead()) return
     if (room === null) open(path)
-    else retireBoardAndCollectionOpens()
+    else navigateFolioRoom()
     const jump: EditorJump = { workspace: documentWorkspaceRef.current, path, fromTab: activeTab, room, target }
     pendingEditorJump.current = jump
     setEditorJumpTick(tick => tick + 1)
@@ -7900,7 +8032,7 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
       }
       window.dispatchEvent(new CustomEvent<RoomViewCommand>(ROOM_VIEW_EVENT, { detail: { path, owner } }))
     }
-  }, [activeTab, alternateReader, open, retireBoardAndCollectionOpens])
+  }, [activeTab, alternateReader, open, navigateFolioRoom])
   const jumpToFileLine = useCallback((file: string, line: number) => {
     requestEditorJump(file, { kind: 'line', line })
   }, [requestEditorJump])
@@ -9548,6 +9680,7 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
                     onOpenDigestPiece={open}
                     onManageSkills={openSkillsManager}
                     onRunFolderSkill={runPaletteSkill}
+                    onConversationChoice={retirePaletteSkill}
                     onOpenAccountSettings={(page) => openSettings(page ?? 'sec-account')}
                     onShowSkillToast={setSkillToast}
                     onOpenReviewing={reviewSkillChanges}

@@ -425,6 +425,39 @@ for (const value of scalarRoundTrips) {
   }
 }
 
+// Use literal expected bytes. Asking the same fence detector for the body's bounds in the
+// assertion could make the writer and the oracle agree on the wrong block.
+for (const eol of ['\n', '\r\n'] as const) {
+  const ending = eol === '\n' ? 'LF' : 'CRLF'
+  const newBlock = `---${eol}purpose: essay${eol}---${eol}${eol}`
+  for (const [name, body] of [
+    ['bare prose', ['Plain text with a colon: not frontmatter.', '', '# Body', '', 'Last line.']],
+    ['mid-document rule', ['Intro paragraph.', '', '---', '', 'Section after a thematic break.', '']],
+    ['unclosed opening rule', ['---', '', 'Just content, no closing fence.', '']],
+  ] as const) {
+    test(`frontmatter write boundary: ${name} (${ending})`, () => {
+      const input = body.join(eol)
+      expect(setFrontmatterKeys(input, { purpose: 'essay' }, 'boundary.md')).toBe(newBlock + input)
+    })
+  }
+
+  test(`frontmatter write boundary: BOM-prefixed block (${ending})`, () => {
+    const body = ['# Abstract', '', '---', '', 'Notes stay.', ''].join(eol)
+    const header = ['\uFEFF---', 'title: Windows-authored abstract', 'tags: [gardening]'].join(eol)
+    const closing = eol + '---' + eol + eol + body
+    expect(setFrontmatterKeys(header + closing, { purpose: 'essay' }, 'windows.md'))
+      .toBe(header + eol + 'purpose: essay' + closing)
+  })
+
+  test(`frontmatter write boundary: fenced junk is refused (${ending})`, () => {
+    const input = documentFor('title: Good\nthis line has no colon and is junk\nstatus: draft', eol)
+    let output = input
+    expect(() => { output = setFrontmatterKeys(input, { purpose: 'essay' }, 'junk.md') })
+      .toThrow(/junk\.md.*line 3 reads .*this line has no colon and is junk/)
+    expect(output).toBe(input)
+  })
+}
+
 for (const eol of ['\n', '\r\n'] as const) {
   test(`removing the last key refuses to strand a comment-only frontmatter block (${eol === '\n' ? 'LF' : 'CRLF'})`, () => {
     const body = `# Body${eol}${eol}Body stays.${eol}`

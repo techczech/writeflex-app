@@ -41,44 +41,43 @@ const cut = async (origin: string, markdown: string): Promise<string> => {
   return item.id
 }
 
-describe('one listing for the old readers', () => {
-  test('legacy scraps then waiting lossless items; exact Markdown; rejected and put-back items left out', async () => {
-    const waiting = await cut('essay.md', RICH)
-    const rejected = await cut('essay.md', 'Rejected.')
-    await store.setStatus([rejected], 'rejected')
-    const placed = await cut('essay.md', 'Put back.')
-    configureScratchpadHolders(() => [7])
-    await store.recordUse(placed, { useId: 'u_back0001', path: 'essay.md', mode: 'put-back', holder: scratchpadHolder(7) })
-    const listing = await listScrapsWithScratchpad(ws, scraps)
-    expect(listing.map((s) => [s.source, s.id.startsWith('p_') ? 'p_' : s.id, s.text, s.expandTrigger ?? null])).toEqual([
-      ['legacy', 's_a', 'Kind regards,\nDominik', 'sig'],
-      ['lossless', 'p_', RICH, null],
-    ])
-    expect(listing[1]).toMatchObject({ id: waiting, origin: 'essay.md', how: 'cut', done: false })
-    expect(await readFile(join(root, 'scraps', 'essay-SCRAPS.md'), 'utf8')).toBe(LEGACY)
-  })
+test('waiting offcuts agree across the scraps list, piece drawers and Board', async () => {
+  const legacy = '## s_today {today}\nToday is [date].\n'
+  await writeFile(join(root, 'scraps', 'essay-SCRAPS.md'), legacy, 'utf8')
+  const waiting = await cut('essay.md', RICH)
+  const other = await cut('other.md', 'From the other one.')
+  const rejected = await cut('essay.md', 'Rejected.')
+  await store.setStatus([rejected], 'rejected')
+  const placed = await cut('essay.md', 'Put back.')
+  configureScratchpadHolders(() => [7])
+  await store.recordUse(placed, { useId: 'u_back0001', path: 'essay.md', mode: 'put-back', holder: scratchpadHolder(7) })
 
-  test('an origin filter applies to both kinds', async () => {
-    await cut('other.md', 'From the other one.')
-    expect((await listScrapsWithScratchpad(ws, scraps, { origin: 'other.md' })).map((s) => s.text)).toEqual(['From the other one.'])
-    expect((await listScrapsWithScratchpad(ws, scraps, { origin: 'essay.md' })).map((s) => s.source)).toEqual(['legacy'])
-  })
+  const listing = await listScrapsWithScratchpad(ws, scraps)
+  expect(listing).toHaveLength(3)
+  expect(listing[0]).toMatchObject({ source: 'legacy', id: 's_today', text: 'Today is [date].', expandTrigger: 'today' })
+  const waitingScrap = listing.find(s => s.id === waiting)
+  expect(waitingScrap).toMatchObject({ source: 'lossless', text: RICH, origin: 'essay.md', how: 'cut', done: false })
+  expect(waitingScrap?.expandTrigger).toBeUndefined()
+  expect(listing.find(s => s.id === other)).toMatchObject({ source: 'lossless', text: 'From the other one.', origin: 'other.md' })
+
+  const result = await evaluateCollectionQuery(ws, '', '')
+  if (!result.ok) throw new Error(result.error)
+  for (const [origin, ids] of [['essay.md', ['s_today', waiting]], ['other.md', [other]]] as const) {
+    expect((await listScrapsWithScratchpad(ws, scraps, { origin })).map(s => s.id)).toEqual(ids)
+    const piece = result.rows.find(row => row.path === origin)!
+    expect(piece.scrapCount).toBe(ids.length)
+    expect(piece.drawer?.scraps.map(scrap => scrap.id)).toEqual(ids)
+  }
+  const [first, ...lossless] = boardOffcuts(result.rows)
+  expect(first).toMatchObject({ id: 's_today', origin: 'essay.md', text: 'Today is [date].' })
+  expect(lossless.sort((a, b) => a.origin.localeCompare(b.origin)).map(o => [o.source, o.id, o.origin, o.text])).toEqual([
+    ['lossless', waiting, 'essay.md', RICH],
+    ['lossless', other, 'other.md', 'From the other one.'],
+  ])
+  expect(await readFile(join(root, 'scraps', 'essay-SCRAPS.md'), 'utf8')).toBe(legacy)
 })
 
 describe('the Board', () => {
-  test('a new cut counts for its piece, sits in its drawer, and is listed in the Offcuts column after the scraps files', async () => {
-    const id = await cut('essay.md', RICH)
-    const result = await evaluateCollectionQuery(ws, '', '')
-    if (!result.ok) throw new Error(result.error)
-    const essay = result.rows.find((row) => row.path === 'essay.md')!
-    expect(essay.scrapCount).toBe(2)
-    expect(essay.drawer?.scraps.map((s) => s.id)).toEqual(['s_a', id])
-    expect(boardOffcuts(result.rows).map((o) => [o.source ?? 'legacy', o.id === id ? 'new' : o.id, o.origin, o.text])).toEqual([
-      ['legacy', 's_a', 'essay.md', 'Kind regards,\nDominik'],
-      ['lossless', 'new', 'essay.md', RICH],
-    ])
-  })
-
   test('ticket 04 (P4 copy): a lossless offcut promotes with its exact payload quoted; recording the copy RETAINS the candidate in every listing', async () => {
     const id = await cut('essay.md', RICH)
     const plan = await prepareOffcutPromotion(ws, { dir: '', scrapsPath: '', scrapId: id, name: 'An idea' })

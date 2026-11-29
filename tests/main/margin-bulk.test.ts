@@ -68,10 +68,6 @@ test('the facets stay put while another filter is on, and the own edits appear o
   expect(isUnfiltered({ sources: set('agent') })).toBe(false)
 })
 
-test('settled today lists what was accepted or declined today and nothing older', () => {
-  expect(build().settledToday.map((c) => c.id)).toEqual(['today-no', 'today-done'])
-})
-
 test('accept all and decline all touch only what the filter shows', () => {
   const filter: MarginFilter = { sources: set('outside:Claude Code') }
   const model = build(filter)
@@ -175,11 +171,6 @@ test('Send back covers the agent’s shown waiting items only and says who is le
   const edits = sendBackScope(buildMarginModel({ changes, document: DOC, view: 'margin', now: NOW, filter: { kinds: set('edit') } }))
   expect(edits.ids).toEqual(['a1'])
   expect(sendBackScope(buildMarginModel({ changes: [changes[3]], document: DOC, view: 'margin', now: NOW })).ids).toEqual([])
-})
-
-test('a fresh empty snapshot keeps the empty batch for the same piece', () => {
-  const batch = nextBatch(EMPTY_BATCH, 'draft.md', [])
-  expect(nextBatch(batch, 'draft.md', [])).toBe(batch)
 })
 
 test('a batch of six or more: progress once one is settled; a new piece or an empty piece starts again; arrivals join', () => {

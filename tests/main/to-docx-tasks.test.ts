@@ -1,11 +1,20 @@
-import { expect, test } from 'bun:test'
+import { afterEach, beforeEach, expect, test } from 'bun:test'
 // jszip is the zip library `docx` itself packs with; reading the package back is the honest check.
 import JSZip from 'jszip'
-import { toDocx } from '../../src/shared/markdown/to-docx'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { exportDocument } from '../../src/main/export'
+import { Workspace } from '../../src/main/workspace'
+
+let root: string
+beforeEach(async () => { root = await mkdtemp(join(tmpdir(), 'wf-export-word-tasks-')) })
+afterEach(async () => { await rm(root, { recursive: true, force: true }) })
 
 async function documentXml(markdown: string): Promise<string> {
-  const { buffer } = await toDocx(markdown)
-  const zip = await JSZip.loadAsync(buffer)
+  await writeFile(join(root, 'draft.md'), markdown)
+  const output = await exportDocument(new Workspace(root), { path: 'draft.md', format: 'docx', target: join(root, 'draft.docx') })
+  const zip = await JSZip.loadAsync(await readFile(output.target))
   return zip.file('word/document.xml')!.async('string')
 }
 
@@ -13,7 +22,7 @@ function paragraphs(xml: string): string[] {
   return xml.match(/<w:p>.*?<\/w:p>|<w:p [^>]*>.*?<\/w:p>/gs) ?? []
 }
 
-test('Word shows a real box for each task item, ticked or not, in place of the bullet', async () => {
+test('exported Word lists keep task boxes, nesting and numbering', async () => {
   const xml = await documentXml('- [ ] Add the restaurant script example\n- [x] Move the schema definition up\n- plain\n')
   const [open, done, plain] = paragraphs(xml)
   expect(open).toContain('☐')
@@ -27,11 +36,9 @@ test('Word shows a real box for each task item, ticked or not, in place of the b
   }
   expect(plain).toContain('<w:numPr>')
   expect(plain).not.toMatch(/[☐☑]/)
-})
 
-test('a nested task item indents one bullet level further; a numbered task item keeps its number', async () => {
-  const xml = await documentXml('- [ ] parent\n  - [x] child\n\n1. [ ] numbered\n')
-  const [parent, child, numbered] = paragraphs(xml)
+  const nested = await documentXml('- [ ] parent\n  - [x] child\n\n1. [ ] numbered\n')
+  const [parent, child, numbered] = paragraphs(nested)
   expect(parent).toMatch(/w:left="720"/)
   expect(child).toMatch(/<w:ind w:left="1440" w:hanging="360"\/>/)
   expect(child).toContain('☑')

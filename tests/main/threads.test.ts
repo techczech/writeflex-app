@@ -7,7 +7,7 @@ import { scriptedSessionFactory } from '@bridle/core'
 import { Workspace } from '../../src/main/workspace'
 import { attachTurnExecutions, buildE2EScriptedTurn, WorkspaceAgent, type ModelChoice, type ScriptedTurn, type ThinkingLevel } from '../../src/main/agent'
 import { SkillsRegistry } from '../../src/main/skills'
-import { ThreadIndex, ThreadManager, ThreadSkillGoneError, skillDisplayName, type RunCompletePayload } from '../../src/main/threads'
+import { ThreadIndex, ThreadManager, ThreadSkillGoneError, type RunCompletePayload } from '../../src/main/threads'
 
 /**
  * B1 (ADR-0027): the threads layer — per-thread skill-bound instances, run-as-is as "a thread with
@@ -433,8 +433,11 @@ test('review regression: an open skill chat loses its models, run-as-is is refus
   // agent:prompt itself checks before side effects and sends only through the gate.
   const ipc = await Bun.file(new URL('../../src/main/ipc.ts', import.meta.url)).text()
   const handler = ipc.slice(ipc.indexOf("ipcMain.handle('agent:prompt'"), ipc.indexOf("ipcMain.handle('agent:abort'"))
-  expect(handler).toContain('state.threads?.assertMaySend(agent, state.threads.activeThreadId())')
-  expect(handler).toContain('state.threads.sendGuarded(agent, state.threads.activeThreadId(), send)')
+  const admission = 'state.threads?.assertMaySend(agent, threadId)'
+  expect(handler).toContain(admission)
+  expect(handler.indexOf(admission)).toBeLessThan(handler.indexOf('noteUserText('))
+  expect(handler.indexOf(admission)).toBeLessThan(handler.indexOf('primeCollectionDigest('))
+  expect(handler).toContain('state.threads.sendGuarded(agent, target?.threadId ?? state.threads.activeThreadId(), send)')
   expect(handler.match(/agent\.prompt\(/g)?.length).toBe(1) // the only prompt call sits inside the gated send
   await harness.manager.disposeAll()
 })
@@ -726,6 +729,61 @@ test('an older slower activation can never leave the exposed agent pointing at t
   await manager.disposeAll()
 })
 
+test('a skill preparing its thread cannot overtake a later conversation choice', async () => {
+  const registry = await makeRegistry()
+  const { manager } = await makeManager(registry)
+  await manager.bind()
+  const original = manager.activeThreadId()!
+  const chosen = await manager.newChat()
+  await manager.activate(original)
+  await manager.activeReady()
+
+  const readStarted = Promise.withResolvers<void>()
+  const releaseRead = Promise.withResolvers<void>()
+  const get = registry.get.bind(registry)
+  registry.get = async (name) => {
+    readStarted.resolve()
+    await releaseRead.promise
+    return get(name)
+  }
+  try {
+    const opening = manager.openSkillThread('copy-edit')
+    await readStarted.promise
+    await manager.activate(chosen.id)
+    releaseRead.resolve()
+    const opened = await opening
+    const { threads } = await manager.list()
+    expect(threads).toContainEqual(opened)
+    expect(manager.activeThreadId()).toBe(chosen.id)
+    expect(threads[0].id).toBe(chosen.id) // startup would restore the latest recorded selection
+  } finally {
+    releaseRead.resolve()
+    await manager.disposeAll()
+  }
+})
+
+test('startup can activate its chat while a palette skill is preparing', async () => {
+  const registry = await makeRegistry()
+  const { manager } = await makeManager(registry)
+  const resume = Promise.withResolvers<void>()
+  const get = registry.get.bind(registry)
+  registry.get = async (name) => { await resume.promise; return get(name) }
+  try {
+    const binding = manager.bind()
+    const opening = manager.openSkillThread('copy-edit', { id: 'palette-open' })
+    await binding
+    await manager.activeReady()
+    expect(manager.activeRecord()?.kind).toBe('chat')
+    resume.resolve()
+    const opened = await opening
+    expect(manager.paletteSkillIsCurrent('palette-open', opened.id)).toBe(true)
+    expect(manager.activeAgent()).toBe(manager.agentFor(opened.id))
+  } finally {
+    resume.resolve()
+    await manager.disposeAll()
+  }
+})
+
 test('a skill thread boots a skill-bound instance and restores its own transcript', async () => {
   const { manager, queue } = await makeManager()
   await manager.bind()
@@ -865,35 +923,45 @@ test('activation races resolve to the newest activation', async () => {
   await harness.manager.disposeAll()
 })
 
-test('the first user text names the thread once; later texts do not rename it', async () => {
-  const { manager } = await makeManager()
-  await manager.bind()
-  await manager.newChat()
-  await manager.noteUserText('plan the grep essay\nand more')
-  let { threads } = await manager.list()
-  expect(threads[0].title).toBe('plan the grep essay')
-  await manager.noteUserText('now something else')
-  ;({ threads } = await manager.list())
-  expect(threads[0].title).toBe('plan the grep essay')
-  await manager.disposeAll()
-})
-
-test('ticket 11: a titled skill names its new thread by its title, until the first line renames it', async () => {
+test('ordinary and skill threads use the first writer line as their persistent title', async () => {
   const registry = await makeRegistry()
-  // Straight into the registry's folder: this fixture bundles copy-edit alone.
   await mkdir(join(userData, 'skills', 'report-structure'), { recursive: true })
   await writeFile(
     join(userData, 'skills', 'report-structure', 'SKILL.md'),
-    SKILL('report-structure', ['files.read']).replace('name: report-structure\n', 'name: report-structure\ntitle: Help with this report\n'),
+    SKILL('report-structure', ['files.read']).replace('name: report-structure\n', 'name: report-structure\ntitle: "  Help with this report  "\n'),
   )
-  const { manager } = await makeManager(registry)
-  await manager.bind()
-  const meta = await manager.openSkillThread('report-structure')
-  expect(meta.title).toBe('Help with this report')
-  await manager.noteUserText('where does this report stand?')
-  const { threads } = await manager.list()
-  expect(threads.find((thread) => thread.id === meta.id)?.title).toBe('where does this report stand?')
-  await manager.disposeAll()
+  await mkdir(join(userData, 'skills', 'review'), { recursive: true })
+  await writeFile(join(userData, 'skills', 'review', 'SKILL.md'), SKILL('review', ['files.read']))
+  const { manager, queue } = await makeManager(registry)
+  try {
+    await manager.bind()
+    expect((await registry.list()).skills.map(({ name, title }) => [name, title])).toEqual([
+      ['copy-edit', undefined], ['report-structure', 'Help with this report'], ['review', undefined],
+    ])
+    for (const [open, initialTitle, title] of [
+      [() => manager.newChat(), 'New chat', 'Plan the grep essay'],
+      [() => manager.openSkillThread('copy-edit'), 'Copy-edit', 'Tighten this paragraph'],
+      [() => manager.openSkillThread('review'), 'Review', 'Check my conclusion'],
+      [() => manager.openSkillThread('report-structure'), 'Help with this report', 'Where does this report stand?'],
+    ] as const) {
+      const thread = await open()
+      expect(thread.title).toBe(initialTitle)
+      await manager.noteUserText('  ')
+      expect((await manager.list()).threads.find(({ id }) => id === thread.id)?.title).toBe(initialTitle)
+
+      const agent = await manager.activeReady()
+      const text = title + '\nMore detail.'
+      queue.push(buildE2EScriptedTurn([{ cap: 'files.read', input: { path: 'a.md' } }]))
+      // The prompt IPC asks the manager to name the thread while the real agent runs the turn.
+      const [, result] = await Promise.all([manager.noteUserText(text), agent!.prompt(text)])
+      expect(result.messages.some(message => message.role === 'assistant' && !message.error)).toBe(true)
+      await manager.noteUserText('A follow-up question')
+      const fresh = new ThreadIndex(join(userData, 'threads', 'index.json'))
+      expect((await fresh.list(root)).records.find(({ id }) => id === thread.id)?.title).toBe(title)
+    }
+  } finally {
+    await manager.disposeAll()
+  }
 })
 
 test('close disposes the instance, keeps history, and falls back to another thread', async () => {
@@ -1073,12 +1141,6 @@ test('read-only history matches the live mapping — tool rows included', async 
   expect(restored.some((m) => m.role === 'tool')).toBe(true)
   expect(restored.map((m) => m.content)).toEqual(live.map((m) => m.content))
   await second.manager.disposeAll()
-})
-
-test('skillDisplayName renders CONTENT.md register', () => {
-  expect(skillDisplayName('copy-edit')).toBe('Copy-edit')
-  expect(skillDisplayName('review')).toBe('Review')
-  expect(existsSync(root)).toBe(true)
 })
 
 

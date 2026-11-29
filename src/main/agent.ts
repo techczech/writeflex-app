@@ -6,7 +6,7 @@ import type { AssistantMode, AssistantTurnUndo, AssistantTurnsState, AssistantTu
 import { assistantMode, refusalMessage, isToolDiscovery, visibleAssistantTurn, latestChangedTurn } from '../shared/assistant-turns'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { folioRoomContext } from './folio-room-context'
-import { AmbientState, ambientContextItem } from './ambient'
+import { AmbientState, ambientContextItem, type AmbientSnapshot } from './ambient'
 import { resolveWidgetFileForInsert } from './widget-insert'
 import { planWidgetCreate } from './widget-create'
 import { recordingCreatedFiles, type CreatedFiles } from './created-file-record'
@@ -1729,15 +1729,15 @@ export class WorkspaceAgent {
     return agent
   }
 
-  async prompt(text: string, activeFile?: string | null, activeCollectionDir = ''): Promise<{ messages: ChatMessage[]; suggestions: Suggestion[] }> {
+  async prompt(text: string, activeFile?: string | null, activeCollectionDir = '', capturedAmbient?: AmbientSnapshot): Promise<{ messages: ChatMessage[]; suggestions: Suggestion[] }> {
     // An update's restart waits while a turn runs and while its proposals are written into the ledger (ADR-0054).
     const release = holdRestart('agent')
-    try { return await this.promptHeld(text, activeFile, activeCollectionDir) } finally { release() }
+    try { return await this.promptHeld(text, activeFile, activeCollectionDir, capturedAmbient) } finally { release() }
   }
 
-  private async promptHeld(text: string, activeFile: string | null | undefined, activeCollectionDir: string): Promise<{ messages: ChatMessage[]; suggestions: Suggestion[] }> {
+  private async promptHeld(text: string, activeFile: string | null | undefined, activeCollectionDir: string, capturedAmbient?: AmbientSnapshot): Promise<{ messages: ChatMessage[]; suggestions: Suggestion[] }> {
     // Capture before awaiting the Digest so every field belongs to the same UI instant.
-    const snapshot = this.ambient.get()
+    const snapshot = capturedAmbient ?? this.ambient.get()
     activeCollectionDir = snapshot.activeFile?.collection ?? activeCollectionDir
     this.activeCollectionDir = activeCollectionDir
     const revision = this.getCollectionRevision(activeCollectionDir)
@@ -1791,8 +1791,8 @@ export class WorkspaceAgent {
   }
 
   /** E2E scripts are already queued on the factory-backed handle before this one-shot path runs. */
-  async runScriptedTurn(text: string, _steps: ScriptedStep[], activeFile?: string | null, activeCollectionDir = ''): Promise<{ messages: ChatMessage[]; suggestions: Suggestion[] }> {
-    return this.prompt(text, activeFile, activeCollectionDir)
+  async runScriptedTurn(text: string, _steps: ScriptedStep[], activeFile?: string | null, activeCollectionDir = '', capturedAmbient?: AmbientSnapshot): Promise<{ messages: ChatMessage[]; suggestions: Suggestion[] }> {
+    return this.prompt(text, activeFile, activeCollectionDir, capturedAmbient)
   }
 
   /** Full session history mapped for the UI; session persistence is what fixes the PoC's per-turn amnesia. */

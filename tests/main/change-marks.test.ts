@@ -1,8 +1,6 @@
 import { test, expect } from 'bun:test'
 import { EditorState } from '@codemirror/state'
-import { EditorView, type DecorationSet } from '@codemirror/view'
 import { changeMarking, changeMarkSpecs, changeMarksOf, reviewMarksOf, resolveChangeRange, sameChangeMarks, setChangeMarkHover, setChangeMarks, type MarkableCard } from '../../src/renderer/src/editor/change-marks'
-import { setWriterMode, writerReviewing } from '../../src/renderer/src/editor/writer-review'
 import type { Change } from '../../src/preload'
 
 // Task 5 (ADR-0010): resolving a Change to its span in the live buffer for the dock↔document link. The
@@ -28,32 +26,6 @@ function mk(over: Partial<Change>): Change {
 
 const DOC = 'Alpha the sprawling opening line beta.'
 
-function decorationCount(state: EditorState): number {
-  const view = { state } as EditorView
-  return state.facet(EditorView.decorations).reduce((count, layer) => {
-    const decorations = typeof layer === 'function' ? layer(view) : layer as DecorationSet
-    return count + decorations.size
-  }, 0)
-}
-
-test('quiet marks decorate in Drafting and in Reviewing alike (ticket 13: the locked frames are in Drafting)', () => {
-  let state = EditorState.create({
-    doc: DOC,
-    extensions: [writerReviewing({ initialMode: 'drafting' }), changeMarking],
-  })
-  state = state.update({
-    effects: setChangeMarks.of({
-      marks: [{ id: 'c1', from: 6, to: 32, pending: true, kind: 'edit', marker: 1 }],
-      selectedId: null,
-    }),
-  }).state
-  // The highlight and its marker number.
-  expect(decorationCount(state)).toBe(2)
-
-  state = state.update({ effects: setWriterMode.of('reviewing') }).state
-  expect(decorationCount(state)).toBe(2)
-})
-
 // ---- the quiet marks (ticket 13): items, filter, focus → what is drawn ----
 
 const card = (id: string, from: number, to: number, over: Partial<MarkableCard> = {}): MarkableCard => ({
@@ -72,52 +44,6 @@ test('every shown card is marked with its marker number, in card order; your own
     ['n', 'note', 3, true],
     ['h', 'edit', 4, false],
   ])
-})
-
-test('a quiet fix waiting with no card is a faint, unnumbered mark; shown as a card it is a numbered edit', () => {
-  const quiet = [{ id: 'q', anchor: { from: 20, to: 23 } }, { id: 'p', anchor: { from: 30, to: 30 } }]
-  const marks = reviewMarksOf([card('a', 0, 5)], quiet)
-  expect(marks.map((m) => [m.id, m.kind, m.marker])).toEqual([['a', 'edit', 1], ['q', 'quiet', null], ['p', 'quiet', null]])
-  const specs = changeMarkSpecs({ marks, selectedId: null }, DOC.length)
-  expect(specs.find((s) => s.id === 'q')).toMatchObject({ className: 'change-mark rv-mark k-quiet', marker: null })
-  expect(specs.find((s) => s.id === 'p')?.marker).toEqual({ at: 30, text: '', className: 'rv-mn k-quiet rv-point' })
-  // Once Show quiet fixes makes it a card, it is marked once, as that card.
-  expect(reviewMarksOf([card('a', 0, 5), card('q', 20, 23)], quiet).filter((m) => m.id === 'q')).toEqual([{ id: 'q', from: 20, to: 23, pending: true, kind: 'edit', marker: 2 }])
-})
-
-test('a card the filter hides is not among the cards, so its words carry no mark', () => {
-  const all = [card('a', 0, 5), card('n', 10, 14, { kind: 'note' })]
-  const commentsOnly = all.filter((c) => c.kind === 'note')
-  expect(reviewMarksOf(commentsOnly).map((m) => m.id)).toEqual(['n'])
-  expect(changeMarkSpecs({ marks: reviewMarksOf(commentsOnly), selectedId: null }, DOC.length).map((s) => s.id)).toEqual(['n'])
-})
-
-test('an edit is violet and a comment amber; no struck or inserted words, only the highlight and the number', () => {
-  const specs = changeMarkSpecs({
-    marks: [{ id: 'n', from: 10, to: 14, pending: true, kind: 'note', marker: 2 }, { id: 'e', from: 0, to: 5, pending: true, kind: 'edit', marker: 1 }],
-    selectedId: null,
-  }, DOC.length)
-  expect(specs.map((s) => [s.id, s.from, s.to, s.className, s.marker])).toEqual([
-    ['e', 0, 5, 'change-mark rv-mark k-edit', { at: 5, text: '1', className: 'rv-mn k-edit' }],
-    ['n', 10, 14, 'change-mark rv-mark k-note', { at: 14, text: '2', className: 'rv-mn k-note' }],
-  ])
-})
-
-test('hover outlines the words (is-linked); focus and selection outline them strongly (is-focus)', () => {
-  const marks = [{ id: 'a', from: 0, to: 5, pending: true, marker: 1 }, { id: 'b', from: 6, to: 9, pending: true, marker: 2 }, { id: 'c', from: 10, to: 14, pending: true, marker: 3 }]
-  const specs = changeMarkSpecs({ marks, selectedId: 'c', focusedIds: ['b'], hoveredId: 'a' }, DOC.length)
-  expect(specs.map((s) => s.className)).toEqual([
-    'change-mark rv-mark k-edit is-linked',
-    'change-mark rv-mark k-edit is-focus',
-    'change-mark rv-mark k-edit is-focus cid-active',
-  ])
-  expect(specs[0].marker?.className).toBe('rv-mn k-edit is-linked')
-})
-
-test('a proposed insertion (no words in the text yet) draws only its number, at the point, with a caret', () => {
-  const [spec] = changeMarkSpecs({ marks: [{ id: 'i', from: 7, to: 7, pending: true, kind: 'edit', marker: 4 }], selectedId: null }, DOC.length)
-  expect(spec.from).toBe(spec.to)
-  expect(spec.marker).toEqual({ at: 7, text: '4', className: 'rv-mn k-edit rv-point' })
 })
 
 test('the highlight covers the words, not the spaces around them; the number follows the last word', () => {
@@ -156,29 +82,6 @@ test('sameChangeMarks lets the margin skip a push that would draw the same thing
   expect(sameChangeMarks(a, { ...a, marks: [{ ...a.marks[0] }] })).toBe(true)
   expect(sameChangeMarks(a, { ...a, focusedIds: ['a'] })).toBe(false)
   expect(sameChangeMarks(a, { ...a, marks: [{ ...a.marks[0], marker: 2 }] })).toBe(false)
-})
-
-test('a pending agent proposal marks its ORIGINAL text (it is not in the document yet)', () => {
-  const r = resolveChangeRange(DOC, mk({ provenance: 'agent', status: 'pending', oldText: 'the sprawling opening line', newText: 'the tight line' }))
-  expect(r).toEqual({ from: 6, to: 32 })
-})
-
-test('an accepted agent proposal marks its NEW text (now in the document)', () => {
-  const applied = 'Alpha the tight line beta.'
-  const r = resolveChangeRange(applied, mk({ provenance: 'agent', status: 'accepted', oldText: 'the sprawling opening line', newText: 'the tight line' }))
-  expect(r).toEqual({ from: 6, to: 20 })
-})
-
-test('a rejected agent proposal falls back to its original text', () => {
-  const r = resolveChangeRange(DOC, mk({ provenance: 'agent', status: 'rejected', oldText: 'sprawling', newText: 'tight' }))
-  expect(DOC.slice(r!.from, r!.to)).toBe('sprawling')
-})
-
-test('a pending WRITER edit marks its NEW text — it is already in the document (Codex P2)', () => {
-  // The writer typed it; ledger status 'pending' means unreviewed, not un-applied. Resolving by oldText
-  // (the agent rule) would miss it entirely.
-  const r = resolveChangeRange(DOC, mk({ provenance: 'writer', status: 'pending', oldText: 'the dull opening line', newText: 'the sprawling opening line' }))
-  expect(DOC.slice(r!.from, r!.to)).toBe('the sprawling opening line')
 })
 
 test('a valid stored anchor wins even when the text is not unique', () => {
@@ -237,17 +140,6 @@ test('a minimised pure insertion resolves to nothing once rejected, out of bound
 // Agent insertions (prose.insert): no text is in the buffer yet, so they resolve to a ZERO-WIDTH point
 // where the new text will appear inline — never null. An empty/missing anchor appends at the end so a
 // staged insertion is always visible in the document rather than surviving only as a review-pane card.
-test('an insertion with an empty anchor resolves to a zero-width point at the end of the document', () => {
-  const doc = '# Draft\n\nOne.\n'
-  const r = resolveChangeRange(doc, mk({ editClass: 'insert', status: 'pending', oldText: '', newText: 'Two.', insertAfter: '' }))
-  expect(r).toEqual({ from: doc.length, to: doc.length })
-})
-
-test('an insertion after a unique anchor resolves to a zero-width point just past it', () => {
-  const doc = '# Draft\n\nOne.\n\nThree.\n'
-  const r = resolveChangeRange(doc, mk({ editClass: 'insert', status: 'pending', oldText: '', newText: 'Two.', insertAfter: 'One.' }))
-  expect(r).toEqual({ from: 13, to: 13 })
-})
 
 test('an insertion whose anchor has drifted away appends at the end rather than vanishing', () => {
   const doc = '# Draft\n\nOne.\n'

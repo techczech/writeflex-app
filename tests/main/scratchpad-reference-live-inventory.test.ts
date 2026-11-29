@@ -39,19 +39,6 @@ test('unsaved live citations can be collected without saving the part first', as
   expect(await readFile(join(fixture, path), 'utf8')).toBe(disk)
 })
 
-test('inventory counts explicit citation chips inside Markdown tables', () => {
-  const target = 'zotero://select/library/items/ABCD1234'
-  const chip = `[⟨Source 2026⟩](${target})`
-  const markdown = `| Evidence |\n| --- |\n| ${chip} |\n`
-  const inventory = documentAssets('report.md', markdown, 'live')
-  expect(inventory.filter(item => item.kind === 'table')).toHaveLength(1)
-  const references = inventory.filter(item => item.kind === 'ref')
-  expect(references).toHaveLength(1)
-  expect(references[0].cited?.count).toBe(1)
-  const position = references[0].cited!.positions[0]
-  expect(markdown.slice(position.from, position.to)).toBe(chip)
-})
-
 test('Reviewing excluded spans keep unsaved citations out of canonical sources; kept ones collect', async () => {
   fixture = await mkdtemp(join(tmpdir(), 'wf-live-ref-reviewing-'))
   await pangramFolio(fixture)

@@ -2,8 +2,10 @@
 import { selectSyncFiles, selectedWorktreeDiff, largeTreePaths, type SyncSelection } from './git-vault-sync-selection'
 import { checkLargeFileContents } from './git-vault-sync-large-check'
 import { renameStopMessage, syncGitRenameVerdict, type RenameProbe } from './git-vault-sync-rename-probe'
+import { spawn } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { tmpdir } from 'node:os'
+import { fileURLToPath } from 'node:url'
 import { extname, join, resolve, sep } from 'node:path'
 import { readFile, writeFile, lstat, mkdtemp, rm, realpath } from 'node:fs/promises'
 import { createGitleaksScanner, type ScanBlob } from '@app-patterns/vault-sync'
@@ -21,8 +23,24 @@ import { refuse, siblingBlocked, GitSyncFailure, type GitSyncDocument, type GitS
 export type { GitVaultSyncOptions, GitVaultSyncResult, GitSyncCall, GitSyncPair, GitSyncDocument, GitSyncReasonCode } from './git-vault-sync-types'
 
 /** The app's scanner lookup also determines whether integration tests can run a real send. */
-export function createGitSyncScanner() {
-  return createGitleaksScanner({ searchDirs: ['/opt/homebrew/bin', '/usr/local/bin'], timeoutMs: 20_000 })
+export function createGitSyncScanner(configPath = fileURLToPath(new URL('../../resources/git-sync/gitleaks.toml', import.meta.url))) {
+  const config = resolve(configPath)
+  return createGitleaksScanner({
+    searchDirs: ['/opt/homebrew/bin', '/usr/local/bin'],
+    timeoutMs: 20_000,
+    launch(command, args, options) {
+      const sourceIndex = args.indexOf('--source') + 1
+      const source = args[sourceIndex]
+      if (!sourceIndex || typeof options.cwd !== 'string' || source !== join(options.cwd, 'source')) {
+        throw new Error('Unexpected Gitleaks staging layout')
+      }
+      // Gitleaks applies path allowlists to paths as walked. Start inside the staged source so
+      // scratch ancestors cannot exclude its contents, and the report still maps by blob index.
+      const relativeArgs = [...args]
+      relativeArgs[sourceIndex] = '.'
+      return spawn(command, [...relativeArgs, '--config', config], { ...options, cwd: source })
+    },
+  })
 }
 
 type Context = { vault: string; root: string; prefix: string; branch: string; remote: string; host: string; repository: string; localPath?: string; gitDir: string; index: string; git: SyncGit; machineId: string; selection?: SyncSelection }

@@ -8,13 +8,13 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fallbackFolioParts, MANIFEST_NAME } from '../../src/main/folio'
+import { folioOutline } from '../../src/main/folio-outline'
 import { invalidateFolioPlaces } from '../../src/main/folio-place'
 import { reorderFolioPieces } from '../../src/main/folio-running-order'
 import { readPlan } from '../../src/main/plan'
 import { Workspace } from '../../src/main/workspace'
 import { chapterNumber, chapterSortOrder, compareChapterOrder, inverseOrder, isIdentityOrder, sortByChapterOrder } from '../../src/shared/folio-chapter-order'
 import { addAllCandidates, moveRowTo, nudgeRow, sheetKeyAction, trappedFocus } from '../../src/shared/folio-add-all'
-import { groupAlsoInFolder } from '../../src/shared/folio-outline'
 import { partChildHeadings } from '../../src/shared/folio-part-title'
 
 const CZECH = [
@@ -35,23 +35,6 @@ test('chapter number is the first digit run in the base name that stands between
   expect(chapterNumber('případová-studie-1-angerhněv.md')).toBe(1)
 })
 
-test('chapter order groups numbered files by series (stem) before their number', () => {
-  const series = [ // gitleaks:allow (Czech chapter file names, not a key)
-    'případová-studie-3-c.md', 'kapitola-2-x.md', 'případová-studie-1-angerhněv.md', 'kapitola-21-shrnutí.md', 'kapitola-1-význam.md', 'případová-studie-2-b.md', 'kapitola-10-y.md', // gitleaks:allow (Czech chapter file names, not a key)
-    'doslov.md', 'předmluva.md', 'berlin-a-kay.md', // gitleaks:allow (Czech chapter file names, not a key)
-  ]
-  expect(sortByChapterOrder(series, (name) => name)).toEqual([
-    'kapitola-1-význam.md', 'kapitola-2-x.md', 'kapitola-10-y.md', 'kapitola-21-shrnutí.md', // gitleaks:allow (Czech chapter file names, not a key)
-    'případová-studie-1-angerhněv.md', 'případová-studie-2-b.md', 'případová-studie-3-c.md', // gitleaks:allow (Czech chapter file names, not a key)
-    'berlin-a-kay.md', 'doslov.md', 'předmluva.md', // gitleaks:allow (Czech chapter file names, not a key)
-  ])
-  // An empty stem (`01-a`) sorts before any named series; the series is compared by its stem, not the whole name.
-  expect(sortByChapterOrder(['kapitola-1.md', '02-b.md', '01-a.md'], (name) => name)).toEqual(['01-a.md', '02-b.md', 'kapitola-1.md'])
-  // Stems are lower-cased and their trailing separators trimmed: `Kapitola_-2` and `kapitola-10` are one series.
-  expect(compareChapterOrder('Kapitola_-2.md', 'kapitola-10.md')).toBeLessThan(0) // gitleaks:allow
-  expect(compareChapterOrder('kapitola-10.md', 'Kapitola_-2.md')).toBeGreaterThan(0) // gitleaks:allow
-})
-
 test('chapter order: kapitola-2 before kapitola-10, numbered first, 01-x before 02-y, unnumbered by name', () => {
   const sorted = sortByChapterOrder([...CZECH].reverse(), (name) => name)
   expect(sorted).toEqual([
@@ -66,12 +49,6 @@ test('chapter order: kapitola-2 before kapitola-10, numbered first, 01-x before 
   expect(sortByChapterOrder(['ch-2.md', 'ch-02.md'], (n) => n)).toEqual(sortByChapterOrder(['ch-02.md', 'ch-2.md'], (n) => n))
   expect(compareChapterOrder('a/ch-2.md', 'b/ch-2.md')).toBeLessThan(0) // same base name: the whole path decides
   expect(compareChapterOrder('x/kapitola-2.md', 'a/kapitola-10.md')).toBeLessThan(0) // base names only
-})
-
-test('Also in this folder lists the direct files in chapter order', () => {
-  const files = CZECH.map((name) => ({ path: `f/${name}`, name, directory: 'f' }))
-  const names = groupAlsoInFolder(files, [], 'f', new Set(files.map((f) => f.path))).map((f) => f.path.slice(2))
-  expect(names.slice(0, 5)).toEqual(['kapitola-1-význam-kategorizace.md', 'kapitola-2-x.md', 'kapitola-10-y.md', 'kapitola-21-shrnutí.md', 'případová-studie-1-angerhněv.md']) // gitleaks:allow (Czech chapter file names, not a key)
 })
 
 test('child headings: one title per part, whatever the level', () => {
@@ -149,9 +126,17 @@ async function setup(order: string[]): Promise<void> {
   invalidateFolioPlaces(root)
 }
 
-test('Make a Folio fallback orders kapitola-2 before kapitola-10', async () => {
+test('Make a Folio and Not in the outline use the same chapter filename order', async () => {
   await setup(['kapitola-1'])
-  expect(await fallbackFolioParts(ws, DIR)).toEqual(['kapitola-1', 'kapitola-2', 'kapitola-10', 'doslov'].map(p))
+  const additions = ['Případová-studie-3', '01-opening', 'kapitola-2b', 'Případová-studie-1', '02_body', 'Kapitola_-4']
+  for (const name of additions) await writeFile(join(root, p(name)), '# ' + name + '\n')
+  const order = [
+    '01-opening', '02_body', 'kapitola-1', 'kapitola-2', 'Kapitola_-4', 'kapitola-10',
+    'Případová-studie-1', 'Případová-studie-3', 'doslov', 'kapitola-2b',
+  ].map(p)
+  expect(await fallbackFolioParts(ws, DIR)).toEqual(order)
+  const outline = await folioOutline(ws, p('kapitola-1'))
+  expect(outline?.also.map(row => row.path)).toEqual(order.filter(path => path !== p('kapitola-1')))
 })
 
 test('reorder writes the new order to both documents in one go, changes no format, and undoes exactly', async () => {

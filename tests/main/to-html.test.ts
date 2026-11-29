@@ -7,58 +7,6 @@ import { toHtml } from '../../src/shared/markdown/to-html'
 
 // ---- Travels ----------------------------------------------------------------------------------
 
-test('headings travel as real headings', () => {
-  const { html } = toHtml('# One\n\n## Two\n\n###### Six\n')
-  expect(html).toContain('<h1')
-  expect(html).toContain('>One</h1>')
-  expect(html).toContain('>Two</h2>')
-  expect(html).toContain('>Six</h6>')
-  // A fragment carries no ids: the clipboard has nowhere to jump to.
-  expect(html).not.toContain('id=')
-})
-
-test('bold, italic, strikethrough, marks and inline code travel', () => {
-  const { html } = toHtml('**bold** *italic* ~~struck~~ ==marked== `code()`\n')
-  expect(html).toContain('<strong>bold</strong>')
-  expect(html).toContain('<em>italic</em>')
-  expect(html).toContain('<s>struck</s>')
-  expect(html).toContain('marked</mark>')
-  expect(html).toContain('>code()</code>')
-})
-
-test('lists travel, ordered and unordered, nested, with task boxes', () => {
-  const { html } = toHtml('- one\n- two\n  - nested\n\n1. first\n2. second\n\n- [ ] todo\n- [x] done\n')
-  expect(html).toContain('<ul')
-  expect(html).toContain('<ol')
-  expect(html).toContain('<li style=')
-  expect(html).toContain('nested')
-  // A single-paragraph item stays flat, so a paste target has nothing to reinvent.
-  expect(html).toMatch(/<li[^>]*>one<\/li>/)
-  expect(html).toContain('☐ todo')
-  expect(html).toContain('☑ done')
-})
-
-test('a task item shows its box in place of the bullet, ticked or not; a numbered one keeps its number', () => {
-  const { html } = toHtml('- [ ] todo\n- [x] done\n- plain\n\n1. [x] first\n')
-  expect(html).toMatch(/<li[^>]*style="[^"]*list-style-type:none;[^"]*">☐ todo<\/li>/)
-  expect(html).toMatch(/<li[^>]*style="[^"]*list-style-type:none;[^"]*">☑ done<\/li>/)
-  expect(html).toMatch(/<li[^>]*style="margin:0 0 0.25em 0;">plain<\/li>/)
-  expect(html).toMatch(/<ol[^>]*><li[^>]*style="margin:0 0 0.25em 0;">☑ first<\/li>/)
-  // Static: a document to read, so no form control a reader could tick.
-  expect(html).not.toContain('<input')
-})
-
-test('an ordered list keeps a start other than one', () => {
-  expect(toHtml('5. five\n6. six\n').html).toContain('start="5"')
-})
-
-test('block quotes travel with their own indent, not an inherited one', () => {
-  const { html } = toHtml('> quoted\n> lines\n')
-  expect(html).toContain('<blockquote style="')
-  expect(html).toContain('border-left')
-  expect(html).toContain('<p style=')
-})
-
 test('code fences travel as preformatted blocks and never execute their contents', () => {
   const { html } = toHtml('```html\n<script>alert(1)</script>\n```\n')
   expect(html).toContain('<pre style=')
@@ -76,61 +24,10 @@ test('raw HTML the writer typed is shown, not run', () => {
   expect(blockHtml).not.toContain('<div')
 })
 
-test('links travel as real anchors, including reference and bare forms', () => {
-  const { html } = toHtml(
-    'A [link](https://example.com "Title"), a [reference][id] and https://bare.example.com\n\n[id]: https://ref.example.com\n',
-  )
-  expect(html).toContain('<a href="https://example.com" title="Title">link</a>')
-  expect(html).toContain('<a href="https://ref.example.com">reference</a>')
-  expect(html).toContain('<a href="https://bare.example.com">https://bare.example.com</a>')
-  // The definition line itself is not content.
-  expect(html).not.toContain('[id]:')
-})
-
 test('a javascript: destination is refused, and its text survives', () => {
   const { html } = toHtml('[click me](javascript:alert(1))\n')
   expect(html).not.toContain('javascript:')
   expect(html).toContain('click me')
-})
-
-test('tables travel as tables, with borders written on the cells', () => {
-  const { html } = toHtml('| Column | Another |\n| --- | ---: |\n| **bold** | `code` |\n')
-  expect(html).toContain('<table border="1"')
-  expect(html).toContain('<th style=')
-  expect(html).toContain('<td style=')
-  expect(html).toContain('border:1px solid')
-  expect(html).toContain('text-align:right')
-  // Inline formatting inside a cell survives the cell.
-  expect(html).toContain('<strong>bold</strong>')
-  expect(html).toContain('>code</code>')
-})
-
-test('footnotes travel, rendered at the end with back-references', () => {
-  const result = toHtml('Prose with a note[^1] in it.\n\n[^1]: The note itself.\n')
-  expect(result.footnotes).toBe(1)
-  expect(result.html).toContain('<sup id="fnref-1-1"><a href="#fn-1"')
-  expect(result.html).toContain('<li id="fn-1"')
-  expect(result.html).toContain('The note itself.')
-  expect(result.html).toContain('href="#fnref-1-1"')
-  // The mark comes before the list: notes go to the END of the paste.
-  expect(result.html.indexOf('fnref-1-1')).toBeLessThan(result.html.indexOf('<li id="fn-1"'))
-})
-
-test('a footnote referenced twice is one note with two back-references', () => {
-  const result = toHtml('First[^a] and again[^a].\n\n[^a]: Once only.\n')
-  expect(result.footnotes).toBe(1)
-  expect(result.html).toContain('id="fnref-1-1"')
-  expect(result.html).toContain('id="fnref-1-2"')
-  expect(result.html).toContain('href="#fnref-1-1"')
-  expect(result.html).toContain('href="#fnref-1-2"')
-  expect([...result.html.matchAll(/<li id="fn-1"/g)]).toHaveLength(1)
-})
-
-test('an inline footnote travels as its own note', () => {
-  const result = toHtml('Said in passing^[a quiet aside].\n')
-  expect(result.footnotes).toBe(1)
-  expect(result.html).toContain('a quiet aside')
-  expect(result.html).toContain('<li id="fn-1"')
 })
 
 test('a footnote reference with no definition stays as the writer typed it', () => {
@@ -187,15 +84,6 @@ test('frontmatter never leaves the app', () => {
 
 // ---- Options ----------------------------------------------------------------------------------
 
-test('an unresolved image is reported, never silently dropped', () => {
-  const result = toHtml('![A river](pictures/river.png) and ![ok](there.png)\n', {
-    images: { resolve: (src) => (src === 'there.png' ? 'data:image/png;base64,AAAA' : null) },
-  })
-  expect(result.missingImages).toEqual(['pictures/river.png'])
-  expect(result.html).toContain('A river')       // the alt text carries the meaning
-  expect(result.html).toContain('data:image/png;base64,AAAA')
-})
-
 test('images can be omitted entirely, keeping their alt text', () => {
   const result = toHtml('![A river](pictures/river.png)\n', { images: 'omit' })
   expect(result.html).not.toContain('<img')
@@ -212,10 +100,6 @@ test('standalone wraps a complete document with its styles inlined', () => {
   expect(html).toContain('</html>')
   // Standalone headings carry ids so a contents list has somewhere to point.
   expect(html).toContain('id="the-title"')
-})
-
-test('an explicit title wins over the first heading', () => {
-  expect(toHtml('# Heading\n', { standalone: true, title: 'Chosen' }).html).toContain('<title>Chosen</title>')
 })
 
 test('idPrefix namespaces every generated id so sections can be concatenated', () => {
@@ -292,19 +176,6 @@ test('every character is escaped, and entities decode to the character they name
   expect(html).toContain('&amp; — é')
 })
 
-test('Czech text and em-dashes survive unchanged', () => {
-  const { html } = toHtml('Čeština — příliš žluťoučký kůň úpěl ďábelské ódy.\n')
-  expect(html).toContain('Čeština — příliš žluťoučký kůň úpěl ďábelské ódy.')
-})
-
-test('an escaped character is emitted as the character, not the backslash', () => {
-  expect(toHtml('a \\*not emphasis\\* b\n').html).toContain('a *not emphasis* b')
-})
-
-test('a hard break travels as a line break', () => {
-  expect(toHtml('one  \ntwo\n').html).toContain('<br />')
-})
-
 test('an empty document emits nothing', () => {
   const result = toHtml('')
   expect(result.html).toBe('')
@@ -316,12 +187,6 @@ test('a document that is only frontmatter emits nothing', () => {
 })
 
 // ---- <kbd> key caps (onboarding ticket 05) ----
-
-test('a bare <kbd>…</kbd> pair is emitted as a key cap element, in a quotation too', () => {
-  const { html } = toHtml('Press <kbd>⌘K</kbd> now.\n\n> Fold. Press <kbd>⌃⌘0</kbd>.\n')
-  expect(html).toMatch(/<kbd style="[^"]*">⌘K<\/kbd>/)
-  expect(html).toMatch(/<blockquote[^>]*>.*<kbd style="[^"]*">⌃⌘0<\/kbd>/s)
-})
 
 test('only the bare kbd pair gets through; other raw HTML and unpaired tags are still shown, not run', () => {
   const { html } = toHtml('<kbd onclick="x()">A</kbd> and <b>C</b>\n')

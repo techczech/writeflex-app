@@ -1,50 +1,74 @@
-/**
- * Claim the keyboard for a panel that has just been raised, and keep claiming until it sticks.
- *
- * One `focus()` on mount is not enough inside the Reading Room: raising the Shelf or the Highlights view
- * over a live document competes with the reader, which takes focus back a frame or two later, and with the
- * settings write that opening the Room performs. A panel that does not hold the keyboard silently loses
- * "type to filter", which is its whole interaction — so this watches over a short bounded window and
- * re-claims whenever the keyboard has been taken away, rather than trusting one successful focus().
- * A modal that takes focus ends the background panel's claim.
- *
- * Returns a teardown function for the effect that called it.
- */
-export function claimKeyboard(
-  target: () => HTMLInputElement | null,
-  { attempts = 16, everyMs = 40 }: { attempts?: number; everyMs?: number } = {},
-): () => void {
-  let cancelled = false
-  let remaining = attempts
+const ARRIVAL_CHECKS = 8
+const RETRY_MS = 40
+
+/** Focus a newly raised filter, allowing the outgoing reader to finish losing focus. */
+export function claimKeyboard(element: HTMLInputElement | null): () => void {
+  const modal = document.activeElement?.closest('[role="dialog"][aria-modal="true"]')
+  if (!element || (modal && !modal.contains(element))) return () => {}
+
+  const paper = element.closest('.reading-room-paper')
+  const transient = (active: Element | null): boolean =>
+    active === null || active === document.body || active === document.documentElement
+    || (paper !== null && active.matches('.reading-room-document.hidden iframe') && paper.contains(active))
+
+  let live = true
+  let delivered = false
+  let remaining = ARRIVAL_CHECKS
   let timer: number | undefined
   let frame: number | undefined
 
-  // Deliberately does NOT stop at the first success. Raising a panel hides the document view in the same
-  // commit, and hiding a subtree that holds focus resets the active element to the body AFTERWARDS — so a
-  // claim that succeeded and then stopped loses the keyboard a frame later. Keep watching for the whole
-  // window and re-claim whenever it has been taken away.
-  const claim = (): void => {
-    if (cancelled) return
-    const element = target()
-    const active = document.activeElement
-    if (element && active !== element) {
-      const modal = active?.closest('[role="dialog"][aria-modal="true"]')
-      if (modal && !modal.contains(element)) {
-        cancelled = true
-        return
-      }
-      element.focus()
-      element.select()
-    }
-    if ((remaining -= 1) <= 0) return
-    timer = window.setTimeout(claim, everyMs)
-  }
-
-  claim()
-  frame = window.requestAnimationFrame(claim)
-  return () => {
-    cancelled = true
+  const retire = (): void => {
+    if (!live) return
+    live = false
     if (timer !== undefined) window.clearTimeout(timer)
     if (frame !== undefined) window.cancelAnimationFrame(frame)
+    document.removeEventListener('focusin', focusChanged, true)
+    document.removeEventListener('pointerdown', retire, true)
+    document.removeEventListener('keydown', keyPressed, true)
   }
+  const focusChanged = (event: FocusEvent): void => {
+    if (event.target instanceof Element && event.target !== element && !transient(event.target)) retire()
+  }
+  const keyPressed = (event: KeyboardEvent): void => {
+    if (event.key === 'Tab') retire()
+  }
+
+  const deliver = (): void => {
+    if (!live) return
+    if (!element.isConnected) {
+      retire()
+      return
+    }
+    if (document.activeElement === element) {
+      delivered = true
+      return
+    }
+    element.focus()
+    // An effect of focusing can itself move focus or tear down the view.
+    if (live && !delivered && element.isConnected && document.activeElement === element) {
+      delivered = true
+      element.select()
+    }
+  }
+
+  const checkArrival = (): void => {
+    if (!live) return
+    const active = document.activeElement
+    if (active !== element && !transient(active)) {
+      retire()
+      return
+    }
+    deliver()
+    if (!live) return
+    if (--remaining === 0) retire()
+    else timer = window.setTimeout(checkArrival, RETRY_MS)
+  }
+
+  document.addEventListener('focusin', focusChanged, true)
+  document.addEventListener('pointerdown', retire, true)
+  document.addEventListener('keydown', keyPressed, true)
+  deliver()
+  // Hiding the reader can reset focus to body after the initial focus succeeds.
+  if (live) frame = window.requestAnimationFrame(checkArrival)
+  return retire
 }

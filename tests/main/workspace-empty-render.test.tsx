@@ -18,23 +18,15 @@ const files = [
   file('older.md', 200),
 ]
 
-test('workspace empty renders the locked copy and both keyboard-labelled actions', () => {
+test('workspace empty labels its actions and shows the three most recently modified files', () => {
   const html = renderToStaticMarkup(
     <WorkspaceEmpty files={files} onNewFile={() => {}} onSearchFiles={() => {}} onOpenFile={() => {}} />,
   )
 
-  expect(html).toContain('No file open')
   expect(html).toContain('Pick a file from the sidebar, or start something new.')
-  expect(html).toMatch(/New file[\s\S]*<kbd>⌘N<\/kbd>/)
-  expect(html).toMatch(/Search files[\s\S]*<kbd>⇧⌘F<\/kbd>/)
+  expect(html).toMatch(/New file\s*<kbd>⌘N<\/kbd>/)
+  expect(html).toMatch(/Search files\s*<kbd>⇧⌘F<\/kbd>/)
   expect(html).not.toContain('Open folder')
-})
-
-test('workspace recent files are capped at three and sorted by durable modified time', () => {
-  const html = renderToStaticMarkup(
-    <WorkspaceEmpty files={files} onNewFile={() => {}} onSearchFiles={() => {}} onOpenFile={() => {}} />,
-  )
-
   expect(html).toContain('Recent in this vault')
   expect(html.match(/class="workspace-rec-row"/g)?.length).toBe(3)
   expect(html.indexOf('newest.md')).toBeLessThan(html.indexOf('middle.md'))

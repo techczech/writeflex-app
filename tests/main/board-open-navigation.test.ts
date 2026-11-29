@@ -9,7 +9,14 @@ import type { WriteAnswer } from '../../src/renderer/src/app/write-buffer'
 // Drive App's actual Board entry, tab activation and outgoing flush without an Electron window.
 const app = ts.createSourceFile('App.tsx', readFileSync(new URL('../../src/renderer/src/app/App.tsx', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX)
 const component = app.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'App') as ts.FunctionDeclaration
-const names = new Set(['queuedFolderOpen', 'folderOpenRequest', 'collectionRenameFollow', 'boardOpenRequest', 'pendingBoardOpen', 'retireOpenBoard', 'retireBoardAndCollectionOpens', 'retireFolderOpen', 'activate', 'flushPaths', 'startBoardOpen', 'openBoard', 'resumeBoardOpen'])
+const names = new Set([
+  'pendingPaletteSkill', 'retirePaletteSkill',
+  'queuedFolderOpen', 'folderOpenRequest', 'collectionRenameFollow',
+  'boardOpenRequest', 'pendingBoardOpen', 'retireOpenBoard', 'createFollowUp',
+  'queuedPlanOpen', 'planOpenRequest', 'retirePlanOpen',
+  'retireBoardAndCollectionOpens', 'retireFolderOpen', 'activate', 'flushPaths',
+  'startBoardOpen', 'openBoard', 'resumeBoardOpen',
+])
 const callbacks = component.body!.statements
   .filter(node => ts.isVariableStatement(node) && node.declarationList.declarations.some(decl => names.has(decl.name.getText(app))))
   .map(node => node.getText(app)).join('\n')
@@ -18,6 +25,7 @@ const boardEntry = ts.transpile(`
   ${callbacks}
   return {
     openBoard, activate, resumeBoardOpen,
+    armSkill: (id) => { pendingPaletteSkill.current = { id } },
     bind: (nextRoot) => { root = nextRoot; documentWorkspaceRef.current = {}; resumeBoardOpen() },
     hydrate: (active) => { activeRef.current = active; tabsHydrated = true; resumeBoardOpen() },
   }
@@ -65,7 +73,9 @@ function harness(initiallyHydrated = true) {
       refusedByMain: (_path, message, announce = true) => refused(message, announce),
     },
   })
+  const retiredSkills: string[] = []
   const writeflex = {
+    threads: { retirePaletteSkill: async (id: string) => { retiredSkills.push(id) } },
     collection: {
       status: (dir: string) => {
         calls.push(`resolve:${dir}`)
@@ -118,13 +128,14 @@ function harness(initiallyHydrated = true) {
   }
   const entry = new Function(...Object.keys(ports), boardEntry)(...Object.values(ports)) as {
     openBoard: () => void
+    armSkill: (id: string) => void
     activate: (path: string) => void
     bind: (root: string) => void
     hydrate: (active: string) => void
     resumeBoardOpen: () => void
   }
   return {
-    ...entry, calls, declaration, resolution, persist, save,
+    ...entry, calls, declaration, resolution, persist, save, retiredSkills,
     scratchpadRetirements: () => scratchpadRetirements,
     holdFolioPersistence: () => { holdPersistence = true },
     holdFolderResolution: () => { holdResolution = true },
@@ -278,8 +289,10 @@ test('navigation before tab hydration retires a waiting Board command', async ()
   const h = harness(false)
   h.bind('/workspace')
   h.openBoard()
+  h.armSkill('skill-for-a')
   h.activate(B)
   expect(h.scratchpadRetirements()).toBe(2)
+  expect(h.retiredSkills).toEqual(['skill-for-a'])
   const beforeHydration = [...h.calls]
 
   h.hydrate(B)

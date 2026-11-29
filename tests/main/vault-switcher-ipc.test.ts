@@ -58,15 +58,15 @@ test('an unreadable vault.json still makes a vault, named after its folder', asy
 
 type State = { id: number; root: string | null }
 
-function channels(over: { known?: string[]; picked?: { root: string; focusFile: string | null } | null; outcome?: WindowSwitchOutcome<State> } = {}) {
+function channels(over: { known?: string[]; picked?: { root: string; focusFile: string | null } | null; outcome?: WindowSwitchOutcome<State>; lists?: { pinned: string[]; recents: string[] }; current?: string } = {}) {
   const handlers = new Map<string, (event: { sender: { id: number } }, input?: unknown) => unknown>()
-  const state: State = { id: 1, root: vault }
+  const state: State = { id: 1, root: over.current ?? vault }
   const calls: Array<{ root: string; focusFile: string | null }> = []
   registerSwitcherIpcHandlers<State>({ handle: (channel, handler) => handlers.set(channel, handler) }, {
     stateForSender: () => state,
     rootOf: (s) => s.root,
-    lists: () => ({ pinned: [plain], recents: [vault] }),
-    presence: (roots) => rootPresences(roots, { cacheDir: null }),
+    lists: () => over.lists ?? { pinned: [plain], recents: [vault] },
+    presence: (roots) => rootPresences(roots, { cacheDir }),
     home: base,
     isKnownRoot: async (root) => (over.known ?? [plain, vault]).includes(root),
     pickRoot: async () => over.picked ?? null,
@@ -79,12 +79,36 @@ function channels(over: { known?: string[]; picked?: { root: string; focusFile: 
   return { call, calls, state }
 }
 
-test('workspace:switcher-list sorts the pins and recents into Vaults and Folders, the window\'s root ticked', async () => {
-  const { call } = channels()
+test('the switcher shows existing pins before recents and includes a current vault absent from both', async () => {
+  const gone = join(base, 'gone')
+  const recent = join(base, 'nested', 'recent')
+  const recentVault = join(base, 'recent-vault')
+  await mkdir(recent, { recursive: true })
+  await mkdir(join(recentVault, '.writeflex'), { recursive: true })
+  await writeFile(join(recentVault, '.writeflex', 'vault.json'), '{"name":"Recent vault"}')
+  await mkdir(cacheDir, { recursive: true })
+  await writeFile(vaultSnapshotPath(cacheDir, recentVault), JSON.stringify({ root: recentVault, index: { works: [{}] } }))
+  const lists = { pinned: [gone, plain], recents: [recentVault, recent, plain] }
+  const { call } = channels({ lists })
   expect(await call('workspace:switcher-list')).toEqual({
-    vaults: [{ root: vault, name: 'Reports and proposals', works: null, current: true }],
-    folders: [{ root: plain, name: 'guides', parent: '~', current: false }],
+    vaults: [
+      { root: recentVault, name: 'Recent vault', works: 1, current: false },
+      { root: vault, name: 'Reports and proposals', works: null, current: true },
+    ],
+    folders: [
+      { root: plain, name: 'guides', parent: '~', current: false },
+      { root: recent, name: 'recent', parent: '~/nested', current: false },
+    ],
     currentIsVault: true,
+  })
+
+  const current = join(base, 'current')
+  await mkdir(current)
+  const other = channels({ current, lists: { pinned: [gone], recents: [] } })
+  expect(await other.call('workspace:switcher-list')).toEqual({
+    vaults: [],
+    folders: [{ root: current, name: 'current', parent: '~', current: true }],
+    currentIsVault: false,
   })
 })
 

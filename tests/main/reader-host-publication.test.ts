@@ -7,6 +7,7 @@ import { spawnSync } from 'node:child_process'
 import { createReaderResources } from '../../src/main/reading-room-resources'
 import { readerHostDevelopment } from '../../scripts/reader-host-development'
 import { build } from 'vite'
+import { makeViteWatchTestRoot } from '../helpers/watch-test-target.mjs'
 const A = resolve(import.meta.dir, '../..')
 const hash = (bytes: Uint8Array | string) => createHash('sha256').update(bytes).digest('hex')
 async function wait(check: () => boolean) {
@@ -30,7 +31,7 @@ function installedObserver(project: string, calls: string[]) {
   return { name: 'vite:electron-watcher', closeBundle: callback }
 }
 async function fixture(body: (f: any) => Promise<void>) {
-  const root = mkdtempSync(join(tmpdir(), 'wf-reader-watch-')), identity = statSync(root), project = root + '/p'
+  const root = makeViteWatchTestRoot(A), identity = statSync(root), project = root + '/p'
   const calls: string[] = [], errors: any[] = [], ends: any[] = []
   let watcher: any, closed = false, refuseOutput = false
   try {

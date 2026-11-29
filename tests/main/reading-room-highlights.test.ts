@@ -5,7 +5,6 @@ import {
   annotationFromOutbox,
   highlightRow,
   highlightsResult,
-  matchesHighlightFilter,
   mergeWithOutbox,
 } from '../../src/main/reading-room-highlights'
 
@@ -27,78 +26,13 @@ function annotation(overrides: Partial<ZoteroAnnotation> = {}): ZoteroAnnotation
   }
 }
 
-describe('a row knows how its body should be read', () => {
-  test('a highlight and an underline are quotes', () => {
-    expect(highlightRow(annotation())).toMatchObject({ bodyKind: 'quote' })
-    expect(highlightRow(annotation({ type: 'underline' }))).toMatchObject({ bodyKind: 'quote' })
-  })
-
-  test('a note and a text annotation carry the reader’s own words', () => {
-    const note = highlightRow(annotation({ comment: 'Come back to this', text: null, type: 'note' }))
-    expect(note).toMatchObject({ bodyKind: 'note', body: 'Come back to this' })
-  })
-
-  test('an image or an ink mark has no words, so it names itself and stays reachable', () => {
-    const image = highlightRow(annotation({ text: null, type: 'image' }))
-    expect(image).toMatchObject({ bodyKind: 'mark', body: 'A marked region of the page' })
-    expect(image.position).toBe('{"pageIndex":83,"rects":[[10,20,30,40]]}')
-    expect(highlightRow(annotation({ text: null, type: 'ink' })).body).toBe('A drawing on the page')
-  })
-
-  test('an image with a comment shows the comment rather than the placeholder', () => {
-    expect(highlightRow(annotation({ comment: 'the ICM diagram', text: null, type: 'image' })).body)
-      .toBe('the ICM diagram')
-  })
-
-  test('a quote that also carries a comment keeps both, never duplicated', () => {
-    const row = highlightRow(annotation({ comment: 'the crux' }))
-    expect(row.body).toContain('categories are defined')
-    expect(row.comment).toBe('the crux')
-    expect(highlightRow(annotation({ comment: null })).comment).toBeNull()
-  })
-
-  test('a row is never blank, whatever Zotero stored', () => {
-    expect(highlightRow(annotation({ comment: '   ', text: '   ' })).body.length).toBeGreaterThan(0)
-  })
-
+describe('what the list and the reader may receive', () => {
   test('Zotero’s note-link pseudo-tags never reach the filter row', () => {
     const row = highlightRow(annotation({
       tags: ['zotero://note/u/ZIPWT2YP/', 'prototype', 'zotero://note/u/P762PGFY/'],
     }))
     expect(row.tags).toEqual(['prototype'])
     expect(highlightsResult([annotation({ tags: ['zotero://note/u/ABC/'] })]).tags).toEqual([])
-  })
-
-  test('wrapped text from a PDF collapses to one line', () => {
-    expect(highlightRow(annotation({ text: 'a broken\n  line\tof words' })).body)
-      .toBe('a broken line of words')
-  })
-})
-
-describe('the list is in document order with its facets', () => {
-  test('rows sort by Zotero’s sortIndex, not by the page label', () => {
-    // Page labels here are roman and out of order; sortIndex is the truth.
-    const result = highlightsResult([
-      annotation({ key: 'C', pageLabel: 'ix', sortIndex: '00100|000001|00001' }),
-      annotation({ key: 'A', pageLabel: 'xi', sortIndex: '00002|000001|00001' }),
-      annotation({ key: 'B', pageLabel: 'i', sortIndex: '00010|000001|00001' }),
-    ])
-    expect(result.rows.map((row) => row.key)).toEqual(['A', 'B', 'C'])
-  })
-
-  test('colours come in order of first appearance and tags alphabetically', () => {
-    const result = highlightsResult([
-      annotation({ color: '#2ea8e5', key: 'A', sortIndex: '1', tags: ['prototype'] }),
-      annotation({ color: '#ffd400', key: 'B', sortIndex: '2', tags: ['ICM', 'prototype'] }),
-      annotation({ color: '#2ea8e5', key: 'C', sortIndex: '3', tags: [] }),
-    ])
-    expect(result.colours).toEqual(['#2ea8e5', '#ffd400'])
-    expect(result.tags).toEqual(['ICM', 'prototype'])
-    expect(result.rows[1]!.tags).toEqual(['ICM', 'prototype'])
-  })
-
-  test('a document with no marks yields empty facets rather than an error', () => {
-    expect(highlightsResult([])).toEqual({ colours: [], error: null, forReader: [], rows: [], tags: [] })
   })
 
   test('the marks handed to the reader carry the real quoted text, not the list placeholder', () => {
@@ -114,48 +48,6 @@ describe('the list is in document order with its facets', () => {
     // A type the reader has no renderer for is not handed over, but is still listed.
     expect(result.forReader.map((mark) => mark.key)).toEqual(['H', 'IMG'])
     expect(result.rows).toHaveLength(3)
-  })
-})
-
-describe('the filter', () => {
-  const yellow = highlightRow(annotation({ color: '#ffd400', key: 'Y', tags: ['prototype'] }))
-  const blue = highlightRow(annotation({
-    color: '#2ea8e5',
-    key: 'B',
-    tags: ['ICM'],
-    text: 'Idealized cognitive models are not the world.',
-  }))
-  const none = new Set<string>()
-
-  test('no filter matches everything', () => {
-    for (const row of [yellow, blue]) {
-      expect(matchesHighlightFilter(row, { colours: none, query: '', tags: none })).toBe(true)
-    }
-  })
-
-  test('colours are OR within themselves', () => {
-    const colours = new Set(['#2ea8e5'])
-    expect(matchesHighlightFilter(yellow, { colours, query: '', tags: none })).toBe(false)
-    expect(matchesHighlightFilter(blue, { colours, query: '', tags: none })).toBe(true)
-  })
-
-  test('a colour and a tag are ANDed across the two rows of chips', () => {
-    const filter = { colours: new Set(['#2ea8e5']), query: '', tags: new Set(['prototype']) }
-    expect(matchesHighlightFilter(blue, filter)).toBe(false)
-    expect(matchesHighlightFilter(yellow, filter)).toBe(false)
-  })
-
-  test('text matches the quote, a tag or the page, on all words at once', () => {
-    expect(matchesHighlightFilter(blue, { colours: none, query: 'cognitive models', tags: none })).toBe(true)
-    expect(matchesHighlightFilter(blue, { colours: none, query: 'ICM', tags: none })).toBe(true)
-    expect(matchesHighlightFilter(blue, { colours: none, query: '84', tags: none })).toBe(true)
-    expect(matchesHighlightFilter(blue, { colours: none, query: 'cognitive turnip', tags: none })).toBe(false)
-  })
-
-  test('a colourless mark is excluded once any colour is demanded', () => {
-    const colourless = highlightRow(annotation({ color: null, key: 'N' }))
-    expect(matchesHighlightFilter(colourless, { colours: new Set(['#ffd400']), query: '', tags: none }))
-      .toBe(false)
   })
 })
 

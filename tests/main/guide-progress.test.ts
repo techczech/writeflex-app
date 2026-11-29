@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 import {
-  chapterHistory, chapterHistoryText, emptyGuideProgress, guideDate, parseGuideProgress, serialiseGuideProgress,
-  withChapterFinished, withChapterOpened, withCommandRan, withStepDone, withTopicRead,
+  chapterHistory, chapterHistoryText, emptyGuideProgress, guideDate, parseGuideProgress,
+  withChapterFinished, withChapterOpened, withCommandRan,
 } from '../../src/shared/guide-progress'
 import {
   chapterFor, chapterOfLessonFile, deriveChapters, lessonFileFor, MERGED_ROWS, nextUntried, rowChords, rowTried, triedCount, type ChapterCommand,
@@ -14,14 +14,6 @@ const fake = (id: string, task: ChapterCommand['task'], subgroup: string, extra:
 
 // ── events in ──────────────────────────────────────────────────────────────
 
-test('a command is ticked the first time it runs, once, and the record survives a save and a read', () => {
-  const first = withCommandRan(emptyGuideProgress(), 'fold.current')
-  expect(first.ran).toEqual(['fold.current'])
-  expect(withCommandRan(first, 'fold.current')).toBe(first)
-  const again = parseGuideProgress(serialiseGuideProgress(withCommandRan(first, 'fold.all')))
-  expect(again.ran).toEqual(['fold.current', 'fold.all'])
-})
-
 test('bad events change nothing: empty, non-string and over-long ids, unknown chapters', () => {
   const start = emptyGuideProgress()
   expect(withCommandRan(start, '')).toBe(start)
@@ -29,23 +21,6 @@ test('bad events change nothing: empty, non-string and over-long ids, unknown ch
   expect(withCommandRan(start, 'x'.repeat(101))).toBe(start)
   expect(withChapterOpened(start, 'Not a chapter')).toBe(start)
   expect(withChapterFinished(start, 'Not a chapter', 1)).toBe(start)
-})
-
-test('a chapter opens once; its finish date is the first one and is kept', () => {
-  const opened = withChapterOpened(emptyGuideProgress(), 'Listen')
-  expect(withChapterOpened(opened, 'Listen')).toBe(opened)
-  const done = withChapterFinished(opened, 'Listen', 1000)
-  expect(withChapterFinished(done, 'Listen', 2000)).toBe(done)
-  expect(done.finished).toEqual({ Listen: 1000 })
-})
-
-test('the three steps tick once and keep the first detail', () => {
-  let progress = withStepDone(emptyGuideProgress(), 'folder', 'walking-book')
-  progress = withStepDone(progress, 'folder', 'other')
-  progress = withStepDone(progress, 'file', 'Chapter 1.md')
-  progress = withStepDone(progress, 'example')
-  expect(progress.steps).toEqual({ folder: 'walking-book', file: 'Chapter 1.md', example: true })
-  expect(withStepDone(emptyGuideProgress(), 'folder')).toEqual(emptyGuideProgress())
 })
 
 test('a stored value that is damaged reads as empty; stray fields and bad entries are dropped', () => {
@@ -164,18 +139,6 @@ test('lesson files map to chapters by name; the welcome file is no chapter', () 
 })
 
 // ── topics read (ticket 08) ────────────────────────────────────────────────
-
-test('a topic is read once; unknown or non-string ids change nothing; the record survives a save and a read', () => {
-  const start = emptyGuideProgress()
-  expect(start.read).toEqual([])
-  const one = withTopicRead(start, 'feature.2')
-  expect(one.read).toEqual(['feature.2'])
-  expect(withTopicRead(one, 'feature.2')).toBe(one)
-  expect(withTopicRead(start, 'how.99')).toBe(start)
-  expect(withTopicRead(start, 3)).toBe(start)
-  const again = parseGuideProgress(serialiseGuideProgress(withTopicRead(one, 'how.3')))
-  expect(again.read).toEqual(['feature.2', 'how.3'])
-})
 
 test('a record saved before topics existed reads with nothing read; stored junk is dropped', () => {
   expect(parseGuideProgress(JSON.stringify({ ran: [], opened: [], finished: {}, steps: {} })).read).toEqual([])

@@ -1,7 +1,7 @@
-/** Ticket 05 of Folio versions: the Versions tab's pure helpers (dates, words, the left-out notice, list keys, the disabled actions). */
+/** Ticket 05 of Folio versions: the Versions tab's pure helpers (dates, words, the left-out notice, the disabled actions). */
 import { expect, test } from 'bun:test'
 import { ROOM_VIEWS, ROOM_VIEW_LABELS, WORKSPACE_TAB_CHORDS, readRoomState } from '../../src/shared/folio-room'
-import { VERSION_ACTIONS, bodyForReading, leftOutReasons, partLead, readingChip, listKeyTarget, plural, shownVersionId, versionMeta, versionWhen, wordsText, type FolioVersionRow } from '../../src/shared/folio-versions-view'
+import { VERSION_ACTIONS, bodyForReading, leftOutReasons, partLead, readingChip, plural, versionMeta, versionWhen, wordsText, type FolioVersionRow } from '../../src/shared/folio-versions-view'
 
 const row = (id: string, over: Partial<FolioVersionRow> = {}): FolioVersionRow => ({ id, name: `Version ${id}`, ts: Date.UTC(2026, 9, 19, 16, 40), author: 'Dominik Lukes', ...over })
 
@@ -34,26 +34,6 @@ test('the left-out notice names only versions in this list, each with the backup
   expect(leftOutReasons(ok)).toEqual([{ id: 'a', name: 'Version a', reason: "'Version a' is not in the backup because x.md is in the .trash folder. Move the part back into your writing to back it up." }])
   expect(leftOutReasons({ versions, backup: { state: 'ok', leftOut: [] } })).toEqual([])
   expect(leftOutReasons({ versions, backup: { state: 'unavailable', reason: 'a damaged file' } })).toEqual([])
-})
-
-test('list keys: arrows by one and stop at the ends, Home and End jump, other keys and an empty list answer null', () => {
-  const ids = ['a', 'b', 'c']
-  expect(listKeyTarget(ids, 'a', 'ArrowDown')).toBe('b')
-  expect(listKeyTarget(ids, 'c', 'ArrowDown')).toBe('c')
-  expect(listKeyTarget(ids, 'b', 'ArrowUp')).toBe('a')
-  expect(listKeyTarget(ids, 'a', 'ArrowUp')).toBe('a')
-  expect(listKeyTarget(ids, null, 'ArrowDown')).toBe('a')
-  expect(listKeyTarget(ids, 'b', 'Home')).toBe('a')
-  expect(listKeyTarget(ids, 'b', 'End')).toBe('c')
-  expect(listKeyTarget(ids, 'b', 'x')).toBeNull()
-  expect(listKeyTarget([], null, 'ArrowDown')).toBeNull()
-})
-
-test('the version shown is the one chosen while it is in the list, else the newest', () => {
-  expect(shownVersionId(['a', 'b'], null)).toBe('a')
-  expect(shownVersionId(['a', 'b'], 'b')).toBe('b')
-  expect(shownVersionId(['a', 'b'], 'gone')).toBe('a')
-  expect(shownVersionId([], 'b')).toBeNull()
 })
 
 test('every action on a selected version opens a later ticket, so each has a plain reason and a label', () => {

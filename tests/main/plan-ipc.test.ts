@@ -90,11 +90,25 @@ test('plan:add-parts, plan:reorder-parts and plan:remove-added run the Folio out
   await expect(api.invoke('plan:reorder-parts', { dir: 'report', order: ['x'], expected: [] })).rejects.toThrow('Invalid running order.')
 })
 
-test('plan:read executes the real reader', async () => {
-  await write('report/_report_INDEX.md', '# Report\n\n## Running order\n\n- [[Opening]]\n')
+test('plan:read preserves the authored rows, glosses and roles from the Index Note', async () => {
+  await write('report/_report_INDEX.md', [
+    '# Report', '', '## Running order',
+    '- [[Opening]] — Set up the argument #VIGNETTE #opening',
+    '1. [[Appendices]] - Supporting evidence #appendix #data-set',
+    '* [[Methods - overview]] — First pass - with detail #methods',
+    '27. [[Late appendix]]',
+    '* [[Conclusion]]',
+    '',
+  ].join('\n'))
   await write('report/opening.md', '# Opening\n')
-  const plan = await harness().invoke('plan:read', { dir: 'report' }) as { parts: Array<{ title: string }> }
-  expect(plan.parts.map((part) => part.title)).toEqual(['Opening'])
+  const plan = await harness().invoke('plan:read', { dir: 'report' }) as NonNullable<Awaited<ReturnType<typeof readPlan>>>
+  expect(plan.parts.map(({ title, path, gloss, role, tags }) => ({ title, path, gloss, role, tags }))).toEqual([
+    { title: 'Opening', path: 'report/opening.md', gloss: 'Set up the argument', role: 'vignette', tags: ['opening'] },
+    { title: 'Appendices', path: null, gloss: 'Supporting evidence', role: 'appendix', tags: ['data-set'] },
+    { title: 'Methods - overview', path: null, gloss: 'First pass - with detail', role: 'section', tags: ['methods'] },
+    { title: 'Late appendix', path: null, gloss: null, role: 'section', tags: [] },
+    { title: 'Conclusion', path: null, gloss: null, role: 'section', tags: [] },
+  ])
 })
 
 test('plan:insert-part executes the real writer', async () => {

@@ -5,15 +5,6 @@ import { fakeSpeechEngine } from '../../src/renderer/src/editor/speech-engine'
 const OPTS = { announce: 'silent' as const, changes: [] }
 const SOURCE = 'First sentence here. Second sentence here.\n\nSecond paragraph opens.'
 
-test('a boundary event reports the matching SOURCE offset, not the spoken offset', () => {
-  const engine = fakeSpeechEngine()
-  const states: any[] = []
-  const player = createPlayer(engine, (s) => states.push(s))
-  player.start(SOURCE, 0, OPTS)
-  engine.emitBoundary(engine.spoken[0].indexOf('Second'))
-  expect(states.at(-1).sourceOffset).toBe(SOURCE.indexOf('Second sentence'))
-})
-
 test('rate nudges by exactly 0.1 and clamps at both ends', () => {
   const base = fakeSpeechEngine()
   const appliedRates: number[] = []
@@ -70,14 +61,6 @@ test('resume restarts from the caret sentence, not from where the voice stopped'
   expect(engine.spoken[resumedAt].startsWith('Second sentence here.')).toBe(true)
 })
 
-test('the next paragraph is queued so playback does not stall at a paragraph end', () => {
-  const engine = fakeSpeechEngine()
-  const player = createPlayer(engine, () => {})
-  player.start(SOURCE, 0, OPTS)
-  engine.emitEnd()
-  expect(engine.spoken.at(-1)).toContain('Second paragraph opens.')
-})
-
 test('a level-one heading queues the following body paragraph before the heading ends', () => {
   const source = '# Heading one\n\nBody prose follows.'
   const engine = fakeSpeechEngine()
@@ -117,61 +100,109 @@ test('the interrupted error from a deliberate restart is not published as a play
   expect(player.state().speaking).toBe(true)
 })
 
-test('word boundaries publish the word range inside the source; punctuation stays outside', () => {
-  const source = 'A schema is the shape of a situation we already know, and more.'
-  const engine = fakeSpeechEngine()
-  const states: any[] = []
-  const player = createPlayer(engine, (s) => states.push(s))
-  player.start(source, 0, OPTS)
-  engine.emitBoundary(engine.spoken[0].indexOf('situation'), 'word')
-  expect(states.at(-1).word).toEqual({ from: source.indexOf('situation'), to: source.indexOf('situation') + 9 })
-  engine.emitBoundary(engine.spoken[0].indexOf('know'), 'word')
-  expect(source.slice(states.at(-1).word.from, states.at(-1).word.to)).toBe('know')
+test('Read aloud speaks prose and strips the Markdown used to present it', () => {
+  const cases = [
+    { name: 'heading and announcement', source: '## The Grammar of Attention\n\nPlain prose here.', announce: 'announce', spoken: 'Heading, level two: The Grammar of Attention. Plain prose here.' },
+    { name: 'heading in silent mode', source: '## The Grammar of Attention\n\nPlain prose here.', spoken: 'The Grammar of Attention. Plain prose here.' },
+    { name: 'emphasis and wikilink', source: 'This is *emphatically* true, as [[metaphor-partiality|the partiality note]] argues.', spoken: 'This is emphatically true, as the partiality note argues.' },
+    { name: 'Markdown link', source: 'See [the note](https://example.com/x?y=1) for more.', spoken: 'See the note for more.' },
+    { name: 'list and task items', source: '- first item\n1. second item\n- [x] finished item', spoken: 'first item. second item. finished item.' },
+    { name: 'unpunctuated list item', source: '- buy milk', spoken: 'buy milk.' },
+    { name: 'unpunctuated prose', source: 'buy milk', spoken: 'buy milk' },
+    { name: 'quotation', source: '> quoted line here.', spoken: 'quoted line here.' },
+  ] as const
+  for (const sample of cases) {
+    const engine = fakeSpeechEngine()
+    const player = createPlayer(engine, () => {})
+    player.start(sample.source, 0, { ...OPTS, announce: 'announce' in sample ? sample.announce : 'silent' })
+    for (let step = 0; step <= sample.source.split('\n').length && player.state().speaking; step++) engine.emitEnd()
+    expect(player.state().speaking, sample.name).toBe(false)
+    expect(engine.spoken.join(' '), sample.name).toBe(sample.spoken)
+  }
 })
 
-test('a voice that sends no word boundaries never gets a word mark, only the sentence position', () => {
-  const engine = fakeSpeechEngine()
-  const states: any[] = []
-  const player = createPlayer(engine, (s) => states.push(s))
-  player.start(SOURCE, 0, OPTS)
-  expect(states.every((s) => s.word === null)).toBe(true)
-  engine.emitBoundary(engine.spoken[0].indexOf('Second'), 'sentence')
-  expect(states.at(-1).sourceOffset).toBe(SOURCE.indexOf('Second sentence'))
-  expect(states.at(-1).word).toBeNull()
-})
-
-test('a sentence boundary drops the previous word instead of leaving it behind', () => {
+test.each([
+  { name: 'equals Setext heading', source: 'Title\n=====', opts: OPTS, spoken: 'Title.' },
+  { name: 'dash Setext heading', source: 'Title\n-----', opts: OPTS, spoken: 'Title.' },
+  {
+    name: 'announced dash Setext heading',
+    source: 'Title\n-----',
+    opts: { ...OPTS, announce: 'announce' as const },
+    spoken: 'Heading, level two: Title.',
+  },
+])('Read aloud omits the underline of a $name', ({ source, opts, spoken }) => {
   const engine = fakeSpeechEngine()
   const player = createPlayer(engine, () => {})
-  player.start(SOURCE, 0, OPTS)
-  engine.emitBoundary(engine.spoken[0].indexOf('sentence'), 'word')
-  expect(player.state().word).not.toBeNull()
-  engine.emitBoundary(engine.spoken[0].indexOf('Second'), 'sentence')
-  expect(player.state().word).toBeNull()
-})
 
-test('pausing keeps the word, stopping clears it', () => {
-  const engine = fakeSpeechEngine()
-  const player = createPlayer(engine, () => {})
-  player.start(SOURCE, 0, OPTS)
-  engine.emitBoundary(engine.spoken[0].indexOf('here'), 'word')
-  const word = player.state().word
-  expect(word).not.toBeNull()
-  player.pause()
-  expect(player.state().word).toEqual(word)
-  player.continuePaused()
-  expect(player.state().word).toEqual(word)
-  player.stop()
-  expect(player.state().word).toBeNull()
+  player.start(source, 0, opts)
+
+  expect(engine.spoken).toEqual([spoken])
+  engine.emitBoundary(spoken.indexOf('Title'), 'word')
+  expect(player.state().word).toEqual({ from: 0, to: 5 })
+  engine.emitEnd()
   expect(player.state().speaking).toBe(false)
 })
 
-test('a new paragraph starts with no word until the voice reports one', () => {
+test('Read aloud advances past a Setext underline and goes back to its title', () => {
+  const source = 'Intro.\n\nTitle\n=====\nBody prose.'
+  const titleFrom = source.indexOf('Title')
+  const bodyFrom = source.indexOf('Body prose')
   const engine = fakeSpeechEngine()
   const player = createPlayer(engine, () => {})
-  player.start(SOURCE, 0, OPTS)
-  engine.emitBoundary(engine.spoken[0].indexOf('here'), 'word')
+
+  player.start(source, titleFrom, OPTS)
+  expect(engine.spoken).toEqual(['Title.', 'Body prose.'])
+
   engine.emitEnd()
-  expect(player.state().sourceOffset).toBe(SOURCE.indexOf('Second paragraph'))
+  expect(player.state().sourceOffset).toBe(bodyFrom)
+  player.skipParagraph(-1)
+  expect(player.state().sourceOffset).toBe(titleFrom)
+  expect(engine.spoken.slice(-2)).toEqual(['Title.', 'Body prose.'])
+})
+
+test('Read aloud keeps a standalone thematic break silent between an ATX heading and prose', () => {
+  const source = '## Title\n---\n\nBody prose.'
+  const engine = fakeSpeechEngine()
+  const player = createPlayer(engine, () => {})
+
+  player.start(source, 0, { ...OPTS, announce: 'announce' })
+  for (let step = 0; step < 3 && player.state().speaking; step++) engine.emitEnd()
+
+  expect(engine.spoken.filter(Boolean)).toEqual(['Heading, level two: Title.', 'Body prose.'])
+  expect(player.state().speaking).toBe(false)
+})
+
+test('Read aloud moves the word mark with voice boundaries across sentences and paragraphs', () => {
+  const source = 'The **schema** is clear. Second sentence ends, here.\n\nNext paragraph.'
+  const engine = fakeSpeechEngine()
+  const player = createPlayer(engine, () => {})
+  player.start(source, 0, OPTS)
+  const first = engine.spoken[0]
+  expect(first).toBe('The schema is clear. Second sentence ends, here.')
+  expect(engine.spoken[1]).toBe('Next paragraph.')
   expect(player.state().word).toBeNull()
+
+  for (const [point, kind, word] of [
+    ['schema', 'word', 'schema'],
+    ['Second', 'sentence', null],
+    ['ends', 'word', 'ends'],
+  ] as const) {
+    engine.emitBoundary(first.indexOf(point), kind)
+    expect(player.state().sourceOffset, point).toBe(source.indexOf(point))
+    expect(player.state().word, point).toEqual(word === null ? null : {
+      from: source.indexOf(word), to: source.indexOf(word) + word.length,
+    })
+  }
+
+  const lastWord = player.state().word
+  player.pause()
+  expect(player.state().word).toEqual(lastWord)
+  player.continuePaused()
+  expect(player.state().word).toEqual(lastWord)
+  engine.emitEnd()
+  expect(player.state()).toMatchObject({ sourceOffset: source.indexOf('Next'), word: null, speaking: true })
+  engine.emitBoundary(0, 'word')
+  expect(player.state().word).toEqual({ from: source.indexOf('Next'), to: source.indexOf('Next') + 4 })
+  player.stop()
+  expect(player.state()).toMatchObject({ speaking: false, word: null })
 })

@@ -309,8 +309,12 @@ export function paneDragBounds(input: { viewportWidth: number; otherShownWidth: 
 }
 
 function readPaneWidth(key: string, fallback: number): number {
-  const stored = Number(localStorage.getItem(key))
-  return Number.isFinite(stored) && stored >= PANE_MIN && stored <= PANE_MAX ? stored : fallback
+  try {
+    const stored = Number(localStorage.getItem(key))
+    return Number.isFinite(stored) && stored >= PANE_MIN && stored <= PANE_MAX ? stored : fallback
+  } catch {
+    return fallback
+  }
 }
 
 export type PaneLayoutDeps = {

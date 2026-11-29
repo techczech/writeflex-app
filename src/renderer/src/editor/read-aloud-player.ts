@@ -1,3 +1,5 @@
+import { parseMarkdownBlocks } from '../../../shared/markdown/dialect'
+import { frontmatterBlock } from '../../../shared/markdown/frontmatter'
 import { caretSentence, paragraphAt, type ParagraphRange } from './focus-modes'
 import { segmentSentences, type SentenceRange } from './sentences'
 import type { SpeechEngine } from './speech-engine'
@@ -44,6 +46,8 @@ type ActiveParagraph = PreparedParagraph & {
   cancelledDeliberately: boolean
 }
 
+type SetextUnderline = { to: number; level: 1 | 2 }
+
 const MIN_RATE = 0.5
 const MAX_RATE = 2.5
 const RATE_STEP = 0.1
@@ -70,28 +74,58 @@ function localChanges(changes: PendingChange[] | undefined, range: ParagraphRang
     }))
 }
 
-function prepareParagraph(source: string, range: ParagraphRange, opts: SpeakableOptions): PreparedParagraph {
+function setextUnderlinesOf(source: string): ReadonlyMap<number, SetextUnderline> {
+  const underlines = new Map<number, SetextUnderline>()
+  if (!/^[ \t]{0,3}(?:=+|-{3,})[ \t]*\r?$/m.test(source)) return underlines
+
+  const bodyFrom = frontmatterBlock(source)?.end ?? (source.startsWith('\uFEFF') ? 1 : 0)
+  const body = parseMarkdownBlocks(source.slice(bodyFrom)).topNode
+  for (let node = body.firstChild; node; node = node.nextSibling) {
+    if (node.name !== 'SetextHeading1' && node.name !== 'SetextHeading2') continue
+    const marker = node.getChild('HeaderMark')
+    if (!marker) continue
+    const markerFrom = bodyFrom + marker.from
+    const from = source.lastIndexOf('\n', markerFrom - 1) + 1
+    const lineEnd = source.indexOf('\n', markerFrom)
+    underlines.set(from, {
+      to: lineEnd === -1 ? source.length : lineEnd,
+      level: node.name === 'SetextHeading1' ? 1 : 2,
+    })
+  }
+  return underlines
+}
+
+function prepareParagraph(
+  source: string,
+  range: ParagraphRange,
+  opts: SpeakableOptions,
+  setextUnderlines: ReadonlyMap<number, SetextUnderline>,
+): PreparedParagraph {
+  // Keep the typed-line range for navigation and highlighting. Give speech projection
+  // the underline as context, including any pending changes anchored in it.
+  const underline = setextUnderlines.get(range.to + 1)
+  const projectionRange = underline ? { from: range.from, to: underline.to } : range
   return {
     range,
-    speakable: projectSpeakable(source.slice(range.from, range.to), {
+    speakable: projectSpeakable(source.slice(projectionRange.from, projectionRange.to), {
       ...opts,
-      changes: localChanges(opts.changes, range),
-    }, range.from),
+      changes: localChanges(opts.changes, projectionRange),
+    }, range.from, underline && { level: underline.level, to: range.to - range.from }),
   }
 }
 
-function adjacentParagraph(source: string, range: ParagraphRange, direction: 1 | -1): ParagraphRange | null {
-  if (direction === 1) {
-    for (let pos = range.to + 1; pos < source.length; pos++) {
-      if (/\s/.test(source[pos])) continue
-      return paragraphAt(source, pos)
-    }
-    return null
-  }
-
-  for (let pos = range.from - 1; pos >= 0; pos--) {
+function adjacentParagraph(
+  source: string,
+  range: ParagraphRange,
+  direction: 1 | -1,
+  setextUnderlines: ReadonlyMap<number, SetextUnderline>,
+): ParagraphRange | null {
+  const first = direction === 1 ? range.to + 1 : range.from - 1
+  for (let pos = first; pos >= 0 && pos < source.length; pos += direction) {
     if (/\s/.test(source[pos])) continue
-    return paragraphAt(source, pos)
+    const candidate = paragraphAt(source, pos)
+    if (!candidate || !setextUnderlines.has(candidate.from)) return candidate
+    pos = direction === 1 ? candidate.to : candidate.from
   }
   return null
 }
@@ -135,6 +169,7 @@ export function createPlayer(engine: SpeechEngine, onState: (state: PlayerState)
   }
   let active: ActiveParagraph | null = null
   let queued: ActiveParagraph | null = null
+  let setextUnderlines: ReadonlyMap<number, SetextUnderline> = new Map()
 
   const publish = (): void => {
     onState({ ...currentState })
@@ -229,29 +264,34 @@ export function createPlayer(engine: SpeechEngine, onState: (state: PlayerState)
   }
 
   const queueFollowing = (playback: ActiveParagraph): void => {
-    const nextRange = adjacentParagraph(playback.source, playback.range, 1)
+    const nextRange = adjacentParagraph(playback.source, playback.range, 1, setextUnderlines)
     if (!nextRange) return
     queued = preparePlayback(
       playback.source,
       playback.opts,
-      prepareParagraph(playback.source, nextRange, playback.opts),
+      prepareParagraph(playback.source, nextRange, playback.opts, setextUnderlines),
       nextRange.from,
     )
     enqueue(queued)
   }
 
   const playFrom = (source: string, fromOffset: number, opts: SpeakableOptions): void => {
+    if (active?.source !== source) setextUnderlines = setextUnderlinesOf(source)
     if (active) active.cancelledDeliberately = true
     if (queued) queued.cancelledDeliberately = true
     engine.cancel()
     active = null
     queued = null
-    const range = paragraphAt(source, Math.max(0, Math.min(source.length, fromOffset)))
+    let range = paragraphAt(source, Math.max(0, Math.min(source.length, fromOffset)))
+    if (range && setextUnderlines.has(range.from)) {
+      range = adjacentParagraph(source, range, -1, setextUnderlines)
+      if (range) fromOffset = range.from
+    }
     if (!range) {
       finish()
       return
     }
-    active = preparePlayback(source, opts, prepareParagraph(source, range, opts), fromOffset)
+    active = preparePlayback(source, opts, prepareParagraph(source, range, opts, setextUnderlines), fromOffset)
     publishPlayback(active)
     enqueue(active)
     queueFollowing(active)
@@ -269,7 +309,7 @@ export function createPlayer(engine: SpeechEngine, onState: (state: PlayerState)
       return
     }
 
-    const range = adjacentParagraph(active.source, active.range, direction)
+    const range = adjacentParagraph(active.source, active.range, direction, setextUnderlines)
     if (!range) return
     const adjacentSentences = sentencesIn(active.source, range)
     const adjacent = direction === 1 ? adjacentSentences[0] : adjacentSentences.at(-1)
@@ -329,7 +369,7 @@ export function createPlayer(engine: SpeechEngine, onState: (state: PlayerState)
 
     skipParagraph(direction) {
       if (!active) return
-      const range = adjacentParagraph(active.source, active.range, direction)
+      const range = adjacentParagraph(active.source, active.range, direction, setextUnderlines)
       if (range) playFrom(active.source, range.from, active.opts)
     },
 

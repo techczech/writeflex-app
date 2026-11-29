@@ -49,6 +49,34 @@ const probe = String.raw`
     }).catch(error => { expect(error.message).toBe('captured options') })
     expect(forwarded.modelService).toBe(service)
     expect(forwarded.auth).toBe(auth)
+  } else if (process.argv[1] === 'flash') {
+    const { runRefreshModelsCommand } = await import('./src/renderer/src/commands/model-refresh-command.ts')
+    const refresh = handlers.get('agent:models-refresh')
+    const at = 456
+    for (const [report, expected] of [
+      [{ providers: { 'openai-codex': { added: ['a'], removed: [] } } }, '1 new model · Last checked just now'],
+      [{ providers: { 'openai-codex': { added: ['a', 'b'], removed: ['c'] } } }, '2 new models, 1 model removed · Last checked just now'],
+      [{ providers: { 'openai-codex': { added: [], removed: ['a', 'b'] } } }, '2 models removed · Last checked just now'],
+      [{}, 'Up to date · Last checked just now'],
+      [{ reused: true }, 'Checked just now — up to date'],
+      [{ reused: true, providers: { 'openai-codex': { added: ['a', 'b', 'c'], removed: [] } } }, 'Checked just now — 3 new models'],
+      [{ discovery: 'skipped', reason: 'not-signed-in' }, 'Sign in to an account to check for new models · Last checked just now (not signed in)'],
+      [{ discovery: 'failed', reason: 'offline' }, "Couldn't refresh: you are offline · Last check failed just now (offline)"],
+      [{ discovery: 'failed', reason: 'provider-error' }, "Couldn't refresh: the provider returned an error · Last check failed just now (provider error)"],
+      [{ discovery: 'failed', reason: 'empty-catalogue' }, "Couldn't refresh: the provider listed no models, so the current list was kept · Last check failed just now (provider listed no models)"],
+    ]) {
+      const flashes = []
+      const pending = runRefreshModelsCommand(() => refresh({ sender: { id: 7 } }), text => flashes.push(text), () => at + 1_000)
+      await Promise.resolve()
+      expect(flashes).toEqual(['Refreshing models…'])
+      release({ at, models, discovery: 'succeeded', reused: false, providers: {}, ...report })
+      await pending
+      expect(flashes).toEqual(['Refreshing models…', expected])
+    }
+    const flashes = []
+    await runRefreshModelsCommand(() => refresh({ sender: { id: 99 } }), text => flashes.push(text))
+    expect(flashes).toEqual(['Refreshing models…', "Couldn't refresh models: No window state for this renderer."])
+    registration.dispose()
   } else {
     expect(typeof listener).toBe('function')
     for (const discovery of ['succeeded', 'failed', 'skipped']) {
@@ -109,7 +137,7 @@ const probe = String.raw`
   await rm(root, { recursive: true, force: true })
 `
 
-for (const mode of ['events', 'forward']) {
+for (const mode of ['events', 'forward', 'flash']) {
   test(`shared model service ${mode} through real main seams`, async () => {
     const child = Bun.spawn([process.execPath, '-e', probe, mode], {
       cwd: new URL('../..', import.meta.url).pathname, stdout: 'pipe', stderr: 'pipe',

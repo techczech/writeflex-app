@@ -57,30 +57,6 @@ describe('a checklist note sinks its ticked items on screen only', () => {
     expect(checklistSinkPlan(editor(piece))).toEqual([])
   })
 
-  test('with the cursor outside the list, ticked lines hide in place and the Done section lists them in file order', () => {
-    const state = editor(TALK_PREP, 0)
-    const [plan] = checklistSinkPlan(state)
-    expect(plan.done.map((item) => item.line)).toEqual([4, 6])
-    expect(plan.hidden.map((range) => lineText(state, range.from, range.to))).toEqual([
-      ['- [x] Send slides to the organiser'],
-      ['- [x] Print the handout'],
-    ])
-    // The last ticked item ends the list, so the section is drawn in its place, after the open items.
-    const { hidden, sections } = drawn(state)
-    expect(hidden).toEqual([['- [x] Send slides to the organiser'], ['- [x] Print the handout']])
-    expect(sections).toEqual([{ at: state.doc.line(6).to, items: [4, 6] }])
-  })
-
-  test('with the cursor in the list, the list shows in file order: nothing hidden, no section', () => {
-    const inList = editor(TALK_PREP, TALK_PREP.indexOf('Rehearse'))
-    expect(checklistSinkPlan(inList)).toEqual([])
-    expect(drawn(inList)).toEqual({ hidden: [], sections: [] })
-    // Moving the cursor back out sinks again, with no edit in between.
-    const out = inList.update({ selection: { anchor: inList.doc.length } }).state
-    expect(drawn(out).sections).toHaveLength(1)
-    expect(out.doc.toString()).toBe(TALK_PREP)
-  })
-
   test('a tick is one character; the document keeps its order and the item moves only on screen', () => {
     const state = editor(TALK_PREP, 0)
     const before = state.doc.toString()

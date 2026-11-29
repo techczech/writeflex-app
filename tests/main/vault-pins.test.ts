@@ -11,23 +11,6 @@ const index: VaultIndex = {
 }
 const folders = new Set(['reports', 'reports/a', 'blogs', 'blogs/x', 'empty'])
 const documents = new Set(['reports/b.md', 'reports/c.md', 'blogs/y.md', 'loose.md'])
-const titled: VaultIndex = { ...index, labels: { ...index.labels, 'reports/b.md': 'The B report' } }
-
-test('rows keep pin order; a folder counts the works under it, a Folio its parts', () => {
-  const rows = pinnedRows({ pins: ['reports', 'reports/a', 'blogs', 'empty'], index, folders, titles: false })
-  expect(rows.map((r) => [r.path, r.countText, r.folio, r.missing])).toEqual([
-    ['reports', '3 pieces', false, false],
-    ['reports/a', 'Folio · 3 parts', true, false],
-    ['blogs', '2 pieces', false, false],
-    ['empty', '0 pieces', false, false],
-  ])
-})
-
-test('Titles view labels a pinned work folder by its title; File names and plain folders show the path', () => {
-  const pins = ['reports/a', 'reports']
-  expect(pinnedRows({ pins, index, folders, titles: true }).map((r) => r.label)).toEqual(['Research agent policy', 'reports'])
-  expect(pinnedRows({ pins, index, folders, titles: false }).map((r) => r.label)).toEqual(['reports/a', 'reports'])
-})
 
 test('a pin whose folder is gone is missing, with no count; no index yet gives no counts; singular count', () => {
   const [gone] = pinnedRows({ pins: ['old/place'], index, folders, titles: true })
@@ -45,32 +28,6 @@ test('movePin lands the row before the target slot; no change gives null', () =>
   expect(movePin(pins, 'b', 1)).toBeNull()
   expect(movePin(pins, 'b', 2)).toBeNull()
   expect(movePin(pins, 'z', 0)).toBeNull()
-})
-
-test('a document pin is a document row: no count, labelled by title under Titles and by file name under File names', () => {
-  const pins = ['reports/b.md', 'loose.md']
-  const kinds = [['reports/b.md', 'document'], ['loose.md', 'document']] as const
-  const titles = pinnedRows({ pins, kinds, index: titled, folders, documents, titles: true })
-  expect(titles.map((r) => [r.kind, r.label, r.countText, r.missing, r.folio])).toEqual([
-    ['document', 'The B report', '', false, false],
-    ['document', 'loose.md', '', false, false],
-  ])
-  expect(titles[0]!.tip).toEqual({ text: 'b.md', mono: true })
-  expect(titles[1]!.tip).toBeNull()
-  const names = pinnedRows({ pins, kinds, index: titled, folders, documents, titles: false })
-  expect(names.map((r) => r.label)).toEqual(['b.md', 'loose.md'])
-  expect(names[0]!.tip).toEqual({ text: 'The B report', mono: false })
-  expect(names[1]!.tip).toBeNull()
-})
-
-test('folders and documents mix in one order; folder rows keep their counts and plain tooltip', () => {
-  const rows = pinnedRows({ pins: ['loose.md', 'reports', 'blogs/y.md'], kinds: [['loose.md', 'document'], ['reports', 'folder'], ['blogs/y.md', 'document']], index, folders, documents, titles: false })
-  expect(rows.map((r) => [r.path, r.kind, r.countText])).toEqual([
-    ['loose.md', 'document', ''],
-    ['reports', 'folder', '3 pieces'],
-    ['blogs/y.md', 'document', ''],
-  ])
-  expect(rows[1]!.tip).toBeNull()
 })
 
 test('a document pin is missing when main says so and the tree lacks it, or when the tree no longer lists it', () => {

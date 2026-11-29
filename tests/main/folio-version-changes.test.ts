@@ -1,10 +1,10 @@
 /**
- * Ticket 06 of Folio versions (ADR-0052): the pure function "which parts and inserted files changed since version V" and the
- * sentences the cues use. Synthetic members only.
+ * Ticket 06 of Folio versions (ADR-0052): remaining helper edge cases for Folio version cues.
+ * The working-draft summary and dots are checked from disk in folio-version-cues.test.ts.
  */
 import { expect, test } from 'bun:test'
 import {
-  cellsDiffering, changedSinceVersion, changesSentence, countChanges, cueChipText, cueTotal, cuesFrom, dotLabel, embedOnLine, insertedStateSentence, partHistory, partSentence, usesSentence,
+  cellsDiffering, changedSinceVersion, changesSentence, countChanges, embedOnLine, insertedStateSentence, partHistory, partSentence, usesSentence,
   type SavedMember, type WorkingMember,
 } from '../../src/shared/folio-version-changes'
 
@@ -13,70 +13,15 @@ const work = (role: WorkingMember['role'], path: string, hash: string | null = p
 
 const SAVED: SavedMember[] = [saved('index', 'f/index.md'), saved('part', 'f/a.md'), saved('part', 'f/b.md'), saved('part', 'f/c.md'), saved('unlisted', 'f/loose.md'), saved('inserted', 'f/data/t.csv')]
 
-test('nothing differs: no parts, no inserted files, no dots', () => {
-  const change = changedSinceVersion(SAVED, SAVED.map((m) => work(m.role, m.path, m.hash, m.role === 'inserted' ? ['f/b.md'] : undefined)))
-  expect(change).toEqual({ changedParts: [], changedUnlisted: [], indexChanged: false, changedInserted: [], dotted: [], otherFiles: 0 })
-})
-
-test('one part edited and one inserted table edited: exactly those two parts carry a dot, and the table names the part that inserts it', () => {
-  const change = changedSinceVersion(SAVED, [
-    work('index', 'f/index.md'), work('part', 'f/a.md', 'a-changed'), work('part', 'f/b.md'), work('part', 'f/c.md'), work('unlisted', 'f/loose.md'),
-    work('inserted', 'f/data/t.csv', 'csv-changed', ['f/c.md']),
-  ])
-  expect(change.changedParts).toEqual(['f/a.md'])
-  expect(change.changedInserted).toEqual([{ path: 'f/data/t.csv', by: ['f/c.md'] }])
-  expect(change.dotted).toEqual(['f/a.md', 'f/c.md'])
-  expect(change.otherFiles).toBe(0)
-})
-
-test('a table inserted by the part that was edited too gives that part one dot, not two', () => {
-  const change = changedSinceVersion(SAVED, [work('part', 'f/a.md', 'x'), work('inserted', 'f/data/t.csv', 'y', ['f/a.md'])])
-  expect(change.dotted).toEqual(['f/a.md'])
-})
-
 test('a part the version did not hold is a change; one that is gone is not reported', () => {
   const change = changedSinceVersion(SAVED, [work('part', 'f/a.md'), work('part', 'f/new.md', 'n')])
   expect(change.changedParts).toEqual(['f/new.md'])
   expect(change.dotted).toEqual(['f/new.md'])
 })
 
-test('the Index Note and a file not in the outline are changes without a dot, and are counted as files', () => {
-  const change = changedSinceVersion(SAVED, [work('index', 'f/index.md', 'i2'), work('part', 'f/a.md'), work('unlisted', 'f/loose.md', 'l2')])
-  expect(change.dotted).toEqual([])
-  expect(change).toMatchObject({ indexChanged: true, changedUnlisted: ['f/loose.md'], otherFiles: 2 })
-})
-
 test('a saved copy that cannot be read, or a file too large to compare, is never reported as changed', () => {
   expect(changedSinceVersion([saved('part', 'f/a.md', null)], [work('part', 'f/a.md', 'x')]).dotted).toEqual([])
   expect(changedSinceVersion([saved('part', 'f/a.md', 'x')], [work('part', 'f/a.md', null)]).dotted).toEqual([])
-})
-
-test('an inserted file only a file not in the outline inserts is counted as a file, not given a dot', () => {
-  const change = changedSinceVersion(SAVED, [work('part', 'f/a.md'), work('unlisted', 'f/loose.md'), work('inserted', 'f/data/t.csv', 'y', ['f/loose.md'])])
-  expect(change.dotted).toEqual([])
-  expect(change.otherFiles).toBe(1)
-})
-
-test('the chip: counts parts, then files, and says so plainly when nothing changed', () => {
-  const since = { id: 'fv_1', name: 'After pilot numbers', ts: 1 }
-  const ready = (change: Parameters<typeof cuesFrom>[2]) => cuesFrom('f', since, change) as Extract<ReturnType<typeof cuesFrom>, { state: 'ready' }>
-  const base = changedSinceVersion(SAVED, SAVED.map((m) => work(m.role, m.path, m.hash)))
-  expect(cueChipText(ready(base))).toBe('No changes since “After pilot numbers”')
-  expect(cueTotal(ready(base))).toBe(0)
-  const two = ready(changedSinceVersion(SAVED, [work('part', 'f/a.md', 'x'), work('part', 'f/b.md', 'y')]))
-  expect(cueChipText(two)).toBe('2 parts changed since “After pilot numbers”')
-  const one = ready(changedSinceVersion(SAVED, [work('part', 'f/a.md', 'x')]))
-  expect(cueChipText(one)).toBe('1 part changed since “After pilot numbers”')
-  const mixed = ready(changedSinceVersion(SAVED, [work('part', 'f/a.md', 'x'), work('unlisted', 'f/loose.md', 'z')]))
-  expect(cueChipText(mixed)).toBe('1 part and 1 file changed since “After pilot numbers”')
-  const files = ready(changedSinceVersion(SAVED, [work('unlisted', 'f/loose.md', 'z')]))
-  expect(cueChipText(files)).toBe('1 file changed since “After pilot numbers”')
-})
-
-test('the dot has words for a screen reader: what changed in that part', () => {
-  const cues = cuesFrom('f', { id: 'fv_1', name: 'V1', ts: 1 }, changedSinceVersion(SAVED, [work('part', 'f/a.md', 'x'), work('part', 'f/c.md'), work('inserted', 'f/data/t.csv', 'y', ['f/c.md', 'f/a.md'])])) as Extract<ReturnType<typeof cuesFrom>, { state: 'ready' }>
-  expect(dotLabel(cues, 'f/a.md')).toBe('Changed since “V1”: its text and t.csv changed')
-  expect(dotLabel(cues, 'f/c.md')).toBe('Changed since “V1”: t.csv changed')
 })
 
 test('part history: how many versions held a part, and the newest in which its text differed from the one before', () => {

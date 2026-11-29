@@ -1,5 +1,5 @@
 import { setEvidenceDrag, useEvidenceAttachmentTarget } from '../folio-evidence-transfer'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ChevronDown, ChevronRight, CircleAlert, Clock, FileText, Globe, Link2, Search } from 'lucide-react'
 import type { RecentDocumentRow, ShelfRow, ShelfSearchResult } from '../../../preload'
 import { claimKeyboard } from './claim-keyboard'
@@ -55,15 +55,8 @@ type Stop =
 /** A stable empty list, so the stop table is not rebuilt on every keystroke. */
 const NO_RECENTS: RecentDocumentRow[] = []
 
-const EMPTY: ShelfSearchResult = {
-  diagnostics: [],
-  error: null,
-  matched: 0,
-  query: '',
-  rows: [],
-  total: 0,
-  zoteroDataDirectory: '',
-}
+const NO_ROWS: ShelfRow[] = []
+type ShelfSearchBasis = { query: string; collection: string | null }
 
 function kindIcon(kind: ShelfRow['kind']): JSX.Element {
   if (kind === 'pdf') return <FileText aria-hidden="true" />
@@ -104,9 +97,9 @@ export function ReadingRoomShelf({
   const citing = !!onCite
   const field = useRef<HTMLInputElement | null>(null)
   const listRef = useRef<HTMLDivElement | null>(null)
-  const request = useRef(0)
+  const reportSearchError = useRef(onError)
   const [query, setQuery] = useState('')
-  const [result, setResult] = useState<ShelfSearchResult | null>(null)
+  const [reply, setReply] = useState<{ basis: ShelfSearchBasis; result: ShelfSearchResult | null } | null>(null)
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set())
   const [cursor, setCursor] = useState(0)
   const [notice, setNotice] = useState<string | null>(null)
@@ -115,6 +108,9 @@ export function ReadingRoomShelf({
   // null until the tree has been read, so a remembered choice is never judged against an empty list.
   const [collection, setCollection] = useState<string | null>(null)
   const [collectionsReady, setCollectionsReady] = useState(false)
+  const basis = useMemo<ShelfSearchBasis>(() => ({ query, collection }), [query, collection])
+  const currentReply = reply?.basis === basis ? reply : null
+  const result = currentReply?.result ?? null
 
   // The tree is re-read each time the Shelf is raised (the main process rebuilds with the index), and the
   // remembered choice is resolved against it: a collection deleted in Zotero quietly becomes All.
@@ -126,11 +122,17 @@ export function ReadingRoomShelf({
       .shelfCollections()
       .then((next) => {
         if (!live) return
+        live = false
+        window.clearTimeout(giveUp)
         setNodes(next)
         setCollection(resolveStoredCollection(storedCollection(), next))
         setCollectionsReady(true)
+      }, () => {
+        if (!live) return
+        live = false
+        window.clearTimeout(giveUp)
+        setCollectionsReady(true)
       })
-      .catch(() => { if (live) setCollectionsReady(true) })
     return () => { live = false; window.clearTimeout(giveUp) }
   }, [focusToken])
   const pickerRows = useMemo(() => collectionRows(nodes), [nodes])
@@ -145,43 +147,50 @@ export function ReadingRoomShelf({
   // Recents are re-read whenever the Shelf is raised, so a paper opened this session is at the front
   // the next time the user looks. Failing to read them is not worth a message — the Shelf still works.
   useEffect(() => {
+    let live = true
     void window.writeflex.readingRoom
       .recentDocuments()
-      .then(setRecents)
-      .catch(() => { /* the history is a convenience; the library search is the guarantee */ })
+      .then((next) => {
+        if (!live) return
+        live = false
+        setRecents(next)
+      }, () => { /* the history is a convenience; the library search is the guarantee */ })
+    return () => { live = false }
   }, [focusToken])
 
-  // Raising the Shelf over a live document competes with the reader for the keyboard, so the claim
-  // retries until it sticks: without it `Search the Shelf` becomes a panel you must click into.
-  // It stands down while the collection picker holds the keyboard, or opening the picker straight after
-  // raising the Shelf would be undone by the claim and close the popover under the user's hands.
-  useEffect(() => claimKeyboard(() => (
-    document.activeElement?.closest('.reading-room-collection-picker') ? null : field.current
-  )), [focusToken])
+  useLayoutEffect(() => claimKeyboard(field.current), [focusToken])
 
-  // Instant search: every keystroke asks the main-process index, coalesced so a fast typist issues
-  // one query per pause rather than one per character. A stale reply can never overwrite a fresh one.
-  useEffect(() => {
+  useLayoutEffect(() => {
+    reportSearchError.current = onError
+  }, [onError])
+
+  // Retire the read in the same commit that removes its rows, including during the debounce.
+  useLayoutEffect(() => {
     if (!collectionsReady) return undefined
-    const token = (request.current += 1)
+    let live = true
     const timer = window.setTimeout(() => {
       void window.writeflex.readingRoom
-        .searchShelf(query, collection)
+        .searchShelf(basis.query, basis.collection)
         .then((next) => {
-          if (request.current !== token) return
-          setResult(next)
+          if (!live) return
+          live = false
+          setReply({ basis, result: next })
           setCursor(0)
           setNotice(null)
+        }, (error: unknown) => {
+          if (!live) return
+          live = false
+          setReply({ basis, result: null })
+          reportSearchError.current(error instanceof Error ? error.message : String(error))
         })
-        .catch((error: unknown) => {
-          if (request.current !== token) return
-          onError(error instanceof Error ? error.message : String(error))
-        })
-    }, query === '' ? 0 : 110)
-    return () => window.clearTimeout(timer)
-  }, [collection, collectionsReady, onError, query])
+    }, basis.query === '' ? 0 : 110)
+    return () => {
+      live = false
+      window.clearTimeout(timer)
+    }
+  }, [basis, collectionsReady])
 
-  const rows = result?.rows ?? EMPTY.rows
+  const rows = result && result.error === null ? result.rows : NO_ROWS
   // Recents answer "the thing I was reading yesterday", which search cannot; they belong to the
   // BROWSE state, so typing a query replaces them with matches rather than pushing them down the page.
   // Not while citing: a recents entry is a reading, and a citation needs a Shelf row. Not while a
@@ -229,6 +238,7 @@ export function ReadingRoomShelf({
   }, [])
 
   const activate = useCallback((stop: Stop): void => {
+    if (!stops.includes(stop)) return
     setNotice(null)
     if (stop.kind === 'recent') {
       onOpenRecent(stop.recent)
@@ -259,7 +269,7 @@ export function ReadingRoomShelf({
       return
     }
     onOpen(stop.row, stop.row.attachmentKey)
-  }, [onCite, onOpen, onOpenRecent, toggle])
+  }, [onCite, onOpen, onOpenRecent, stops, toggle])
 
   const onKeyDown = useCallback((event: React.KeyboardEvent): void => {
     if (event.key === 'Escape') {
@@ -297,10 +307,12 @@ export function ReadingRoomShelf({
     }
   }, [activate, active, expanded, onDismiss, stops.length, toggle])
 
-  const counted = result === null
+  const counted = currentReply === null
     ? 'Reading your Zotero library…'
-    : `${result.total.toLocaleString('en-GB')} items · sort: ${query.trim() ? 'relevance' : 'title'}`
-  const shown = result === null
+    : result
+      ? `${result.total.toLocaleString('en-GB')} items · sort: ${query.trim() ? 'relevance' : 'title'}`
+      : ''
+  const shown = !result || result.error
     ? ''
     : rows.length === result.matched
       ? `${rows.length} shown`
@@ -353,7 +365,7 @@ export function ReadingRoomShelf({
             {result.error}
           </p>
         )}
-        {notice && (
+        {result?.error === null && notice && (
           <p className="reading-room-shelf-notice" role="alert">
             <CircleAlert aria-hidden="true" />
             {notice}

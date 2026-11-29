@@ -54,30 +54,26 @@ async function translation(): Promise<void> {
   ])
 }
 
-test('translation shape: a part opening deeper nests under the chapter before it, one level in', async () => {
+test('Folio contents keeps the nested chapter structure, depth and live anchors', async () => {
   await translation()
-  const { rows } = await contents('tr')
-  expect(show(rows)).toEqual([
-    'piece-link Chapter One', 'level-2 One point',
-    'piece-link Chapter Two', 'level-2 Berlin a Kay', 'level-3 Colour terms',
-    'piece-link Chapter Three',
-  ])
-})
-
-test('toc_depth counts from the chapter level: 1 is chapters only, 2 adds one level below', async () => {
-  await translation()
-  expect(show((await contents('tr', { tocDepth: 1 })).rows)).toEqual(['piece-link Chapter One', 'piece-link Chapter Two', 'piece-link Chapter Three'])
-  expect(show((await contents('tr', { tocDepth: 2 })).rows)).toEqual([
-    'piece-link Chapter One', 'level-2 One point', 'piece-link Chapter Two', 'level-2 Berlin a Kay', 'piece-link Chapter Three',
-  ])
-})
-
-test('every contents link lands on an element of the page: a part on its section, a heading on its id', async () => {
-  await translation()
-  const { page, rows } = await contents('tr')
-  for (const row of rows) expect(page).toContain(`id="${row.href}"`)
-  expect(rows.find((row) => row.text === 'Berlin a Kay')?.href).toBe('p3-section')
-  expect(rows.find((row) => row.text === 'Colour terms')?.href).toMatch(/^p3-/)
+  const cases = [
+    { depth: undefined, rows: [
+      'piece-link Chapter One', 'level-2 One point',
+      'piece-link Chapter Two', 'level-2 Berlin a Kay', 'level-3 Colour terms',
+      'piece-link Chapter Three',
+    ] },
+    { depth: 1, rows: ['piece-link Chapter One', 'piece-link Chapter Two', 'piece-link Chapter Three'] },
+    { depth: 2, rows: [
+      'piece-link Chapter One', 'level-2 One point', 'piece-link Chapter Two', 'level-2 Berlin a Kay', 'piece-link Chapter Three',
+    ] },
+  ]
+  for (const { depth, rows: expected } of cases) {
+    const { page, rows } = await contents('tr', depth === undefined ? {} : { tocDepth: depth })
+    expect(show(rows)).toEqual(expected)
+    for (const row of rows) expect(page).toContain('id="' + row.href + '"')
+    if (depth !== 1) expect(rows.find((row) => row.text === 'Berlin a Kay')?.href).toBe('p3-section')
+    if (depth === undefined) expect(rows.find((row) => row.text === 'Colour terms')?.href).toMatch(/^p3-/)
+  }
 })
 
 test('Pangram shape: the title page is not listed; the parts are chapters', async () => {

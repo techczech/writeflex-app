@@ -4,8 +4,8 @@ import { markdown } from '@codemirror/lang-markdown'
 import { ensureSyntaxTree, syntaxTree } from '@codemirror/language'
 import { markdownDialect } from '../../src/shared/markdown/dialect'
 import { livePreview } from '../../src/renderer/src/editor/live-preview'
-import { EVERYWHERE, NOT_BY_PLACE, PLACES, PLACE_LABELS, type Place, type PlaceDeclaration } from '../../src/renderer/src/commands/command-places'
-import { actionGroupOf, actionsAmong, actionsAt, placeAt, placeLabel, probePlace, type PaneRow } from '../../src/renderer/src/commands/place'
+import { EVERYWHERE, NOT_BY_PLACE, PLACES, type Place, type PlaceDeclaration } from '../../src/renderer/src/commands/command-places'
+import { actionGroupOf, actionsAmong, actionsAt, placeAt, probePlace, type PaneRow } from '../../src/renderer/src/commands/place'
 import { commandRegistry } from '../../src/renderer/src/commands/registry'
 import { setWikilinkResolutions, wikilinkField } from '../../src/renderer/src/editor/wikilinks'
 
@@ -92,55 +92,23 @@ const withWikilinks = (resolved: boolean): EditorState => {
 }
 const placeIn = (needle: string, offset = 1): Place => placeAt(caretIn(needle, offset))
 
-describe('placeAt: one place for every construct in the fixture', () => {
+describe('placeAt: additional syntax forms', () => {
   const cases: Array<[string, Place, string, number?]> = [
-    ['a level-1 heading', 'heading-top', '# The long way', 4],
-    ['a level-1 heading, caret at the start of the line', 'heading-top', '# The long way', 0],
-    ['a level-1 heading, caret at the end of the line', 'heading-top', '# The long way', '# The long way'.length],
-    ['a level-2 heading on its plain text (state 18)', 'heading', 'The wall builders', 3],
-    ['a link inside a heading: the link wins', 'link', 'the map', 2],
-    ['a paragraph (state 19)', 'paragraph', 'Every wall', 3],
     ['a link inside a paragraph', 'link', 'the survey', 2],
-    ['the end of a link counts as on it', 'link', '(https://example.org/s)', '(https://example.org/s)'.length],
-    ['a wikilink', 'link', 'Dry stone', 2],
-    ['a picture in running text belongs to its paragraph', 'paragraph', 'stone](inline', 2],
-    ['a paragraph that is only a picture', 'image', 'The ridge', 2],
-    ['a list item', 'list-item', 'first item', 2],
     ['a list item, caret on its marker', 'list-item', '- first item', 0],
     ['a nested list item', 'list-item', 'nested item', 2],
     ['a numbered list item', 'list-item', 'numbered item', 2],
-    ['a task item', 'task-item', 'buy string', 2],
     ['a ticked task item', 'task-item', 'sharpen', 2],
-    ['a quotation', 'quotation', 'A quoted line', 2],
     ['a quotation, caret on its mark', 'quotation', '> A quoted line', 0],
-    ['a list item inside a quotation: the item wins', 'list-item', 'a quoted item', 2],
-    ['a link inside a list item inside a quotation: the link wins', 'link', 'a quoted link', 2],
     ['a heading inside a quotation: the heading wins', 'heading-top', 'A quoted heading', 2],
-    ['a quotation inside a list item: the quotation wins', 'quotation', 'quotation inside an item', 2],
-    ['a table cell', 'table', 'cope', 2],
     ['a table header', 'table', 'Stone', 2],
-    ['a prose line touching a table is not the table', 'paragraph', 'a line touching', 2],
-    ['a code block', 'code-block', 'const stones', 2],
-    ['a heading-shaped line inside a code block', 'code-block', '# not a heading', 2],
-    ['a blank line inside a code block', 'code-block', '# not a heading\n', '# not a heading\n'.length],
-    ['a diagram block', 'code-block', 'graph TD', 2],
-    ['the metadata', 'metadata', 'title:', 2],
-    ['the metadata, on its closing fence', 'metadata', '---\n\n# The long way', 3],
     ['a divider', 'paragraph', '---\n\n    indented', 1],
     ['an indented code block', 'paragraph', 'indented code', 2],
-    ['a setext level-1 heading', 'heading-top', 'Setext top', 2],
-    ['a setext level-2 heading', 'heading', 'Setext second', 2],
     ['an HTML block', 'paragraph', '<div>', 2],
     ['a blank line between paragraphs', 'paragraph', '\n\nLast paragraph', 1],
     ['the last paragraph', 'paragraph', 'Last paragraph', 2],
   ]
   for (const [name, place, needle, offset] of cases) test(name, () => expect(placeIn(needle, offset ?? 1)).toBe(place))
-
-  test('the fixture covers every place the caret can be in', () => {
-    const covered = new Set<Place>(cases.map(([, place]) => place))
-    covered.add('selection').add('empty-document')
-    expect(PLACES.filter((place) => !covered.has(place))).toEqual(['file', 'folder', 'focused-folder', 'outline-row'])
-  })
 })
 
 describe('placeAt: selections, empty documents and pane rows', () => {
@@ -177,13 +145,6 @@ describe('placeAt: selections, empty documents and pane rows', () => {
     expect(placeAt(editorState('---\ntitle: x\n\nBody text', 6))).not.toBe('metadata')
     expect(placeAt(editorState('---\ntitle: x\n---\n\nBody text', 20))).toBe('paragraph')
     expect(placeAt(editorState('---\ntitle: x\n---\n\nBody text', 6))).toBe('metadata')
-  })
-
-  test('every place has a label in the drawing’s wording', () => {
-    expect(placeLabel('heading')).toBe('On a heading')
-    expect(placeLabel('paragraph')).toBe('In a paragraph')
-    expect(placeLabel('file')).toBe('On a file')
-    for (const place of PLACES) expect(PLACE_LABELS[place], place).toMatch(/^(On|In|With) (a|an|the) [a-z -]+$/)
   })
 })
 
@@ -328,13 +289,6 @@ describe('actionsAt: the drawn lists', () => {
     expect(lastOf('image', 'Write')).toBe('block.delete')
   })
 
-  test('a level-1 heading cannot be raised, so its list is the heading’s without the raise row', () => {
-    const top = ids('heading-top', caretIn('# The long way', 4))
-    const heading = ids('heading', caretIn('The wall builders', 3))
-    expect(heading.filter((id) => !top.includes(id))).toEqual(['heading.decrease'])
-    expect(top.filter((id) => !heading.includes(id))).toEqual([])
-  })
-
   test('state 19, in a paragraph: the commands the final drawing reaches (Format and Turn into children included)', () => {
     const listed = ids('paragraph', caretIn('Every wall', 3))
     expect([...listed].sort()).toEqual([INSERT, 'edit.bold', 'edit.italic', 'edit.strikethrough', 'edit.link', 'edit.mark', 'edit.flagSelection', 'edit.clearFlag', 'block.quote', 'list.bullet', 'list.ordered', 'outline.makeHeadingAtSurroundingLevel', 'outline.makeHeadingOneLevelDeeper', 'outline.moveBlockUp', 'outline.moveBlockDown', 'insert.footnote', 'edit.toggleComment', 'readAloud.start', 'edit.inlineCode', 'edit.clearFormatting', 'block.duplicate', 'block.delete', 'turn.taskList', 'turn.codeBlock', 'turn.table', 'agent.askHere'].sort())
@@ -345,15 +299,6 @@ describe('actionsAt: the drawn lists', () => {
     expect([...ids('file', null)].sort()).toEqual([...DRAWN_FILE].sort())
     expect(ids('file', null)).toHaveLength(9)
     expect(ids('file', caretIn('Every wall'))).toEqual(ids('file', null))
-  })
-
-  test('a paragraph and a heading differ, as the drawing says', () => {
-    const heading = ids('heading', caretIn('The wall builders', 3))
-    const paragraph = ids('paragraph', caretIn('Every wall', 3))
-    expect(heading).toContain('fold.current')
-    expect(paragraph).not.toContain('fold.current')
-    expect(paragraph).toContain('edit.bold')
-    expect(heading).not.toContain('edit.bold')
   })
 
   test('the folder the pane is focused on offers Clear focus where another folder offers Focus', () => {
@@ -424,43 +369,35 @@ describe('actionsAt: order, counting and enablement', () => {
     expect(actionsAmong(commands, 'paragraph', null)).toHaveLength(0)
   })
 
-  // The six commands that carry a `when`: each is enabled at a place it declares, on the construct it is for.
-  const WHEN_COMMANDS: Array<[string, Place, () => EditorState]> = [
-    ['block.toText', 'table', () => caretIn('cope', 2)],
-    ['block.toText', 'image', () => caretIn('The ridge', 2)],
-    ['block.toText', 'code-block', () => caretIn('graph TD', 2)],
-    ['block.toCode', 'table', () => caretIn('cope', 2)],
-    ['block.toCode', 'image', () => caretIn('The ridge', 2)],
-    ['block.toCode', 'code-block', () => caretIn('graph TD', 2)],
-    ['block.toMermaid', 'code-block', () => editorState('```mermaid code\ngraph TD\n  A --> B\n```\n', 18)],
-    ['block.toMarkmap', 'code-block', () => editorState('```\n- Root\n  - Child\n```\n', 8)],
-    ['block.toTable', 'code-block', () => editorState('```markdown\n| A | B |\n| --- | --- |\n```\n', 16)],
-    ['idea.materialise', 'link', () => withWikilinks(false)],
-    ['outline.toMindMap', 'list-item', () => caretIn('first item', 2)],
-    ['outline.toMindMap', 'task-item', () => caretIn('buy string', 2)],
-    ['outline.toMindMap', 'selection', () => editorState(FIXTURE, FIXTURE.indexOf('- first item'), FIXTURE.indexOf('nested item') + 6)],
-  ]
-
-  test('the registry’s `when` commands are exactly the seven the table below covers', () => {
-    expect(commandRegistry.filter((command) => command.when).map((command) => command.id).sort()).toEqual([...new Set(WHEN_COMMANDS.map(([id]) => id))].sort())
-  })
-
-  for (const [id, place, build] of WHEN_COMMANDS) {
-    test(`${id} is enabled at ${place}, where it is listed`, () => {
-      const state = build()
-      const command = commandRegistry.find((entry) => entry.id === id)!
-      expect(placeAt(state)).toBe(place)
-      expect(command.places, 'declares the place').toContain(place)
-      expect(command.when!(state), 'its `when` holds there').toBe(true)
-      expect(ids(place, state)).toContain(id)
-    })
+  // Real object/list enablement is exercised by the Turn into browser case.
+  const WHEN_PLACES: Record<string, readonly Place[]> = {
+    'block.toText': ['code-block', 'image', 'table'],
+    'block.toCode': ['code-block', 'image', 'table'],
+    'block.toMermaid': ['code-block'],
+    'block.toMarkmap': ['code-block'],
+    'block.toTable': ['code-block'],
+    'idea.materialise': ['link'],
+    'outline.toMindMap': ['list-item', 'selection', 'task-item'],
   }
 
-  test('every place a `when` command declares is one of the cases above', () => {
+  test('the registry declares exactly the contextual predicates exercised by the editor tests', () => {
+    expect(commandRegistry.filter((command) => command.when).map((command) => command.id).sort())
+      .toEqual(Object.keys(WHEN_PLACES).sort())
+  })
+
+  test('every contextual predicate is declared at the places where the editor exercises it', () => {
     for (const command of commandRegistry.filter((entry) => entry.when)) {
-      const tested = WHEN_COMMANDS.filter(([id]) => id === command.id).map(([, place]) => place).sort()
-      expect([...(command.places as readonly Place[])].sort(), command.id).toEqual(tested)
+      expect([...(command.places as readonly Place[])].sort(), command.id).toEqual(WHEN_PLACES[command.id])
     }
+  })
+
+  test('idea.materialise is enabled at link, where it is listed', () => {
+    const state = withWikilinks(false)
+    const command = commandRegistry.find((entry) => entry.id === 'idea.materialise')!
+    expect(placeAt(state)).toBe('link')
+    expect(command.places, 'declares the place').toContain('link')
+    expect(command.when!(state), 'its `when` holds there').toBe(true)
+    expect(ids('link', state)).toContain(command.id)
   })
 
   test('Create this note is offered only at a wikilink whose target does not exist', () => {

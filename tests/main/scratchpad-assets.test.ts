@@ -5,6 +5,7 @@ import { Workspace } from '../../src/main/workspace'
 import { buildVerbTable } from '../../src/main/verbs'
 import { READ_OPERATIONS } from '../../src/main/cli/read-operations'
 import { readScratchInventory } from '../../src/main/scratchpad-inventory'
+import { assetStillCurrent } from '../../src/shared/scratchpad-inventory'
 import { ScratchpadStore } from '../../src/main/scratchpad-store'
 import { waitingLossless } from '../../src/main/scrap-listing'
 import { pauseCollectionWrites, resumeCollectionWrites } from '../../src/main/collection-write-gate'
@@ -99,6 +100,50 @@ test('Folio inventory asks live owners for each resolved part; unsaved content w
   const changed = await readScratchInventory(new Workspace(root), { activePath: 'source/part.md', scope: 'part' }, async () => [{ path: 'source/part.md', content: '' }])
   expect(changed.items).toEqual([])
 })
+test('part inventory lists complete source objects and leaves Markdown examples out', async () => {
+  const path = 'source/part.md'
+  const ws = new Workspace(root)
+  const picture = '![Loop](assets/loop.png)'
+  const svg = '```svg\n<svg xmlns="http://www.w3.org/2000/svg"><rect width="2" height="2"/></svg>\n```'
+  const chip = '[⟨Source 2026⟩](zotero://select/library/items/ABCD1234)'
+  const table = `| Evidence |\n| --- |\n| ${chip} |`
+  const widget = '[Simulation: assets/demo.html]'
+  const diskSvg = svg.replaceAll('\n', '\r\n')
+  const disk = [picture, picture, diskSvg].join('\r\n\r\n')
+  await writeFile(join(root, path), disk)
+  const live = [
+    '# Draft', picture, svg, table, widget,
+    `\`\`\`md\n${picture}\n${widget}\n\`\`\``, '    ' + picture, '`' + widget + '`', '> ' + widget,
+    'See ' + widget, '[Embed: https://example.com]', widget + ' words',
+  ].join('\n\n')
+
+  const sources = [
+    { basis: 'live', markdown: live, objects: [['pic', picture], ['svg', svg], ['table', table], ['ref', chip], ['widget', widget]] },
+    { basis: 'disk', markdown: disk, objects: [['pic', picture], ['pic', picture], ['svg', diskSvg]] },
+  ] as const
+  for (const { basis, markdown, objects } of sources) {
+    const readLive = basis === 'live' ? async () => [{ path, content: markdown }] : null
+    const { items } = await readScratchInventory(ws, { activePath: path, scope: 'part' }, readLive)
+    expect(items.map(item => [item.kind, item.markdown])).toEqual(objects)
+    expect(new Set(items.map(item => item.id)).size).toBe(items.length)
+    for (const item of items) {
+      const { from, to } = item.document!
+      expect(item.origin.path).toBe(path)
+      expect(item.document!.basis).toBe(basis)
+      expect(markdown.slice(from, to)).toBe(item.markdown)
+      expect(assetStillCurrent(item, markdown)).toBe(true)
+    }
+    if (basis === 'disk') expect(items[1].document!.line).toBe(3)
+    else {
+      const cited = items.find(item => item.kind === 'ref')!
+      expect(cited.cited?.count).toBe(1)
+      expect(cited.cited?.positions.map(({ from, to }) => markdown.slice(from, to))).toEqual([chip])
+      expect(assetStillCurrent(items[0], 'prefix\n' + markdown)).toBe(false)
+    }
+  }
+  expect(await readFile(join(root, path), 'utf8')).toBe(disk)
+})
+
 test('conflicting live owners refuse disk fallback and explicitly disk-only reads say disk', async () => {
   await writeFile(join(root, 'source/part.md'), '![Disk](assets/loop.png)')
   const disk = await readScratchInventory(new Workspace(root), { activePath: 'source/part.md', scope: 'part' }, null)

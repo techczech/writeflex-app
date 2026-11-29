@@ -1,30 +1,32 @@
-import { test, expect } from 'bun:test'
-import { extractTitle, fetchLinkTitle, validateRedirectTarget } from '../../src/main/fetch-title'
+import { test, expect, spyOn } from 'bun:test'
+import { fetchLinkTitle, validateRedirectTarget } from '../../src/main/fetch-title'
 
-test('extractTitle reads <title>, collapses whitespace, decodes basic entities', () => {
-  expect(extractTitle('<html><head><title>\n  A &amp; B &#8212; C  </title></head></html>')).toBe('A & B — C')
-  expect(extractTitle('<title lang="en">Attr title</title>')).toBe('Attr title')
-})
-
-test('extractTitle falls back to og:title, else null', () => {
-  expect(extractTitle('<meta property="og:title" content="OG Title">')).toBe('OG Title')
-  expect(extractTitle('<p>no title</p>')).toBeNull()
-  expect(extractTitle('<title></title>')).toBeNull()
-})
-
-test('extractTitle caps length at 200', () => {
-  const long = `<title>${'x'.repeat(300)}</title>`
-  expect(extractTitle(long)!.length).toBe(200)
+test('a pasted web link gets its title from the HTML response when available', async () => {
+  const cases = [
+    ['<title lang="en">\n  A &amp; B &#8212; C  </title>', 'A & B — C'],
+    ['<meta property="og:title" content="OG Title">', 'OG Title'],
+    ['<p>no title</p>', null],
+    ['<title></title>', null],
+    ['<title>&#xFFFFFFFF; ok &#4294967295;</title>', '� ok �'],
+    ['<title>' + 'x'.repeat(300) + '</title>', 'x'.repeat(200)],
+  ] as const
+  // Substitute the remote response. The real link-title reader still validates the URL,
+  // checks the response type and extracts the title. No request leaves the test.
+  const request = spyOn(globalThis, 'fetch').mockImplementation(async () => { throw new Error('Unexpected fetch') })
+  try {
+    for (const [html, title] of cases) {
+      request.mockResolvedValueOnce(new Response(html, { headers: { 'content-type': 'text/html' } }))
+      expect(await fetchLinkTitle('https://example.org/essay')).toBe(title)
+    }
+    expect(request).toHaveBeenCalledTimes(cases.length)
+  } finally {
+    request.mockRestore()
+  }
 })
 
 test('fetchLinkTitle rejects non-http(s) schemes without throwing', async () => {
   expect(await fetchLinkTitle('file:///etc/passwd')).toBeNull()
   expect(await fetchLinkTitle('not a url')).toBeNull()
-})
-
-test('extractTitle never throws on out-of-range numeric entities', () => {
-  expect(extractTitle('<title>&#xFFFFFFFF; ok</title>')).toBe('� ok')
-  expect(extractTitle('<title>&#4294967295;</title>')).toBe('�')
 })
 
 test('fetchLinkTitle refuses loopback, private, link-local, and .local hosts', async () => {

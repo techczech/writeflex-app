@@ -1,3 +1,4 @@
+import type { PaletteSkillLaunch, PaletteSkillScope, PaletteSkillTurn } from '../main/threads'
 import type { EpubPrepareRequest, EpubPrepareReply, EpubSaveReply } from '../shared/publication-export'
 import type { GitSyncAppPort } from '../shared/git-sync-view'
 import type { MenuCommand, MenuFocus } from '../shared/command-menu'
@@ -1089,7 +1090,7 @@ export type WriteFlexApi = {
     chooseFolder: () => Promise<string | null>
     countedCollections: () => Promise<CountedCollection[]>
     isCounted: (dir: string) => Promise<boolean>
-    setCounted: (dir: string, counted: boolean, root?: string) => Promise<CountedCollection[]>
+    setCounted: (dir: string, counted: boolean, root?: string) => Promise<FileSaveWritten | null>
     prime: (path: string, words: number) => Promise<boolean>
     activity: (path: string, words: number, at?: number, beforeWords?: number) => Promise<boolean>
     getSession: () => Promise<ExplicitSessionState | null>
@@ -1333,6 +1334,7 @@ export type WriteFlexApi = {
    *  legacy callers still supply a path; ambient:set owns the model-visible writer situation.
    *  `runOnFolder` (ticket 10) is a folder skill's launch folder: with an empty text, main sends the
    *  run-as-is instruction naming that folder instead of the open document. */
+  promptPaletteSkill: (target: PaletteSkillTurn, scope: PaletteSkillScope) => Promise<{ messages: ChatMessage[]; suggestions: Suggestion[] } | null>
   prompt: (text: string, activeFile?: string | null, activeCollectionDir?: string, runOnFolder?: string) => Promise<{ messages: ChatMessage[]; suggestions: Suggestion[] }>
   abortAgent: () => Promise<void>
   setModel: (provider: string, modelId: string) => Promise<AgentState>
@@ -1485,6 +1487,8 @@ export type WriteFlexApi = {
     activate: (id: string) => Promise<AgentState>
     newChat: () => Promise<AgentState>
     openSkill: (skillName: string) => Promise<AgentState>
+    openPaletteSkill: (skillName: string, launch: PaletteSkillLaunch) => Promise<AgentState | null>
+    retirePaletteSkill: (id: string) => Promise<void>
     /** Fire-and-return: completion arrives on onRunComplete (the M4 toast). */
     runSkill: (skillName: string, activeFile: string | null) => Promise<{ threadId: string }>
     /** Dispose a thread's instance (record stays as history); active close falls back to chat. */
@@ -2128,6 +2132,7 @@ const api: WriteFlexApi = {
   refreshModels: () => ipcRenderer.invoke('agent:models-refresh'),
   onModelsChanged: on('agent:models-changed'),
   getAgentState: () => ipcRenderer.invoke('agent:state'),
+  promptPaletteSkill: (target, scope) => ipcRenderer.invoke('agent:prompt', { text: '', ...scope, paletteSkill: target }),
   prompt: (text, activeFile, activeCollectionDir, runOnFolder) => ipcRenderer.invoke('agent:prompt', { text, activeFile, activeCollectionDir, ...(runOnFolder === undefined ? {} : { runOnFolder }) }),
   abortAgent: () => ipcRenderer.invoke('agent:abort'),
   setModel: (provider, modelId) => ipcRenderer.invoke('agent:set-model', { provider, modelId }),
@@ -2191,6 +2196,8 @@ const api: WriteFlexApi = {
     activate: (id) => ipcRenderer.invoke('threads:activate', id),
     newChat: () => ipcRenderer.invoke('threads:new-chat'),
     openSkill: (skillName) => ipcRenderer.invoke('threads:open-skill', skillName),
+    openPaletteSkill: (skillName, launch) => ipcRenderer.invoke('threads:open-skill', skillName, launch),
+    retirePaletteSkill: (id) => ipcRenderer.invoke('threads:retire-palette-skill', id),
     runSkill: (skillName, activeFile) => ipcRenderer.invoke('threads:run-skill', { skillName, activeFile }),
     close: (id) => ipcRenderer.invoke('threads:close', id),
     onRunComplete: on('threads:run-complete'),

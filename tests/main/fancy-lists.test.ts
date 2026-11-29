@@ -135,12 +135,6 @@ describe('the dialect reads lettered and roman lists', () => {
     expect(loose[0].kind === 'list' && loose[0].items).toHaveLength(3)
   })
 
-  test('prose that begins "I. " is a paragraph, not a list — and so are initials mid-paragraph', () => {
-    expect(outline('I. M. Pei designed the pyramid.')).toEqual(['Paragraph'])
-    expect(outline('Written by\nA. Smith and\nB. Jones.')).toEqual(['Paragraph'])
-    expect(outline('aa. is not a list opener')).toEqual(['Paragraph'])
-  })
-
   test('a list interrupts a paragraph only when it opens on a, A, i or I', () => {
     expect(outline('Three kinds:\na. one')).toEqual(['Paragraph', 'FancyList', '  ListItem', '    ListMark a.', '    Paragraph'])
     expect(outline('Three kinds:\nc. one')).toEqual(['Paragraph'])

@@ -7,7 +7,7 @@ import { app, ipcMain } from 'electron'
 import { relative, isAbsolute } from 'node:path'
 import { EXPERIMENTAL_GIT_SYNC_KEY, EXPERIMENTAL_GIT_SYNC_OFF, SYNC_VAULTS_KEY, experimentalGitSyncOn, syncVaultPreferences } from '../shared/git-sync-settings'
 import { randomUUID, createHash } from 'node:crypto'
-import { createGitVaultSync } from './git-vault-sync'
+import { createGitSyncScanner, createGitVaultSync } from './git-vault-sync'
 import { setSyncAppendProtection } from './git-vault-sync-private-history'
 import { machineState, syncGit } from './git-vault-sync-git'
 import { inspectGitVault } from './git-vault-discovery'
@@ -126,7 +126,8 @@ export function registerGitSync(settings: SettingsStore, changed: (state: Return
     const take = (i:number): Promise<any> => i===states.length ? work() : states[i]!.workspace!.exclusiveAll(()=>take(i+1))
     return take(0)
   }
-  const engine = createGitVaultSync({ settings, ownWrite, withFileLock })
+  const scanner = createGitSyncScanner(app.isPackaged ? join(process.resourcesPath, 'git-sync', 'gitleaks.toml') : undefined)
+  const engine = createGitVaultSync({ settings, ownWrite, withFileLock, scanner })
   type Slot = { /** Issue 257: the backup tool's evidence and the folder's ignored writing, read from records only. */ protection?: RemoteProtection; /** Issue 257: when WriteFlex last saved here (any vault, sync on or off), newest last, at most 50. */ saves?: number[]; /** A quit's send did not finish: its intent is kept until a send here confirms nothing is left. */ quitMark?: boolean; /** What the writer is told about that writing. */ leftAtQuit?: 'sending' | 'waiting' | 'sent'; result: GitVaultSyncResult; discovery: Awaited<ReturnType<typeof inspectGitVault>>; busy: boolean; saveVersion: number; statusDue?: number; statusStartedAt?: number; followUp?: 'send' | 'manual-send' | 'fetch'; checkQueued?: boolean; wait: number; editedAt?: number; failedAt?: number; next: number; checked: number; gitFolder: boolean; firstEdited?: number; edits: Record<string, number>; progress: SendProgress }
   const { refreshProtection, currentProtection, tool } = createRemoteCopy(settings)
   const slots = new Map<string, Slot>(), requests = new Map<string, { sender: number; root: string; windowRoot: string; resolve: (paths: string[]) => void }>()
@@ -393,7 +394,7 @@ export function registerGitSync(settings: SettingsStore, changed: (state: Return
   }
   let timer: ReturnType<typeof setInterval> | undefined
   const quitAttempt = async () => {
-    const short = createGitVaultSync({ settings, ownWrite, withFileLock, networkTimeoutMs: 2000, gitTimeoutMs: 2000, lockWaitMs: 500 })
+    const short = createGitVaultSync({ settings, ownWrite, withFileLock, scanner, networkTimeoutMs: 2000, gitTimeoutMs: 2000, lockWaitMs: 500 })
     const pending = [...slots].filter(([, s]) => s.result.enabled && s.discovery.state !== 'tools-missing' && (s.editedAt || s.result.pending.length || s.result.internalPending.length))
     let bound: ReturnType<typeof setTimeout> | undefined
     await Promise.race([Promise.all(pending.map(async ([root]) => {

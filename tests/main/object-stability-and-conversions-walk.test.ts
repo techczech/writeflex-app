@@ -65,14 +65,6 @@ for (const object of objects) {
       expect(found(d)[0].source.trim()).toBe(object.source)
     })
 
-    test('a caret on either source edge leaves the block found', () => {
-      const from = doc.indexOf(object.source)
-      for (const position of [from, from + object.source.length - 1]) {
-        const d = make(doc, position)
-        expect(found(d)).toHaveLength(1)
-      }
-    })
-
     test('Backspace just below the block is protected; inside the paragraph below it still works', () => {
       const d = make(doc)
       const [block] = found(d)

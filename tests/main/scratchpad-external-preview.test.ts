@@ -1,5 +1,4 @@
 import { expect, test } from 'bun:test'
-import { createHash } from 'node:crypto'
 import { crc32, deflateSync } from 'node:zlib'
 import sharp from 'sharp'
 import { checkExternalAsset, searchResultPreviewDataUri } from '../../src/main/scratchpad-external'
@@ -10,34 +9,7 @@ import { checkExternalAsset, searchResultPreviewDataUri } from '../../src/main/s
 // the pixel bound or an undecodable one honestly gets no preview (the metadata tile shows).
 
 const PREVIEW_MAX_BYTES = 192 * 1024
-const sha = (bytes: Buffer): string => createHash('sha256').update(bytes).digest('hex')
 const decode = (dataUri: string): Buffer => Buffer.from(dataUri.slice(dataUri.indexOf(',') + 1), 'base64')
-
-/** The proven synthetic repro bytes: 512×512 of deterministic noise, so PNG cannot shrink them. */
-async function largePng(): Promise<Buffer> {
-  const pixels = Buffer.alloc(512 * 512 * 3)
-  let state = 0x5ac12
-  for (let i = 0; i < pixels.length; i++) { state = (Math.imul(state, 1664525) + 1013904223) >>> 0; pixels[i] = state >>> 24 }
-  return sharp(pixels, { raw: { width: 512, height: 512, channels: 3 } }).png().toBuffer()
-}
-
-test('a valid large PNG gets a bounded webp thumbnail and its bytes are untouched', async () => {
-  const bytes = await largePng()
-  expect(bytes.length).toBeGreaterThan(PREVIEW_MAX_BYTES)
-  const digest = sha(bytes)
-  const checked = checkExternalAsset('synthetic-large.png', bytes)
-  expect(checked.ok).toBe(true)
-  expect(checked.ok && checked.kind === 'pic' && checked.previewDataUri).toBeUndefined()
-
-  const preview = await searchResultPreviewDataUri('synthetic-large.png', bytes, checked)
-  expect(preview).toStartWith('data:image/webp;base64,')
-  const thumb = decode(preview!)
-  expect(thumb.length).toBeLessThanOrEqual(PREVIEW_MAX_BYTES)
-  const meta = await sharp(thumb).metadata()
-  expect(meta.format).toBe('webp')
-  expect(Math.max(meta.width ?? 0, meta.height ?? 0)).toBeLessThanOrEqual(480)
-  expect(sha(bytes)).toBe(digest)
-})
 
 test('an already-small picture keeps the original-bytes preview, exactly as before', async () => {
   const small = await sharp({ create: { width: 24, height: 16, channels: 3, background: { r: 20, g: 40, b: 60 } } }).png().toBuffer()

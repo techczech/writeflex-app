@@ -603,6 +603,7 @@ test('a large connected picture previews as a bounded thumbnail, collects pointe
   const thumbBytes = Buffer.from(result.previewDataUri!.slice(result.previewDataUri!.indexOf(',') + 1), 'base64')
   expect(thumbBytes.length).toBeLessThanOrEqual(192 * 1024)
   const thumbMeta = await sharp(thumbBytes).metadata()
+  expect(thumbMeta.format).toBe('webp')
   expect(Math.max(thumbMeta.width ?? 0, thumbMeta.height ?? 0)).toBeLessThanOrEqual(480)
 
   // The off guard still kills the issued handle before anything is collected.

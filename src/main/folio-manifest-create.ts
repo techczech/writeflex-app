@@ -1,12 +1,10 @@
-import { activateFolioDeclaration } from './folio-declaration'
 import { MANIFEST_NAME, assertManifestAbsent } from './folio'
 import { NameTaken, type Workspace } from './workspace'
 
 /**
- * Make Folio's write, after the writer confirmed (Sol round 2, S1). The confirm card and the renderer's flush are
- * awaited, so an agent, another create request or another program can put a manifest in the folder before this
- * runs. Absence is checked again inside the workspace's write turn, immediately before the write, and the manifest is
- * created, never replaced (an exclusive link, EEXIST refused), so a manifest that appears even after that check is kept.
+ * Commit a Make Folio draft after confirmation or agent preparation. Recheck absence in the Workspace's
+ * write turn and request a create-only save. The agent's document-only Workspace guards the same save,
+ * including the checked rename on volumes without hard links.
  */
 export async function createFolioManifest(ws: Workspace, dir: string, draft: string, reportSkipped?: (message: string) => void): Promise<Awaited<ReturnType<Workspace['saveFile']>>> {
   const path = dir ? `${dir}/${MANIFEST_NAME}` : MANIFEST_NAME
@@ -19,7 +17,10 @@ export async function createFolioManifest(ws: Workspace, dir: string, draft: str
       if (error instanceof NameTaken) throw new Error(`A Folio manifest appeared in ${dir || 'the workspace root'} while Make Folio was waiting. Nothing was replaced.`)
       throw error
     }
-    await activateFolioDeclaration(ws, dir)
+    if (saved.content !== saved.written) {
+      throw new Error(`The Folio manifest in ${dir || 'the workspace root'} changed after it was created. Folio setup stopped.`)
+    }
+    await ws.activateFolioDeclaration(dir)
     return saved
   })
 }

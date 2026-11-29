@@ -10,6 +10,7 @@ import type { SettingsView } from '@app-patterns/settings-electron'
 import { useIpcAuthFlow } from '@bridle/electron/renderer'
 import { groupReadAloudVoices, type SpeechVoiceInfo } from './editor/speech-engine'
 import type { SettingsCountedCollection, SettingsModelChoice } from '../../preload/settings-api'
+import { humanReadableError } from './error-text'
 
 const PROVIDER_NAMES: Record<string, string> = { 'openai-codex': 'ChatGPT', anthropic: 'Anthropic', zai: 'Z.ai' }
 const providerName = (id: string): string => PROVIDER_NAMES[id] ?? id
@@ -136,6 +137,7 @@ function CountedPage(): JSX.Element {
   const [notice, setNotice] = useState<string | null>(null)
   const load = useCallback(() => { void Promise.all([window.writeflexSettings.countedCollections(), window.writeflexSettings.countedChanges()]).then(([items, history]) => { setList(items); setChanges(history) }).catch(() => setList([])) }, [])
   useEffect(load, [load])
+  const reload = () => { setNotice(null); load() }
   return (
     <div className="wf-page">
       <p className="wf-page-note">Collections whose writing counts toward the Diary. A Collection is counted from the main window (Count toward the Diary); here it can be un-counted.</p>
@@ -145,12 +147,12 @@ function CountedPage(): JSX.Element {
             <div>{c.name}</div>
             <div className="sub">{c.pieces} {c.pieces === 1 ? 'piece' : 'pieces'}</div>
           </div>
-          <button type="button" onClick={() => void window.writeflexSettings.uncount(c.root, c.dir).then(() => load(), (e: unknown) => setNotice(e instanceof Error ? e.message : 'That could not be changed.'))}>Un-count</button>
+          <button type="button" onClick={() => void window.writeflexSettings.uncount(c.root, c.dir).then(reload, (error: unknown) => setNotice(humanReadableError(error, 'That could not be changed.')))}>Un-count</button>
         </div>
       ))}
       {changes.length > 0 && <div><h3>Counted Collection changes</h3>{changes.map(change => <div className="wf-page-row wf-counted-change" key={`${change.key}:${change.at}`}>
         <div className="grow">{change.label}<div className="sub">{change.old === true ? 'On' : 'Off'} → {change.new === true ? 'On' : 'Off'}{change.reverted ? ' · reset' : ''}</div></div>
-        <button type="button" disabled={change.reverted} aria-label={`Reset ${change.label}`} onClick={() => void window.writeflexSettings.resetCounted({ index: change.index, key: change.key, at: change.at }).then(load, (e: unknown) => setNotice(e instanceof Error ? e.message : 'That change could not be reset.'))}>Reset</button>
+        <button type="button" disabled={change.reverted} aria-label={`Reset ${change.label}`} onClick={() => void window.writeflexSettings.resetCounted({ index: change.index, key: change.key, at: change.at }).then(reload, (error: unknown) => setNotice(humanReadableError(error, 'That change could not be reset.')))}>Reset</button>
       </div>)}</div>}
       <Notice text={notice} />
     </div>

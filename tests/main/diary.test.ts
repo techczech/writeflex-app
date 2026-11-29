@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test'
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { Workspace } from '../../src/main/workspace'
+import { atomicWriteSeams, Workspace } from '../../src/main/workspace'
 import {
   appendDiarySession,
   countedCollections,
@@ -16,6 +16,9 @@ import {
   type DiarySessionRecord,
 } from '../../src/main/diary'
 import { parseFrontmatter } from '../../src/main/frontmatter'
+import { createDocumentOwner } from '../../src/renderer/src/app/document-owner'
+import { createUnsavedRegistry } from '../../src/renderer/src/app/unsaved-registry'
+import { setCountedCollectionFlushed } from '../../src/renderer/src/app/diary-counted'
 import { pauseCollectionWrites, resumeCollectionWrites } from '../../src/main/collection-write-gate'
 
 let root: string
@@ -63,6 +66,130 @@ test('Counted mark round-trips through the strict frontmatter writer and creates
   const uncounted = await readFile(join(root, 'essays', '_essays_INDEX.md'), 'utf8')
   expect(uncounted).not.toMatch(/^diary\s*:/m)
   expect(await isCountedCollection(workspace, 'essays')).toBe(false)
+})
+
+const INDEX_NOTE = 'essays/_essays_INDEX.md'
+
+for (const barrier of ['read', 'staged commit'] as const) {
+  test(`Counted Collection refuses a newer Index Note at the ${barrier} barrier`, async () => {
+    const counted = barrier === 'staged commit'
+    const before = (counted ? '---\r\ndiary: counted\r\n---\r\n\r\n' : '') + '# Essays\r\n\r\n'
+    const newer = before + 'Newer prose from another writer.\r\n'
+    await write(INDEX_NOTE, before)
+    const read = workspace.readFile.bind(workspace)
+    const arrived = Promise.withResolvers<void>()
+    const resume = Promise.withResolvers<void>()
+    if (barrier === 'read') {
+      workspace.readFile = async (path) => {
+        const source = await read(path)
+        if (path === INDEX_NOTE) {
+          arrived.resolve()
+          await resume.promise
+        }
+        return source
+      }
+    } else {
+      atomicWriteSeams.afterStage = async (absolute) => {
+        if (absolute === join(root, INDEX_NOTE)) {
+          arrived.resolve()
+          await resume.promise
+        }
+      }
+    }
+
+    const attempt = setCollectionCounted(workspace, 'essays', !counted).then(
+      () => ({ outcome: 'saved' as const }),
+      (error: Error) => ({ outcome: 'refused' as const, message: error.message }),
+    )
+    try {
+      await Promise.race([arrived.promise, attempt.then(() => { throw new Error('Write settled before the barrier') })])
+      await writeFile(join(root, INDEX_NOTE), newer)
+    } finally {
+      resume.resolve()
+      await attempt
+      workspace.readFile = read
+      delete atomicWriteSeams.afterStage
+    }
+
+    expect(await readFile(join(root, INDEX_NOTE))).toEqual(Buffer.from(newer))
+    expect(await attempt).toEqual({ outcome: 'refused', message: expect.stringMatching(/Index Note changed on disk.*try again/i) })
+    expect(await isCountedCollection(workspace, 'essays')).toBe(counted)
+
+    await setCollectionCounted(workspace, 'essays', !counted)
+    expect(await isCountedCollection(workspace, 'essays')).toBe(!counted)
+    expect(await readFile(join(root, INDEX_NOTE), 'utf8')).toEndWith('# Essays\r\n\r\nNewer prose from another writer.\r\n')
+  })
+}
+
+test('Counted Collection leaves an already matching Index Note byte-identical without staging a write', async () => {
+  const counted = '---\r\ndiary: counted\r\n---\r\n\r\n# Essays\r\n'
+  await write(INDEX_NOTE, counted)
+  let stages = 0
+  atomicWriteSeams.afterStage = async (absolute) => { if (absolute === join(root, INDEX_NOTE)) stages++ }
+  try {
+    await setCollectionCounted(workspace, 'essays', true)
+    expect(await readFile(join(root, INDEX_NOTE))).toEqual(Buffer.from(counted))
+    expect(stages).toBe(0)
+  } finally {
+    delete atomicWriteSeams.afterStage
+  }
+})
+
+test('Counted Collection keeps the Index Note that wins a first-create collision', async () => {
+  await write('essays/one.md', '# One\n')
+  const newer = '# The other writer created this Index Note.\n'
+  atomicWriteSeams.afterStage = async (absolute) => {
+    if (absolute === join(root, INDEX_NOTE)) await writeFile(absolute, newer, { flag: 'wx' })
+  }
+  try {
+    await expect(setCollectionCounted(workspace, 'essays', true)).rejects.toThrow(/already has its Index Note/)
+  } finally {
+    delete atomicWriteSeams.afterStage
+  }
+  expect(await readFile(join(root, INDEX_NOTE))).toEqual(Buffer.from(newer))
+  expect(await isCountedCollection(workspace, 'essays')).toBe(false)
+})
+
+test('the Collection command flushes the root Index Note and uses its receipt without replacing in-flight typing', async () => {
+  const path = `_${basename(root)}_INDEX.md`
+  const original = '# Root Index Note\n'
+  await write(path, original)
+  let buffer = original
+  const registry = createUnsavedRegistry()
+  const owner = createDocumentOwner({
+    buffer: candidate => candidate === path ? buffer : null,
+    notice: () => undefined,
+    registry,
+    write: (candidate, text, basis) => workspace.saveEditorText(candidate, text, basis),
+    replaceBuffer: (_candidate, text) => { buffer = text },
+    forgetBuffer: () => {},
+    dirtyChanged: () => {},
+    setReadOnly: () => {},
+    report: { slow: () => {}, refusedByNotice: () => {}, refusedByMain: () => {}, diskChanged: () => {}, saved: () => {}, outsideAfterWrite: () => {}, unknown: () => {} },
+  })
+  owner.activated(path, original, () => buffer)
+  const draft = original + '\nTyped before counting.\n'
+  const latest = draft + '\nTyped during counting.\n'
+  buffer = draft
+  owner.edited(path, buffer)
+  const result = await setCountedCollectionFlushed(owner, async (dir, counted) => {
+    expect((await workspace.readFile(path)).content).toBe(draft)
+    atomicWriteSeams.afterStage = async (absolute) => {
+      if (absolute === join(root, path)) {
+        buffer = latest
+        owner.edited(path, buffer)
+      }
+    }
+    try { return await setCollectionCounted(workspace, dir, counted) }
+    finally { delete atomicWriteSeams.afterStage }
+  }, root, '', true, () => true)
+
+  const saved = '---\ndiary: counted\n---\n\n' + draft
+  expect(result).toEqual({ path, outcome: { kind: 'moved', diskText: saved } })
+  expect((await workspace.readFile(path)).content).toBe(saved)
+  expect(buffer).toBe(latest)
+  expect(registry.textOf(path)).toBe(latest)
+  expect(owner.isSaved(path)).toBe(false)
 })
 
 test('the designated Diary root is excluded even when its own Collection is Counted', async () => {

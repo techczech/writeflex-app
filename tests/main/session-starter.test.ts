@@ -1,42 +1,5 @@
 import { expect, test } from 'bun:test'
-import {
-  applyMinuteDigit,
-  createSessionStarterState,
-  selectMinutePreset,
-  sessionStarterRequest,
-  setWordsTarget,
-} from '../../src/renderer/src/app/session-starter'
 import { explicitSessionInstrument } from '../../src/shared/explicit-session'
-
-test('minute digits replace the default and then append directly', () => {
-  let state = createSessionStarterState(true)
-  expect(state).toMatchObject({ minutes: '30', words: '', tick: true })
-  state = applyMinuteDigit(state, '1')
-  state = applyMinuteDigit(state, '5')
-  expect(state.minutes).toBe('15')
-  expect(sessionStarterRequest(state)).toEqual({ durationMinutes: 15, targetWords: null, tick: true })
-})
-
-test('preset chips select their minutes and a later digit starts a fresh direct entry', () => {
-  let state = selectMinutePreset(createSessionStarterState(false), 45)
-  expect(state.minutes).toBe('45')
-  state = applyMinuteDigit(state, '6')
-  expect(state.minutes).toBe('6')
-})
-
-test('the optional words target accepts positive whole words and ignores presentation characters', () => {
-  let state = setWordsTarget(createSessionStarterState(true), '1,250 words')
-  expect(state.words).toBe('1250')
-  expect(sessionStarterRequest(state)).toEqual({ durationMinutes: 30, targetWords: 1250, tick: true })
-  state = setWordsTarget(state, '0')
-  expect(sessionStarterRequest(state).targetWords).toBeNull()
-})
-
-test('the optional words target is bounded from zero through ten million', () => {
-  expect(setWordsTarget(createSessionStarterState(false), '-12').words).toBe('12')
-  expect(setWordsTarget(createSessionStarterState(false), '10000000').words).toBe('10000000')
-  expect(setWordsTarget(createSessionStarterState(false), '999999999').words).toBe('10000000')
-})
 
 test('explicit instrument states count up, count down, and complete in one fill model', () => {
   const startedAt = 1_000_000

@@ -12,8 +12,8 @@ import { mkdirSync, mkdtempSync, renameSync, rmSync, statSync, symlinkSync, writ
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { registerSharingPieceIpc } from '../../src/main/sharing-piece-ipc.ts'
-import { filterEntries, listTotals, needsAttention, notesTotals, openedKey, openedLabel, openedTimes, sameNameFolders, sortEntries, type ShareListEntry, type SharesListView } from '../../src/shared/sharing-shares-list.ts'
-import { linkLabel, type PieceSharingView, type ShareLinkView } from '../../src/shared/sharing-links.ts'
+import { listTotals, openedKey, sameNameFolders, type ShareListEntry, type SharesListView } from '../../src/shared/sharing-shares-list.ts'
+import { type PieceSharingView, type ShareLinkView } from '../../src/shared/sharing-links.ts'
 import { buildShipped, removeShipped, TOKEN } from '../helpers/sharing-world.ts'
 import { publishWorld } from '../helpers/sharing-publish-world.ts'
 
@@ -293,54 +293,6 @@ const link = (shareId: string, patch: Partial<ShareLinkView> = {}): ShareLinkVie
 const entry = (shareId: string, piece: string, patch: Partial<ShareLinkView> = {}, more: Partial<ShareListEntry> = {}): ShareListEntry => ({
   link: link(shareId, patch), kind: 'piece', path: `${piece}.md`, piece, sourceGone: false, openPath: `${piece}.md`, ...more,
 })
-const label = (item: ShareListEntry): string => linkLabel(item.link)
-
-test('model: counts per collection, the filters and the sort', () => {
-  const entries = [
-    entry('a', 'Reading list', { name: 'Workshop group', madeAt: 9, problem: { kind: 'offline', reason: 'x', at: 1 } }),
-    entry('b', 'Reading list', { name: 'For Marta', madeAt: 12 }),
-    entry('c', 'Marking', { name: 'Seminar', madeAt: 8, on: false }),
-    entry('d', 'Teaching (Folio)', { name: 'Reading pack', madeAt: 5, missingParts: 1 }, { kind: 'folio' }),
-    entry('e', 'Choosing', { madeAt: 13, comments: false }),
-  ]
-  const opened = { a: 41, b: 3, c: 18, d: 22, e: null }
-  expect(listTotals(entries, opened)).toEqual({ links: 5, on: 4, off: 1, attention: 2, opened: 84, openedPartial: true })
-  expect(listTotals([], {})).toEqual({ links: 0, on: 0, off: 0, attention: 0, opened: null, openedPartial: false })
-  expect(entries.filter(needsAttention).map((item) => item.link.shareId)).toEqual(['a', 'd'])
-  // An off link is never "needs attention", whatever its last publish said.
-  expect(needsAttention(entry('x', 'X', { on: false, problem: { kind: 'offline', reason: 'x', at: 1 } }))).toBe(false)
-
-  const shown = (filter: Parameters<typeof filterEntries>[1], search = '') => filterEntries(entries, filter, search, label).map((item) => item.link.shareId)
-  expect(shown('all')).toEqual(['a', 'b', 'c', 'd', 'e'])
-  expect(shown('on')).toEqual(['a', 'b', 'd', 'e'])
-  expect(shown('off')).toEqual(['c'])
-  expect(shown('attention')).toEqual(['a', 'd'])
-  expect(shown('all', 'reading')).toEqual(['a', 'b', 'd'])
-  expect(shown('all', 'marta')).toEqual(['b'])
-  // A link without a name is found by its settings, as it is listed.
-  expect(shown('all', 'no comments')).toEqual(['e'])
-
-  const sorted = (column: Parameters<typeof sortEntries>[1]['column'], descending: boolean) => sortEntries(entries, { column, descending }, opened, label).map((item) => item.link.shareId)
-  expect(sorted('made', true)).toEqual(['e', 'b', 'a', 'c', 'd'])
-  expect(sorted('opened', true)).toEqual(['a', 'd', 'c', 'b', 'e'])
-  expect(sorted('piece', false)).toEqual(['e', 'c', 'b', 'a', 'd'])
-  expect(sorted('on', false)[0]).toBe('c')
-  expect(openedLabel(3)).toBe('3')
-  expect(openedLabel(0)).toBe('0')
-  expect(openedLabel(null)).toBe('–')
-  expect(openedLabel(undefined)).toBe('–')
-  expect(openedTimes(1)).toBe("1 time")
-  expect(openedTimes(41)).toBe("41 times")
-  expect(openedTimes(null)).toBe("Not known")
-
-  // Ticket 07: Notes waiting and Handled, per link and for the collection; unknown is never zero.
-  const notes = { a: { waiting: 6, handled: 12 }, b: { waiting: 2, handled: 0 }, c: { waiting: 0, handled: 7 }, d: { waiting: 3, handled: 14 }, e: { waiting: null, handled: null } }
-  expect(sortEntries(entries, { column: 'waiting', descending: true }, opened, label, notes).map((item) => item.link.shareId)).toEqual(['a', 'd', 'b', 'c', 'e'])
-  expect(sortEntries(entries, { column: 'handled', descending: true }, opened, label, notes).map((item) => item.link.shareId)).toEqual(['d', 'a', 'c', 'b', 'e'])
-  expect(notesTotals(entries, notes)).toEqual({ waiting: 11, handled: 33 })
-  expect(notesTotals(entries, {})).toEqual({ waiting: null, handled: null })
-})
-
 // ── Ticket 11: review follow-ups for the Shares list (review 10) ───────────────────────────────
 
 test('ticket 11, review 10 note: a piece page for a path no longer on disk is "Piece not found", offers no Turn on, refuses it; Turn off still works', async () => {
@@ -494,19 +446,6 @@ test('ticket 11, review round 2 P1 (d): a real file restored at the path still a
   await w.publisher.idle()
   expect(w.publisher.records().find((record) => record.shareId === shareId)!.on).toBe(true)
   expect((await w.readerPage(made.shareId)).status).toBe(200)
-})
-
-test('ticket 11, review 10 P3-3 model: two pieces of one name each carry their folder; unique names and links to one piece carry none', () => {
-  const entries = [
-    entry('a', 'Draft', {}, { path: 'Talks/Draft.md' }),
-    entry('b', 'Draft', {}, { path: 'Draft.md' }),
-    entry('c', 'Draft', {}, { path: 'Notes/2026/Draft.md' }),
-    entry('d', 'Marking', {}, { path: 'Marking.md' }),
-    entry('e', 'Marking', {}, { path: 'Marking.md' }),
-    entry('f', 'Pack (Folio)', {}, { kind: 'folio', path: 'Talks/Pack' }),
-  ]
-  expect(sameNameFolders(entries)).toEqual({ a: 'Talks', b: '', c: 'Notes/2026' })
-  expect(sameNameFolders([entries[0], entries[3]])).toEqual({})
 })
 
 test('ticket 11, review round 1 F4 model: a malformed record\'s absolute or `..` path shows no folder; a folder inside the Collection still does', () => {

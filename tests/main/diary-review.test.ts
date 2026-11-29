@@ -137,9 +137,26 @@ test('a file appearing during title reads is preserved by the same write', async
   expect(await persistDiarySession(d, rec('B', 10, 0, 50))).toEqual({ name: '2026-11-02.md' })
 })
 
-test('a hand-typed invalid aggregate does not break Diary glance', async () => {
-  await writeFile(file(), '---\nwords_written: 1,187\nmins_spent: 5\n---\n')
-  expect(await readDiaryGlance(d, new Date(2026, 10, 2))).toMatchObject({ todayWords: 0 })
+test('the Diary glance counts cutting and zero-net days and skips a broken aggregate', async () => {
+  const day = (date: string, words: number | string, minutes: number) =>
+    writeFile(join(d, `${date}.md`), `---\nwords_written: ${words}\nmins_spent: ${minutes}\n---\n`)
+  const glance = (date: number) => readDiaryGlance(d, new Date(2026, 10, date, 12))
+  await day('2026-10-30', 40, 10)
+  await day('2026-10-31', -20, 20)
+  await day('2026-11-01', 0, 30)
+  expect(await glance(2)).toMatchObject({ todayWords: 0, streak: 3 })
+
+  await day('2026-11-02', -5, 1)
+  const today = await glance(2)
+  expect(today).toMatchObject({ todayWords: -5, streak: 4 })
+  expect(today.days).toHaveLength(14)
+  expect(today.days.at(-1)).toEqual({ date: '2026-11-02', written: true })
+
+  await day('2026-11-03', '1,187', 5)
+  const invalid = await glance(3)
+  expect(invalid.todayWords).toBe(0)
+  expect(invalid.days.at(-1)).toEqual({ date: '2026-11-03', written: false })
+  expect((await glance(4)).streak).toBe(0)
 })
 
 

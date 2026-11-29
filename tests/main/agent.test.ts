@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { AmbientState } from '../../src/main/ambient'
 import { Workspace } from '../../src/main/workspace'
 import { bridleLaneForEnvironment, buildE2EScriptedTurn, placeRecordedReplacement, proposalToSuggestion, registryModels, WorkspaceAgent, type ScriptedStep, type ScriptedTurn } from '../../src/main/agent'
 import { collectionDirsForPaths } from '../../src/main/digest'
@@ -264,6 +265,34 @@ test('prompt self-primes a current Digest after the boot cache revision becomes 
   expect(result.messages.some((message) => message.error)).toBe(false)
   expect(injected.at(-1)).toContain('n2.md')
   agent.dispose()
+})
+
+test('a palette turn uses its captured Piece and Collection even if ambient context has moved', async () => {
+  await mkdir(join(root, 'Essays'))
+  await mkdir(join(root, 'Notes'))
+  await writeFile(join(root, 'Essays', 'a.md'), '# Chosen Piece\n')
+  await writeFile(join(root, 'Notes', 'b.md'), '# Later Piece\n')
+  const ambient = new AmbientState(root)
+  ambient.set({ ...ambient.get(), activeFile: { path: 'Essays/a.md', title: 'Chosen Piece', collection: 'Essays' } })
+  const captured = ambient.get()
+  ambient.set({ ...ambient.get(), activeFile: { path: 'Notes/b.md', title: 'Later Piece', collection: 'Notes' } })
+  const steps = [{ cap: 'files.read', input: { path: 'Essays/a.md' } }]
+  const injected: string[] = []
+  const agent = await WorkspaceAgent.create({ mode: 'work', workspace: new Workspace(root), appDataDir: appData,
+    onTrace: () => {}, onApprovalRequest: () => {}, onSuggestionsChanged: () => {},
+    composition: { ambient }, observePromptContext: (content) => injected.push(content),
+    sessionFactory: scriptedSessionFactory([buildE2EScriptedTurn(steps)]),
+  })
+  try {
+    await agent.runScriptedTurn('Read the selected Piece', steps, 'Essays/a.md', 'Essays', captured)
+    expect(injected).toHaveLength(1)
+    expect(injected[0]).toContain('Open piece: Chosen Piece (Essays/a.md)')
+    expect(injected[0]).toContain('Collection: Essays')
+    expect(injected[0]).not.toContain('Later Piece')
+    expect(injected[0]).not.toContain('Notes/b.md')
+  } finally {
+    await agent.dispose()
+  }
 })
 
 test('a primed Digest survives a revision bump and is used without a mid-turn recompute', async () => {

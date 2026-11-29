@@ -12,6 +12,7 @@ import {
   restoreFolderFocus,
 } from '../../src/main/folder-focus'
 import { MANIFEST_NAME } from '../../src/main/folio'
+import { buildTree, focusTree } from '../../src/renderer/src/sidebar-tree'
 
 /**
  * Focus a folder (ticket 03): the focus is a workspace-relative folder path on the root's recents
@@ -31,40 +32,6 @@ beforeEach(async () => {
 })
 afterEach(async () => {
   await rm(dir, { recursive: true, force: true })
-})
-
-test('a focus written for a root survives a relaunch of the store and a reopen of the root', async () => {
-  const settings = new SettingsStore(settingsPath)
-  settings.touchRecent(root)
-  const ws = new Workspace(root)
-  expect(applyFolderFocus(settings, ws, 'talks/ai-2026')).toBe('talks/ai-2026')
-
-  // Relaunch: a fresh store reads the file; opening the root again touches its recent first.
-  const relaunched = new SettingsStore(settingsPath)
-  relaunched.touchRecent(root)
-  expect(restoreFolderFocus(relaunched, new Workspace(root))).toBe('talks/ai-2026')
-  expect(JSON.parse(await readFile(settingsPath, 'utf8')).recents[0]).toMatchObject({ root, focus: 'talks/ai-2026' })
-})
-
-test('clearing the focus removes it from the record', () => {
-  const settings = new SettingsStore(settingsPath)
-  settings.touchRecent(root)
-  const ws = new Workspace(root)
-  applyFolderFocus(settings, ws, 'talks')
-  expect(applyFolderFocus(settings, ws, null)).toBeNull()
-  expect(new SettingsStore(settingsPath).folderFocus(root)).toBeNull()
-  expect(new SettingsStore(settingsPath).recents()[0]).toEqual({ root, openedAt: expect.any(Number) })
-})
-
-test('a focused folder deleted between sessions clears silently on the next bind', async () => {
-  const settings = new SettingsStore(settingsPath)
-  settings.touchRecent(root)
-  applyFolderFocus(settings, new Workspace(root), 'talks/ai-2026')
-  await rm(join(root, 'talks', 'ai-2026'), { recursive: true, force: true })
-
-  const relaunched = new SettingsStore(settingsPath)
-  expect(restoreFolderFocus(relaunched, new Workspace(root))).toBeNull()
-  expect(new SettingsStore(settingsPath).folderFocus(root)).toBeNull()
 })
 
 test('each root keeps its own focus; one window never sees another root\'s', async () => {
@@ -120,4 +87,35 @@ test('the kind picks the Search switch label: a Folio, a folder with an Index No
   await writeFile(join(root, 'talks', 'ai-2026', MANIFEST_NAME), JSON.stringify({ files: [] }))
   expect(await describeFolderFocus(ws, 'talks/ai-2026')).toEqual({ path: 'talks/ai-2026', kind: 'folio' })
   expect(await describeFolderFocus(ws, null)).toBeNull()
+})
+
+test('Files restores and clears the writer’s focus as the workspace changes across reopens', async () => {
+  const settings = new SettingsStore(settingsPath)
+  settings.touchRecent(root)
+  await writeFile(join(root, 'outside.md'), '# Other work')
+  const workspace = new Workspace(root)
+  const focused = 'talks/ai-2026'
+  expect(applyFolderFocus(settings, workspace, focused)).toBe(focused)
+
+  const visibleRows = async (saved: SettingsStore): Promise<string[]> => {
+    const reopened = new Workspace(root)
+    saved.touchRecent(root)
+    const focus = restoreFolderFocus(saved, reopened)
+    const { files, folders } = await reopened.listFilesAndFolders()
+    return focusTree(buildTree(files, folders), focus).map(row => row.path)
+  }
+  const relaunched = new SettingsStore(settingsPath)
+  expect(await visibleRows(relaunched)).toEqual([focused])
+  expect(JSON.parse(await readFile(settingsPath, 'utf8')).recents[0]).toMatchObject({ root, focus: focused })
+
+  expect(applyFolderFocus(relaunched, workspace, null)).toBeNull()
+  const cleared = new SettingsStore(settingsPath)
+  expect(await visibleRows(cleared)).toEqual(['talks', 'outside.md'])
+  expect(cleared.recents()[0]).toEqual({ root, openedAt: expect.any(Number) })
+
+  expect(applyFolderFocus(cleared, workspace, focused)).toBe(focused)
+  await rm(join(root, focused), { recursive: true, force: true })
+  const missing = new SettingsStore(settingsPath)
+  expect(await visibleRows(missing)).toEqual(['talks', 'outside.md'])
+  expect(new SettingsStore(settingsPath).folderFocus(root)).toBeNull()
 })

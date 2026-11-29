@@ -18,7 +18,7 @@ import { folioOutline } from '../../src/main/folio-outline'
 import { folioContaining, folioDirOf, folioPlace, invalidateFolioPlaces } from '../../src/main/folio-place'
 import { INDEX_NOTE_EXISTS } from '../../src/main/folio-index-note'
 import { moveFolioPiece } from '../../src/main/folio-running-order'
-import { createIndexNote, firstParagraphAfterH1, listCollection, setCollectionPieceMode } from '../../src/main/collection'
+import { createIndexNote, listCollection, setCollectionPieceMode } from '../../src/main/collection'
 import { setCollectionCounted } from '../../src/main/diary'
 import { prepareProposal, runPlanOperations } from '../../src/main/plan-proposal'
 import { INDEX_NOTE_NOT_READABLE, MANIFEST_NOT_READABLE, movePart, readFolioPlan, readPlan, removePart, setPartRole } from '../../src/main/plan'
@@ -129,12 +129,21 @@ test('case 2: a Running order heading with no part under it shows the manifest o
   expect((await listCollection(ws, DIR)).cover?.text ?? null).toBeNull()
 })
 
-test('a heading line is never the cover gloss; prose under the H1 still is', () => {
-  expect(firstParagraphAfterH1('# Title\n## Running order\n')).toBeNull()
-  expect(firstParagraphAfterH1('# Title\n\n## Running order\n\n- [[A]]\n')).toBeNull()
-  expect(firstParagraphAfterH1('# Title\n\n   ### Notes\n')).toBeNull()
-  expect(firstParagraphAfterH1('# Title\n\nA short gloss.\n## Running order\n')).toBe('A short gloss.')
-  expect(firstParagraphAfterH1('# Title\n\nA short gloss\nover two lines.\n\n## Running order\n')).toBe('A short gloss over two lines.')
+test('the Collection cover uses the Index Note prose and excludes its headings', async () => {
+  await reviewFolio(null)
+  const rows = [
+    ['## Running order\n\n- [[A]]', null],
+    ['   ### Notes', null],
+    ['Two line\nheading\n---\n\n- [[A]]', null],
+    ['Running order\n=============', null],
+    ['A short gloss\nover two lines.\n\n## Running order', 'A short gloss over two lines.'],
+    ['A gloss.\n\nRunning order\n---', 'A gloss.'],
+    ['A gloss.\n- [[A]]', 'A gloss. - [[A]]'],
+  ] as const
+  for (const [body, expected] of rows) {
+    await write(INDEX, '# Review\n\n' + body + '\n')
+    expect((await listCollection(ws, DIR)).cover?.text ?? null).toBe(expected)
+  }
 })
 
 test('a Folio with a manifest and no Index Note reads as its first Index Note would: never the Start state, nothing written', async () => {
@@ -356,14 +365,6 @@ test('an Index Note that is a link never reads as "no Folio": the page read refu
   // Nothing at either name: null, the one answer that offers Start.
   await write('empty/a.md', '# A\n')
   expect(await readFolioPlan(ws, 'empty')).toBeNull()
-})
-
-test('a setext heading under the H1 is a heading, never the cover gloss', () => {
-  expect(firstParagraphAfterH1('# Title\n\nRunning order\n-------------\n')).toBeNull()
-  expect(firstParagraphAfterH1('# Title\n\nRunning order\n=============\n')).toBeNull()
-  expect(firstParagraphAfterH1('# Title\n\nTwo line\nheading\n---\n\n- [[A]]\n')).toBeNull()
-  expect(firstParagraphAfterH1('# Title\n\nA gloss.\n\nRunning order\n---\n')).toBe('A gloss.')
-  expect(firstParagraphAfterH1('# Title\n\nA gloss.\n- [[A]]\n')).toBe('A gloss. - [[A]]')
 })
 
 test('every Index Note creation obeys the ownership rule: an agent proposal for a Folio\'s content folder is refused and writes nothing', async () => {

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { EditorSelection, EditorState } from '@codemirror/state'
@@ -48,13 +48,6 @@ describe('the scraps file on disk', () => {
     expect(removed.text).toBe(CUT)
     expect(existsSync(scrapsPath)).toBe(false)
     expect(await store.list()).toEqual([])
-  })
-
-  test('a scrap with a {trigger} is listed as expandable with its body', async () => {
-    await mkdir(join(root, 'scraps'), { recursive: true })
-    await writeFile(join(root, 'scraps', 'today-SCRAPS.md'), '## s_today {today}\nToday is [date].\n', 'utf8')
-    const [scrap] = await store.list()
-    expect(scrap).toMatchObject({ id: 's_today', expandTrigger: 'today', text: 'Today is [date].' })
   })
 })
 

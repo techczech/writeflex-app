@@ -1,3 +1,4 @@
+import type { PaletteSkillScope, PaletteSkillTurn } from '../../../main/threads'
 import { useAssistantTurns } from './useAssistantTurns'
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import type { AgentState, ModelChoice, Suggestion, ThinkingLevel } from '../../../preload'
@@ -35,8 +36,7 @@ export type UseAgent = {
   prompt: (text: string) => void
   /** The armed skill card is the one authorised empty turn; typed composer submits stay non-empty. */
   promptAsIs: () => void
-  /** A folder skill's launch (ticket 10): the same empty turn, run on `folder` instead of the document. */
-  promptAsIsOnFolder: (folder: string) => void
+  promptPaletteSkill: (target: PaletteSkillTurn, scope: PaletteSkillScope) => Promise<void> | undefined
   /** A thread mutation returns its complete state; replace the panel in one commit. */
   replaceState: (state: AgentState) => void
   setModel: (provider: string, modelId: string) => Promise<void>
@@ -68,7 +68,7 @@ export function useAgent(opts: { onWorkspaceChanged?: () => void; onNoteCreated?
   planCardsRef.current = planCards
   const [thread, setThread] = useState<AgentState['thread']>(null)
   const assistantTurns = useAssistantTurns(thread?.id, () => opts.onWorkspaceChanged?.())
-  // Read synchronously by promptAsIsOnFolder: App adopts the new thread and fires in the same tick.
+  // App adopts the requested thread and checks its identity again before firing in the same tick.
   const threadIdRef = useRef<string | null>(null)
   const [threadFolders, setThreadFolders] = useState<Record<string, string>>({})
   const [model, setModelState] = useState<AgentState['model']>(null)
@@ -124,11 +124,14 @@ export function useAgent(opts: { onWorkspaceChanged?: () => void; onNoteCreated?
 
   useEffect(() => {
     let cancelled = false
+    let hydrateGeneration = 0
     const hydrate = (): void => {
+      const generation = ++hydrateGeneration
+      const conversation = conversationGenerationRef.current
       void window.writeflex
         .getAgentState()
         .then((s) => {
-          if (!cancelled) {
+          if (!cancelled && generation === hydrateGeneration && conversation === conversationGenerationRef.current) {
             dispatch({ type: 'hydrate', available: s.available, messages: s.messages, suggestions: s.suggestions })
             adoptConfiguration(s)
           }
@@ -177,7 +180,7 @@ export function useAgent(opts: { onWorkspaceChanged?: () => void; onNoteCreated?
     }
   }, [adoptConfiguration])
 
-  const send = useCallback((text: string, silent: boolean, runOnFolder?: string) => {
+  const send = useCallback((text: string, silent: boolean, launch?: { target: PaletteSkillTurn; scope: PaletteSkillScope }) => {
     const submitted = text.trim()
     if ((!silent && !submitted) || runningRef.current) return
     runningRef.current = true
@@ -185,13 +188,19 @@ export function useAgent(opts: { onWorkspaceChanged?: () => void; onNoteCreated?
     const priorSuggestionIds = new Set(suggestionIdsRef.current)
     const conversationGeneration = conversationGenerationRef.current
     dispatch(silent ? { type: 'prompt-silent', at: Date.now() } : { type: 'prompt', text: submitted, at: Date.now() })
-    window.writeflex
-      .prompt(silent ? '' : submitted, activeFileRef.current, activeCollectionDirRef.current, silent ? runOnFolder : undefined)
-      .then(({ messages, suggestions }) => {
+    const result = launch
+      ? window.writeflex.promptPaletteSkill(launch.target, launch.scope)
+      : window.writeflex.prompt(silent ? '' : submitted, activeFileRef.current, activeCollectionDirRef.current)
+    return result.then((replyState) => {
         if (conversationGeneration !== conversationGenerationRef.current) return
         // Settle the ref NOW, not on the next render: a trace push arriving in the next task must
         // see the turn as over so its refresh path (above) fires immediately.
         runningRef.current = false
+        if (!replyState) {
+          dispatch({ type: 'prompt-retired' })
+          return
+        }
+        const { messages, suggestions } = replyState
         dispatch({ type: 'complete', messages, suggestions, at: Date.now() })
         const reply = [...messages].reverse().find((message) => message.role === 'assistant') ?? null
         setCompletion({
@@ -213,12 +222,13 @@ export function useAgent(opts: { onWorkspaceChanged?: () => void; onNoteCreated?
       })
   }, [])
 
-  const prompt = useCallback((text: string) => send(text, false), [send])
-  const promptAsIs = useCallback(() => send('', true), [send])
-  const promptAsIsOnFolder = useCallback((folder: string) => {
-    const threadId = threadIdRef.current
-    if (threadId && !runningRef.current) setThreadFolders((folders) => ({ ...folders, [threadId]: folder }))
-    send('', true, folder)
+  const prompt = useCallback((text: string) => { void send(text, false) }, [send])
+  const promptAsIs = useCallback(() => { void send('', true) }, [send])
+  const promptPaletteSkill = useCallback((target: PaletteSkillTurn, scope: PaletteSkillScope) => {
+    if (threadIdRef.current !== target.threadId || runningRef.current) return
+    const folder = scope.runOnFolder
+    if (folder !== undefined) setThreadFolders((folders) => ({ ...folders, [target.threadId]: folder }))
+    return send('', true, { target, scope })
   }, [send])
 
   const replaceState = useCallback((next: AgentState) => {
@@ -376,7 +386,7 @@ export function useAgent(opts: { onWorkspaceChanged?: () => void; onNoteCreated?
     completion,
     prompt,
     promptAsIs,
-    promptAsIsOnFolder,
+    promptPaletteSkill,
     replaceState,
     setModel,
     setThinking,

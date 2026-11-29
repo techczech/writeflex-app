@@ -127,22 +127,31 @@ try {
     await f.put(f.a, 'draft.md', 'Timed ordinary writing.\n'); gitSyncSaved(f.av, 'draft.md')
     await settle(v => v.editedAt === clock.now); clock.now += 180_001; setSystemTime(clock.now); expect(Date.now()).toBe(clock.now); tick!(); await settle(v => v.result.lastSentAt !== undefined)
     expect(f.git(f.remote, 'show', 'main:draft.md')).toBe('Timed ordinary writing.')
+    const quitDraft = 'Quit prose with held files.'
     if(mode==='held-controller') {
       const tip=f.git(f.remote,'rev-parse','main');for(let i=0;i<4;i++){clock.now+=180001;setSystemTime(clock.now);tick!();await settle()}expect(f.git(f.remote,'rev-parse','main')).toBe(tip)
-      await f.put(f.a,'draft.md','Quit prose with held files.\n');gitSyncSaved(f.av,'draft.md');await settle(v=>v.editedAt===clock.now)
+      await f.put(f.a, 'draft.md', quitDraft + '\n')
+      gitSyncSaved(f.av, 'draft.md')
+      await settle(v => v.editedAt === clock.now)
     }
     await lifecycle.stop()
-    if(mode==='held-controller'){
-      expect(f.git(f.remote,'show','main:draft.md')).toBe('Quit prose with held files.')
+    if (mode === 'held-controller') {
+      const { createHash } = await import('node:crypto')
+      const resumeKey = 'git-sync.wait.' + createHash('sha256').update(f.av).digest('hex') + '.resume'
+      if (f.git(f.remote, 'show', 'main:draft.md') !== quitDraft) {
+        const { SettingsStore } = await import('../../src/main/settings')
+        expect(new SettingsStore(join(f.base, 'a-settings.json')).get(resumeKey)).toBe(true)
+        expect(await fs.readFile(join(f.a, 'draft.md'), 'utf8')).toBe(quitDraft + '\n')
+      }
+      // The bounded stop can return while the send is in flight. The cleared receipt
+      // follows remote confirmation and lets this same-process stand-in safely reopen.
+      const deadline = performance.now() + 10_000
+      while (f.settingsA.get(resumeKey) !== false && performance.now() < deadline) await Bun.sleep(10)
+      expect(f.settingsA.get(resumeKey)).toBe(false)
+      expect(f.git(f.remote, 'show', 'main:draft.md')).toBe(quitDraft)
       // Simulate a durable failed-quit intent, then a new controller on the next opening.
-      const {createHash}=await import('node:crypto'),id=createHash('sha256').update(f.av).digest('hex')
-      // stop() is bounded: this same-process stand-in must let the previous process's final
-      // receipt finish before it creates a new process's intent. Real reopening cannot share callbacks.
-      await f.A.status(f.av)
-      for(let i=0;i<1000&&f.settingsA.get('git-sync.wait.'+id+'.resume')!==false;i++)await Bun.sleep(10)
-      expect(f.settingsA.get('git-sync.wait.'+id+'.resume')).toBe(false)
-      await f.put(f.a,'draft.md','Resumed prose with held files.\n')
-      await f.settingsA.setDurable('git-sync.wait.'+id+'.resume',true,'fixture quit intent')
+      await f.put(f.a, 'draft.md', 'Resumed prose with held files.\n')
+      await f.settingsA.setDurable(resumeKey, true, 'fixture quit intent')
       const reopened=registerGitSync(f.settingsA,()=>{});reopened.start();await call('open')
       const resumed=await settle(v=>v.leftAtQuit==='sent')
       expect(resumed.result.held?.map((d:any)=>d.path).sort()).toEqual([...large.paths].sort())

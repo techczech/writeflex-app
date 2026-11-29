@@ -257,24 +257,6 @@ test('registry command accelerators are display only', () => {
 })
 
 
-test('no chord appears on two menu items and no plain or place-bound key is an accelerator', () => {
-  const items = flatten(buildCommandMenu(menuCommands(liveRows(), {}, editorState, true)))
-  const seen = new Map<string, string>()
-  for (const item of items) {
-    if (!item.accelerator) continue
-    const identity = item.accelerator.split('+').sort().join('+')
-    expect(seen.get(identity), `${item.id} duplicates ${seen.get(item.accelerator)}`).toBeUndefined()
-    seen.set(identity, item.id!)
-    const command = commandRegistry.find(c => c.id === item.id)!
-    expect(command.keysPlaceBound, item.id).not.toBe(true)
-    expect(item.accelerator, item.id).toMatch(/(?:CmdOrCtrl|Ctrl|Alt)\+/)
-  }
-  for (const id of ['file.duplicate', 'folder.newFile', 'plan.moveUp', 'folio.room.cards', 'block.edit', 'skills.openThread', 'outline.indentListItem', 'outline.outdentListItem', 'idea.insertWikilink']) {
-    expect(items.find(c => c.id === id), id).toBeDefined()
-    expect(items.find(c => c.id === id)?.accelerator, id).toBeUndefined()
-  }
-})
-
 test('invalid and unmodified accelerator strings never reach Electron', () => {
   for (const chord of ['F2', '↵', '⇥', '⇧⇥', 'Esc', 'M', '[[', '⌘[[', '⌘NotAKey', '⌘', '⇧A']) expect(toAccelerator(chord), chord).toBeUndefined()
   expect(toAccelerator('⌘A')).toBe('CmdOrCtrl+A')

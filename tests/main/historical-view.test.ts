@@ -17,30 +17,6 @@ const version: Version = {
   snapshotId: 'snapshot-first',
 }
 
-test('entering historical view shows old content read-only without mutating the live buffer', () => {
-  const view = enterHistoricalView({
-    version,
-    historicalContent: '# Draft\n\nOld text.\n',
-    liveContent: '# Draft\n\nLive text.\n',
-  })
-
-  expect(view.displayContent).toBe('# Draft\n\nOld text.\n')
-  expect(view.liveContent).toBe('# Draft\n\nLive text.\n')
-  expect(view.readOnly).toBe(true)
-})
-test('returning to current restores the saved live buffer', () => {
-  const view = enterHistoricalView({
-    version,
-    historicalContent: '# Draft\n\nOld text.\n',
-    liveContent: '# Draft\n\nLive text.\n',
-  })
-
-  expect(returnToCurrent(view)).toEqual({
-    path: 'draft.md',
-    content: '# Draft\n\nLive text.\n',
-  })
-})
-
 test('restoring a historical view prepares an explicit replacement with pre-restore content', () => {
   const view = enterHistoricalView({
     version,

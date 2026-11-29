@@ -1,5 +1,5 @@
 import { DEFAULT_OPENAI_CODEX_MODEL } from '@bridle/core'
-import type { AmbientState } from './ambient'
+import type { AmbientSnapshot, AmbientState } from './ambient'
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { dirname, join } from 'node:path'
@@ -29,6 +29,18 @@ import { chooseRunnableModel, modelChoiceNotice, modelReplacedNotice, type Model
 
 /** Host-owned live ambient state; only Bridle's static fields cross the harness boundary. */
 export type PromptComposition = BridlePromptComposition & { ambient?: AmbientState }
+
+export type PaletteSkillScope = {
+  activeFile: string | null
+  activeCollectionDir: string
+  runOnFolder?: string
+}
+
+export type PaletteSkillLaunch = { id: string; root: string; scope?: PaletteSkillScope }
+export type PaletteSkillTurn = { id: string; threadId: string }
+type PaletteSkillRun = PaletteSkillScope & { ambient: AmbientSnapshot }
+
+type PaletteSkillOpen = { id: string; run?: PaletteSkillRun }
 
 export type ThreadKind = 'chat' | 'skill'
 
@@ -280,8 +292,11 @@ export class ThreadManager {
   /** One quiet explanation per boot-time stale-model fallback; never persisted as thread history. */
   private modelNotices = new Map<string, string>()
   private disposed = false
-  /** Bumped per activation so a slow boot can't clobber a newer activation's agent pointer. */
+  /** Selection order is claimed before async preparation. A committed thread still owns its boot
+   *  while a later choice prepares, including a palette launch that might be retired. */
   private activationGeneration = 0
+  private committedActivation: number | null = null
+  private paletteSkill: (PaletteSkillOpen & { threadId?: string }) | null = null
 
   constructor(private readonly opts: ThreadManagerOptions) {}
 
@@ -592,7 +607,7 @@ export class ThreadManager {
       await this.addRecordGuarded(record) // review finding round 3: bind's first-chat add rolls back too
       this.noteReplacedDefault(record.id, defaults)
     }
-    await this.activate(record.id)
+    await this.activateReserved(record.id, 0, () => this.committedActivation === null)
   }
 
   async list(): Promise<{ threads: ThreadMeta[]; error: string | null }> {
@@ -677,28 +692,50 @@ export class ThreadManager {
     return this.instances.get(this.activeId)?.ready ?? null
   }
 
-  /** Make a thread the panel's thread. Instances are NOT disposed on switch — a run fired in one
-   *  thread keeps running while the writer reads another; disposal happens on close()/disposeAll().
-   *  review finding B1 review P0: every await between taking the generation and pointing the window is
-   *  re-checked — a slower older activation must never expose its agent after a newer one won
-   *  (activeId saying B while agent:prompt runs through A crosses the skill boundary). */
+  private reserveActivation(): number {
+    this.paletteSkill = null
+    return ++this.activationGeneration
+  }
+
+  paletteSkillIsCurrent(id: string, threadId: string): boolean {
+    return !this.disposed && this.paletteSkill?.id === id && this.paletteSkill.threadId === threadId
+      && this.activeId === threadId
+  }
+
+  paletteSkillRun(id: string, threadId: string): PaletteSkillRun | undefined {
+    if (this.paletteSkillIsCurrent(id, threadId)) return this.paletteSkill?.run
+  }
+
+  retirePaletteSkill(id: string): void {
+    if (this.paletteSkill?.id === id) this.paletteSkill = null
+  }
+
+  /** Instances stay alive across activations so a turn already sent can finish in its own thread. */
   async activate(id: string): Promise<void> {
     this.assertLive()
-    // Claim the generation SYNCHRONOUSLY: caller order is user-intent order, and the index read
-    // below must not let an older activation overtake a newer one that read faster.
-    const generation = ++this.activationGeneration
+    const generation = this.reserveActivation()
+    await this.activateReserved(id, generation)
+  }
+
+  private async activateReserved(
+    id: string,
+    generation: number,
+    current = () => generation === this.activationGeneration,
+    waitForBoot = false,
+  ): Promise<void> {
     await this.opts.modelsReady?.()
+    if (!current()) return
     const stored = await this.opts.index.get(id)
+    if (!current()) return
     if (!stored || stored.workspaceRoot !== this.opts.workspaceRoot) throw new Error('No such thread in this workspace.')
     const live = this.instances.get(id)
     const record = live ? await this.reconcileLiveInstance(live, stored) : await this.ensurePreferences(stored)
-    if (generation !== this.activationGeneration) return // a newer activation superseded this one
+    if (!current()) return
     this.assertLive()
     if (this.choiceRequired.has(id)) {
-      // "Ask first": the thread becomes active WITHOUT an agent, so nothing can start or send. The
-      // window re-pulls agent:state and finds the notice and the models to offer. A live instance
-      // (a background run) is left alone, just not pointed at; chooseModel switches it.
+      // Ask first arrives without an agent. The model picker remains the authority to start it.
       this.bootErrors.delete(id)
+      this.committedActivation = generation
       this.activeId = id
       this.activeRecordCache = record
       this.opts.onActiveChanged(null, null)
@@ -707,23 +744,27 @@ export class ThreadManager {
       return
     }
     const instance = this.boot(record)
+    if (waitForBoot) {
+      // A palette thread is not selected while it is still starting. A retired launch leaves the
+      // record in Recent. A current failed boot still selects its read-only history and notice.
+      await instance.ready.catch(() => {})
+      if (!current() || this.disposed) return
+    }
+    this.committedActivation = generation
     this.activeId = id
     this.activeRecordCache = record
+    const stillActive = () => this.committedActivation === generation && this.activeId === id && !this.disposed
     this.opts.onActiveChanged(instance.agent, instance.ready)
-    instance.ready.then((agent) => {
-      // Only the newest activation may repoint the window when its boot settles.
-      if (generation === this.activationGeneration && this.activeId === id && !this.disposed) {
-        this.opts.onActiveChanged(agent, instance.ready)
-      }
-    }).catch(() => {
-      // Boot failed while still active: tell the window so the renderer re-pulls agent:state and
-      // finds the designed threadError notice (agent:ready is "state changed", not "agent up").
-      if (generation === this.activationGeneration && this.activeId === id && !this.disposed) {
-        this.opts.onBootFailed?.(id, this.bootErrors.get(id) ?? 'The thread could not start.')
-      }
-    })
-    // The recency touch rides AFTER the pointer settles and is serialised by the index itself;
-    // its completion must never gate (or reorder around) onActiveChanged.
+    if (waitForBoot) {
+      if (!instance.agent) this.opts.onBootFailed?.(id, this.bootErrors.get(id) ?? 'The thread could not start.')
+    } else {
+      instance.ready.then((agent) => {
+        if (stillActive()) this.opts.onActiveChanged(agent, instance.ready)
+      }).catch(() => {
+        if (stillActive()) this.opts.onBootFailed?.(id, this.bootErrors.get(id) ?? 'The thread could not start.')
+      })
+    }
+    // The recency touch rides after the pointer settles and cannot reorder the selection.
     await this.opts.index.touch(id)
   }
 
@@ -740,6 +781,10 @@ export class ThreadManager {
 
   async newChat(): Promise<ThreadMeta> {
     this.assertLive()
+    return this.createChat(this.reserveActivation())
+  }
+
+  private async createChat(generation: number): Promise<ThreadMeta> {
     const defaults = await this.readyDefaults()
     this.assertLive()
     const record: ThreadRecord = {
@@ -754,15 +799,19 @@ export class ThreadManager {
     }
     await this.addRecordGuarded(record)
     this.noteReplacedDefault(record.id, defaults)
-    await this.activate(record.id)
+    await this.activateReserved(record.id, generation)
     return { id: record.id, kind: 'chat', title: record.title, lastActiveAt: record.lastActiveAt }
   }
 
   /** "Open thread": a NEW chat bound to the skill for its whole life (every open is a fresh thread;
    *  past ones remain under Recent). The skill is read at this moment — an edited SKILL.md applies
    *  from the next activation, exactly the PRD state. */
-  async openSkillThread(skillName: string): Promise<ThreadMeta> {
+  async openSkillThread(skillName: string, launch?: PaletteSkillOpen): Promise<ThreadMeta> {
     this.assertLive()
+    const generation = this.reserveActivation()
+    const requestedAt = Date.now()
+    const palette: typeof this.paletteSkill = launch ? { ...launch } : null
+    this.paletteSkill = palette
     const { skill, errors } = await this.opts.skills.get(skillName)
     if (!skill) {
       const detail = errors.find((error) => error.source.includes(skillName))?.message
@@ -776,14 +825,17 @@ export class ThreadManager {
       kind: 'skill',
       skillName,
       title: skillDisplayName(skill),
-      createdAt: Date.now(),
-      lastActiveAt: Date.now(),
+      createdAt: requestedAt,
+      // Retaining a superseded record must not make it the most recently active thread on restart.
+      lastActiveAt: requestedAt,
       model: defaults.model,
       thinkingLevel: defaults.thinkingLevel,
     }
     await this.addRecordGuarded(record)
     this.noteReplacedDefault(record.id, defaults)
-    await this.activate(record.id)
+    if (palette) palette.threadId = record.id
+    await this.activateReserved(record.id, generation,
+      () => generation === this.activationGeneration && (!palette || this.paletteSkill === palette), !!palette)
     return { id: record.id, kind: 'skill', skillName, title: record.title, lastActiveAt: record.lastActiveAt }
   }
 
@@ -1049,6 +1101,7 @@ export class ThreadManager {
     const instance = this.instances.get(id)
     this.instances.delete(id)
     const wasActive = this.activeId === id
+    const generation = wasActive ? this.reserveActivation() : this.activationGeneration
     if (wasActive) {
       this.activeId = null
       this.activeRecordCache = null
@@ -1058,8 +1111,9 @@ export class ThreadManager {
     if (wasActive && !this.disposed) {
       const { records } = await this.opts.index.list(this.opts.workspaceRoot)
       const next = records.find((record) => record.id !== id)
-      if (next) await this.activate(next.id)
-      else await this.newChat()
+      if (generation !== this.activationGeneration) return
+      if (next) await this.activateReserved(next.id, generation)
+      else await this.createChat(generation)
     }
   }
 

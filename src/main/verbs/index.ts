@@ -1,5 +1,5 @@
 /** App verbs and their shared guarded write routes. */
-import { withFolioNotices, folioDeclaration, activateFolioDeclaration } from '../folio-declaration'
+import { withFolioNotices, folioDeclaration } from '../folio-declaration'
 import { restoredFolioMessage, folioConversionTouchedPaths, writeRestoredFolioInstructions, prepareMakeFolio, restoreTurnedBackFolio, TURN_BACK_DESCRIPTION, recordFolioInstructionOwnership, turnBackIntoCollection } from '../folio-conversion'
 import { readBytes } from '../cli/guarded-fs'
 import { createHash } from 'node:crypto'
@@ -14,6 +14,7 @@ import { ChangedSinceRead, DocumentChangedError, NotADocumentPathError, normalis
 import { rollBackOperationWrites, rollbackMessage } from '../operation-rollback'
 import { fingerprintOfRead } from '../guarded-document-read'
 import { MANIFEST_NAME, assertManifestAbsent } from '../folio'
+import { createFolioManifest } from '../folio-manifest-create'
 import { writeFolioAgentInstructions } from '../folio-agent-instructions'
 import { scrapsPathFor } from '../scraps'
 import { scratchpadReadVerbs } from './scratchpad-reads'
@@ -713,24 +714,23 @@ export function buildVerbTable(
       // The manifest and the Folio's agent instructions (ticket 0.23-08), so the turn's restore point covers the instructions and their ownership record.
       touchedPaths: (input: FolioManifestInput) => folioConversionTouchedPaths(workspace, input.dir),
       run: async (ctx, input: FolioManifestInput) => {
+        const { dir } = input
         try {
-          await services?.prepareFolioInstructions?.(input.dir)
-          await assertManifestAbsent(workspace, input.dir)
-          let { draft, warning, receiptSource } = await prepareMakeFolio(workspace, input.dir)
-          await activateFolioDeclaration(workspace, input.dir)
-          const restored = receiptSource === undefined ? null : await restoreTurnedBackFolio(workspace, input.dir, { expectedSource: receiptSource, fallback: true, declaredPaths: ctx.resolvedTouchedPaths })
-          if (restored && !folioDeclaration(workspace, input.dir).repairNeeded) {
-            const instructions = await writeRestoredFolioInstructions(workspace, input.dir, services?.checkpointFile)
+          await services?.prepareFolioInstructions?.(dir)
+          await assertManifestAbsent(workspace, dir)
+          let { draft, warning, receiptSource } = await prepareMakeFolio(workspace, dir)
+          const restored = receiptSource === undefined ? null : await restoreTurnedBackFolio(workspace, dir, { expectedSource: receiptSource, fallback: true, declaredPaths: ctx.resolvedTouchedPaths })
+          if (restored && !folioDeclaration(workspace, dir).repairNeeded) {
+            await workspace.activateFolioDeclaration(dir)
+            const instructions = await writeRestoredFolioInstructions(workspace, dir, services?.checkpointFile)
             return { text: restoredFolioMessage(instructions), details: { paths: [...restored, ...instructions] } }
           }
-          if (!restored && receiptSource !== undefined) ({ draft, warning } = await prepareMakeFolio(workspace, input.dir))
-          const path = input.dir ? posix.join(input.dir, MANIFEST_NAME) : MANIFEST_NAME
-          // saveFile writes the path VERBATIM (createFile would markdown-normalise the .json to .md).
-          const saved = await workspace.saveFile(path, draft)
+          if (!restored && receiptSource !== undefined) ({ draft, warning } = await prepareMakeFolio(workspace, dir))
+          const saved = await createFolioManifest(workspace, dir, draft)
           let instructions = ''
           try {
-            const written = restored ? [] : await writeFolioAgentInstructions(workspace, input.dir, services?.checkpointFile)
-            await recordFolioInstructionOwnership(workspace, input.dir, written)
+            const written = restored ? [] : await writeFolioAgentInstructions(workspace, dir, services?.checkpointFile)
+            await recordFolioInstructionOwnership(workspace, dir, written)
             if (written.length) instructions = ` Wrote the Folio's agent instructions: ${written.join(', ')}.`
           } catch (error) {
             instructions = ` The Folio's agent instructions were not written: ${error instanceof Error ? error.message : String(error)}`

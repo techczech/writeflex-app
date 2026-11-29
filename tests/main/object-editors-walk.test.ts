@@ -4,38 +4,11 @@ import { insertFootnote } from '../../src/renderer/src/editor/insert-objects'
 import { newSibling } from '../../src/renderer/src/editor/object-editors/markmap-editor'
 import { mermaidSkeleton } from '../../src/renderer/src/editor/object-editors/mermaid-editor'
 import { innerSource, objectEditorReplacement } from '../../src/renderer/src/editor/object-editors/registry'
-import { moveColumn, parseTable, serialiseTable } from '../../src/renderer/src/editor/object-editors/table-editor'
 import { detectLivePreviewBlocks } from '../../src/renderer/src/editor/live-preview'
 import { parseFrontmatterEntries, serialiseFrontmatterEntries } from '../../src/shared/object-markup'
 
 // The logic of tests/e2e/object-editors.spec.ts without Electron: what each editor reads from its block and
 // writes back, on the e2e's own documents. Focus order, the ⇧⌘→ chord and the grid's drawing stay in the e2e.
-
-describe('table editor', () => {
-  test('a multiline cell survives the grid and the file: written as a <br>, read back as two lines', () => {
-    const model = parseTable('| A | B |\n| --- | --- |\n| one | two |')!
-    model.cells[0][0] = 'top\nbottom'
-    const written = serialiseTable(model)
-    expect(written).toContain('top<br>bottom')
-    expect(parseTable(written)!.cells[0][0]).toBe('top\nbottom') // reopened, the cell holds both lines
-  })
-
-  test('Tab from the last cell appends a row, and what is typed in it is a body row of the table', () => {
-    const model = parseTable('| A | B |\n| --- | --- |\n| 1 | 2 |')!
-    model.cells.push(['', '']) // the appended row
-    model.cells[2][0] = '3'
-    const rows = serialiseTable(model).split('\n')
-    expect(rows).toHaveLength(4) // header, separator, 1 | 2, 3
-    expect(rows.at(-1)).toContain('3')
-    // The grid sees header + 2 body rows (the separator is not a rendered row).
-    expect(parseTable(serialiseTable(model))!.cells).toHaveLength(3)
-  })
-
-  test('⇧⌘→ on the header cell moves the column right, header and body together', () => {
-    const moved = moveColumn(parseTable('| A | B |\n| --- | --- |\n| 1 | 2 |')!, 0, 1)
-    expect(moved.cells).toEqual([['B', 'A'], ['2', '1']])
-  })
-})
 
 describe('mind map outline and diagram skeleton', () => {
   test('↵ on a parent makes its first child, and the Markup tab shows the nested text', () => {

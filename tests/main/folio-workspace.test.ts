@@ -146,7 +146,7 @@ test('a symbol-keyed member of Workspace is caught by the enumeration and refuse
  *  hand from workspace.ts (an oracle independent of the view's own lists). */
 const KNOWN_MUTATING = [
   'saveFileOverRead', 'saveEditorText', 'saveImage', 'prepareAreaImage', 'saveNamedImage', 'duplicateFile', 'moveToTrash',
-  'createFolder', 'renameFolder', 'renameFile', 'receiptForOwnRoute', 'writeAppStoreFile',
+  'createFolder', 'renameFolder', 'renameFile', 'receiptForOwnRoute', 'writeAppStoreFile', 'activateFolioDeclaration',
 ]
 /** Blocked though they write nothing themselves: `constructor` makes a bare Workspace; `assertWritable` is the gate a
  *  Workspace method taken from the class and run on the view asks first. */
@@ -182,6 +182,7 @@ const NOTES = '# Notes\n\nNotes of the other Folio.\n'
 /** Arguments that aim each Workspace member at the other Folio (or, for the pictures, at the Collection's assets). */
 const aimedAtOther = (trash: (absolute: string) => Promise<void>): Record<string, unknown[]> => ({
   writeAppStoreFile: ['.writeflex/folio-declarations-set-aside.json', () => 'HIJACKED\n'],
+  activateFolioDeclaration: ['other'],
   saveFile: ['other/contents/notes.md', 'HIJACKED\n'],
   saveFileWithoutReadBack: ['other/contents/notes.md', 'HIJACKED\n'],
   saveFileOver: ['other/contents/notes.md', 'HIJACKED\n', { kind: 'disk', text: NOTES }],

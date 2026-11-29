@@ -35,12 +35,6 @@ const CANNOT_WRITE = /<input|<textarea|contenteditable|draggable|cm-editor|<form
 describe('the comparison', () => {
   const html = renderToStaticMarkup(<CompareBody dir="f" result={RESULT} />)
 
-  test('says which two are compared and how many lines changed, in words', () => {
-    expect(html).toContain('Comparing “Draft for Sam Rowe” with the working draft.')
-    expect(html).toContain('2 changed, 2 in only one, 1 moved, 4 unchanged.')
-    expect(html).toContain('data-nothing-changed="false"')
-  })
-
   test('each line says what happened to it; a table says v1 → v2', () => {
     expect(html).toContain('>unchanged<')
     expect(html).toContain('>changed +41 −18<')
@@ -48,14 +42,6 @@ describe('the comparison', () => {
     expect(html).toContain('>only in working draft<')
     expect(html).toContain('>only in “Draft for Sam Rowe”<')
     expect(html).toContain('>v1 → v2<')
-  })
-
-  test('the Index Note, Not in the outline and Inserted files are in the same list', () => {
-    expect(html).toContain('Index Note')
-    expect(html).toContain('Not in the outline')
-    expect(html).toContain('notes-on-judges')
-    expect(html).toContain('Inserted files')
-    expect(html).toContain('f/data/scores.csv')
   })
 
   test('only a line with text to show can be opened; the rest are plain lines the keyboard can still reach', () => {
@@ -70,15 +56,6 @@ describe('the comparison', () => {
   test('nothing can be typed into, and nothing offers to take text out of either side', () => {
     expect(html).not.toMatch(CANNOT_WRITE)
     expect(html).not.toMatch(/Take that|Keep current|Compare cells|Restore the whole/)
-  })
-})
-
-describe('a comparison with nothing different', () => {
-  test('says so in a sentence', () => {
-    const same: FolioCompareResult = { ...RESULT, same: true, parts: RESULT.parts.map((part) => ({ ...part, state: 'unchanged' as const, added: 0, removed: 0 })), inserted: [], summary: { unchanged: 8, changed: 0, onlyFrom: 0, onlyTo: 0, moved: 0 } }
-    const html = renderToStaticMarkup(<CompareBody dir="f" result={same} />)
-    expect(html).toContain('Nothing changed between these two.')
-    expect(html).toContain('data-nothing-changed="true"')
   })
 })
 

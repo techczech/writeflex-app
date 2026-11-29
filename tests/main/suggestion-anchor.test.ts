@@ -1,7 +1,6 @@
 import { test, expect } from 'bun:test'
 import { EditorState } from '@codemirror/state'
 import {
-  calloutDiff,
   setSuggestionAnchors,
   suggestionAnchorField,
   suggestionAnchors,
@@ -106,34 +105,4 @@ test('anchors keep the pending-list order the specs arrive in', () => {
     { id: 's1', oldText: OLD },
   ])
   expect(suggestionAnchors(state).map((a) => a.id)).toEqual(['s2', 's1'])
-})
-
-test('calloutDiff reduces the mockup example to shared prose + del/ins', () => {
-  const d = calloutDiff(
-    'It has become something of a commonplace to observe that the language we use to describe artificial intelligence is saturated with metaphor.',
-    'The language we use to describe artificial intelligence is saturated with metaphor.',
-  )
-  expect(d.prefix).toBe('')
-  expect(d.removed).toBe('It has become something of a commonplace to observe that the')
-  expect(d.inserted).toBe('The')
-  expect(d.suffix).toBe('language we use to describe artificial intelligence is saturated with metaphor.')
-})
-
-test('calloutDiff keeps a shared prefix and suffix around the replaced middle', () => {
-  const d = calloutDiff(
-    'The opening sentence is sprawling and could be tightened.',
-    'The opening sentence sprawls.',
-  )
-  expect(d.prefix).toBe('The opening sentence')
-  expect(d.removed).toBe('is sprawling and could be tightened.')
-  expect(d.inserted).toBe('sprawls.')
-  expect(d.suffix).toBe('')
-})
-
-test('calloutDiff handles a wholesale replacement (nothing shared)', () => {
-  const d = calloutDiff('Alpha beta.', 'Gamma delta!')
-  expect(d.prefix).toBe('')
-  expect(d.removed).toBe('Alpha beta.')
-  expect(d.inserted).toBe('Gamma delta!')
-  expect(d.suffix).toBe('')
 })

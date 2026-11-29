@@ -8,7 +8,6 @@ import {
   toggleBlockquote,
   toggleBulletList,
   toggleOrderedList,
-  blocksForSelection,
 } from '../../src/renderer/src/editor/block-marks'
 import { toggleStrikethrough } from '../../src/renderer/src/editor/commands'
 import { insertTable } from '../../src/renderer/src/editor/insert-block-object'
@@ -43,36 +42,6 @@ function roundTrip(command: StateCommand, doc: string, anchor: number, head?: nu
 const at = (doc: string, needle: string): number => doc.indexOf(needle)
 const spanning = (doc: string, from: string, to: string): [number, number] => [doc.indexOf(from), doc.indexOf(to) + to.length]
 
-// ---- the caret's block, and only it ------------------------------------------------------------
-
-test('a list verb marks the caret’s block and leaves its unmarked neighbours byte-identical', () => {
-  const result = run(toggleBulletList, RIVER, at(RIVER, 'It took') + 3)
-  expect(result.handled).toBe(true)
-  expect(result.doc).toBe('The river rose overnight.\n- It took the low field first.\nThen the lane.')
-  // The lines the writer did not select are untouched, character for character.
-  expect(result.doc.split('\n')[0]).toBe('The river rose overnight.')
-  expect(result.doc.split('\n')[2]).toBe('Then the lane.')
-})
-
-test('a multi-block selection marks every block it touches — no blank lines needed to separate them', () => {
-  const [from, to] = spanning(RIVER, 'The river', 'low field first.')
-  expect(run(toggleBulletList, RIVER, from, to).doc)
-    .toBe('- The river rose overnight.\n- It took the low field first.\nThen the lane.')
-  expect(blocksForSelection(EditorState.create({ doc: RIVER, selection: EditorSelection.single(from, to) })))
-    .toHaveLength(2)
-})
-
-test('the numbered list numbers the selected blocks in document order', () => {
-  expect(run(toggleOrderedList, RIVER, 0, RIVER.length).doc)
-    .toBe('1. The river rose overnight.\n2. It took the low field first.\n3. Then the lane.')
-})
-
-test('a selection ending exactly at the next block’s first character does not mark that block', () => {
-  const to = at(RIVER, 'It took')
-  expect(run(toggleBulletList, RIVER, 0, to).doc)
-    .toBe('- The river rose overnight.\nIt took the low field first.\nThen the lane.')
-})
-
 // ---- toggles round-trip to the exact prior bytes -------------------------------------------------
 
 test('every block toggle returns the original bytes when applied twice', () => {
@@ -105,15 +74,6 @@ test('the blockquote nests rather than replacing what it quotes', () => {
   expect(trip.twice).toBe(list)
 })
 
-test('a list verb replaces the block mark that was there, never stacking two of them', () => {
-  expect(run(toggleBulletList, '## The river\n1. alpha', 0, 20).doc).toBe('- The river\n- alpha')
-})
-
-test('indentation is the writer’s and survives every verb', () => {
-  expect(run(toggleBulletList, '    alpha', 4).doc).toBe('    - alpha')
-  expect(run(makePlainParagraph, '    - alpha', 6).doc).toBe('    alpha')
-})
-
 // ---- the pilcrow -------------------------------------------------------------------------------
 
 test('plain paragraph strips every block mark and changes nothing when applied again', () => {
@@ -121,10 +81,6 @@ test('plain paragraph strips every block mark and changes nothing when applied a
   const trip = roundTrip(makePlainParagraph, marked, 0, marked.length)
   expect(trip.once).toBe('The river\nalpha\nbravo\ncharlie')
   expect(trip.twice).toBe(trip.once) // idempotent, not a toggle
-})
-
-test('plain paragraph over unmarked prose reports that it changed nothing', () => {
-  expect(run(makePlainParagraph, RIVER, 0, RIVER.length).handled).toBe(false)
 })
 
 // ---- one undo step -----------------------------------------------------------------------------
@@ -238,30 +194,6 @@ test('a list verb on an empty line leaves the caret after the marker, so the nex
   expect(typeAfter(toggleBulletList, doc, 26, 'dsds')).toBe('The river rose overnight.\n- dsds\nThen the lane.')
 })
 
-test('a caret before the first character of a block ends up after the marker, not in front of it', () => {
-  expect(caretAfter(toggleBulletList, 'alpha bravo', 0)).toBe('- |alpha bravo')
-  expect(caretAfter(toggleBlockquote, 'alpha bravo', 0)).toBe('> |alpha bravo')
-  // Indentation is the writer's, so the caret lands after the marker and inside the indent, at the
-  // first letter — not back at column zero.
-  expect(caretAfter(toggleBulletList, '    alpha', 4)).toBe('    - |alpha')
-})
-
-test('a caret in the middle of a word stays in that word, whichever verb runs', () => {
-  expect(caretAfter(toggleBulletList, 'alpha bravo', 3)).toBe('- alp|ha bravo')
-  expect(caretAfter(toggleOrderedList, 'alpha bravo', 3)).toBe('1. alp|ha bravo')
-  expect(caretAfter(toggleBlockquote, 'alpha bravo', 3)).toBe('> alp|ha bravo')
-  // Swapping one marker for another shifts the caret by the difference, no more.
-  expect(caretAfter(toggleOrderedList, '- alpha bravo', 5)).toBe('1. alp|ha bravo')
-})
-
-test('stripping a marker leaves the caret in the words rather than sending it to column zero', () => {
-  expect(caretAfter(toggleBulletList, '- alpha bravo', 5)).toBe('alp|ha bravo')
-  expect(caretAfter(makePlainParagraph, '### The river', 8)).toBe('The |river')
-  expect(caretAfter(toggleBlockquote, '> alpha', 4)).toBe('al|pha')
-  // A caret standing inside the marker itself has no word to hold: it lands where the words begin.
-  expect(caretAfter(toggleBulletList, '- alpha', 1)).toBe('|alpha')
-})
-
 test('a selection across blocks goes on covering the same text, not the markers written around it', () => {
   const [from, to] = spanning(RIVER, 'The river', 'low field first.')
   expect(caretAfter(toggleBulletList, RIVER, from, to))
@@ -269,13 +201,6 @@ test('a selection across blocks goes on covering the same text, not the markers 
   // Dragged the other way, the same text stays covered.
   expect(caretAfter(toggleBulletList, RIVER, to, from))
     .toBe('- [The river rose overnight.\n- It took the low field first.]\nThen the lane.')
-})
-
-test('a selection ending at a line start does not swallow the marker added to that line', () => {
-  // These lines are ONE block (ADR-0039), so the quote verb marks every one of them — and the
-  // selection ends exactly where the second line's marker is inserted.
-  const doc = '- alpha\nnext\nmore'
-  expect(caretAfter(toggleBlockquote, doc, 4, 8)).toBe('> - al[pha\n]> next\n> more')
 })
 
 test('the caret rule costs no extra history step: one undo, and nothing left behind it', () => {

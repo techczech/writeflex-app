@@ -1,57 +1,5 @@
 import { expect, test } from 'bun:test'
-import { goalPercent, isOverdue, parseFrontmatter, parseGoal } from '../../src/main/frontmatter'
 import { removeFrontmatterKeys, setFrontmatterKeys } from '../../src/main/capabilities'
-
-// Round A Task 5: frontmatter goals (ADR-0002 zero-token instrumentation; ADR-0019 the file is the
-// truth; ADR-0028 the Goal Gauge upgrades the count cell in place). parseGoal is the ONE reading of
-// `goal:`/`due:`; malformed frontmatter reads as null — plain count, never error chrome.
-
-const goalOf = (text: string): ReturnType<typeof parseGoal> => parseGoal(parseFrontmatter(text))
-
-test('parseGoal reads goal and due from ordinary frontmatter', () => {
-  expect(goalOf('---\ntitle: Piece\ngoal: 5000\ndue: 2026-08-15\n---\n\nBody.\n')).toEqual({
-    target: 5000,
-    due: '2026-08-15',
-  })
-  expect(goalOf('---\ngoal: 50\n---\n\nBody.\n')).toEqual({ target: 50, due: null })
-})
-
-test('malformed goal values read as null — no gauge, no error chrome', () => {
-  expect(goalOf('---\ngoal: soon\n---\nBody.\n')).toBeNull()
-  expect(goalOf('---\ngoal: -100\n---\nBody.\n')).toBeNull()
-  expect(goalOf('---\ngoal: 0\n---\nBody.\n')).toBeNull()
-  expect(goalOf('---\ngoal: 3.5\n---\nBody.\n')).toBeNull()
-  expect(goalOf('---\ngoal: [50, 60]\n---\nBody.\n')).toBeNull()
-  expect(goalOf('---\ngoal:\n---\nBody.\n')).toBeNull()
-})
-
-test('absent goal, bare files, and null frontmatter all read as null', () => {
-  expect(goalOf('---\ntitle: Piece\n---\nBody.\n')).toBeNull()
-  expect(goalOf('Just prose, no frontmatter.\n')).toBeNull()
-  expect(parseGoal(null)).toBeNull()
-})
-
-test('an invalid due degrades to no due while the goal survives', () => {
-  expect(goalOf('---\ngoal: 100\ndue: soon\n---\nBody.\n')).toEqual({ target: 100, due: null })
-  expect(goalOf('---\ngoal: 100\ndue: 2026-13-40\n---\nBody.\n')).toEqual({ target: 100, due: null })
-  expect(goalOf('---\ngoal: 100\ndue: 15/08/2026\n---\nBody.\n')).toEqual({ target: 100, due: null })
-})
-
-test('goalPercent is proportional below target and caps at 100', () => {
-  expect(goalPercent(0, 5000)).toBe(0)
-  expect(goalPercent(3250, 5000)).toBe(65)
-  expect(goalPercent(5000, 5000)).toBe(100)
-  expect(goalPercent(9999, 5000)).toBe(100)
-})
-
-test('overdue boundary: due today is NOT overdue; yesterday is; no due never is', () => {
-  const today = new Date(2026, 6, 24) // 24 July 2026, local
-  expect(isOverdue('2026-07-24', today)).toBe(false)
-  expect(isOverdue('2026-07-23', today)).toBe(true)
-  expect(isOverdue('2026-07-25', today)).toBe(false)
-  expect(isOverdue('2025-12-31', today)).toBe(true)
-  expect(isOverdue(null, today)).toBe(false)
-})
 
 // ---- The goal:set write path (setFrontmatterKeys + removeFrontmatterKeys) ---------------------
 

@@ -1,6 +1,6 @@
 import { flushSync } from 'react-dom'
 import { bindReaderEvents } from '../reading-room-events'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
   ChevronLeft,
   ChevronRight,
@@ -88,8 +88,12 @@ export function ReadingRoom({
   const disposals = useRef(new ReaderDisposals())
   const persistence = useRef<Array<ViewStatePersistence | null>>([null, null])
   const pending = useRef<PendingLoad | null>(null)
+  const readerStarts = useRef<[Promise<void> | null, Promise<void> | null]>([null, null])
   const activeIndexRef = useRef(-1)
   const mounted = useRef(true)
+  const closingRoom = useRef(false)
+  const paperOpen = useRef<{ draftPath: string | null } | null>(null)
+  const frameToken = useRef(0)
   const [frames, setFrames] = useState<[FrameSlot, FrameSlot]>([null, null])
   const [activeIndex, setActiveIndex] = useState(-1)
   const [document, setDocument] = useState<ReadingRoomDocument | null>(null)
@@ -126,19 +130,12 @@ export function ReadingRoom({
   const [shelfFocus, setShelfFocus] = useState(0)
   const [citing, setCiting] = useState(false)
   const [highlightsFocus, setHighlightsFocus] = useState(0)
-  /** A jump asked for while the reader was not yet live; replayed once it is. */
-  const pendingJump = useRef<Pick<HighlightRow, 'position'> | null>(null)
-  /** The live document, readable from a settled promise. A draft switch has to know what is on screen
-   *  to avoid reloading a paper two drafts share, and state read in a `.then` would be the old one. */
-  const documentRef = useRef<ReadingRoomDocument | null>(null)
-  /** Which draft-state request is current, so a slower earlier reply cannot win. */
-  const draftRequest = useRef(0)
+  // The displayed reader can outlive its main-process selection. Reuse it only while its
+  // lease may still own that selection, including the ordinary same-paper draft handoff.
+  const authorisedDocument = useRef<ReadingRoomDocument | null>(null)
   useEffect(() => {
     markStateRef.current = markState
   }, [markState])
-  useEffect(() => {
-    documentRef.current = document
-  }, [document])
 
   /**
    * Hand Zotero whatever is still owed to it (ADR-0036, decision 2). Before this, a write refused
@@ -149,22 +146,42 @@ export function ReadingRoom({
   // Opening the Room is the first of the two moments.
   useEffect(onSyncHighlightsAutomatically, [onSyncHighlightsAutomatically])
 
-  /**
-   * Put the Room back on the Shelf with no document. Reached when the draft in hand remembers no
-   * paper, so the previous draft's reader is torn down rather than left showing someone else's
-   * reading, and when a remembered file has gone from disk.
-   */
+  const discardReader = useCallback(async (index: number, embed: ReadingRoomClient): Promise<void> => {
+    await disposals.current.dispose(embed)
+    if (embeds.current[index] === embed) {
+      embeds.current[index] = null
+      persistence.current[index] = null
+    }
+  }, [])
+
+  const retirePaperOpen = useCallback((): void => {
+    const load = pending.current
+    if (paperOpen.current || load) authorisedDocument.current = null
+    paperOpen.current = null
+    pending.current = null
+    if (!load) return
+    const embed = embeds.current[load.index]
+    // Before the client is installed, its lease reply is responsible for releasing itself.
+    // ReaderDisposals keeps a failed teardown for the room's lifetime close.
+    if (embed) void discardReader(load.index, embed).catch(() => {})
+  }, [discardReader])
+
+  const startPaperOpen = useCallback(() => {
+    retirePaperOpen()
+    if (!mounted.current || closingRoom.current) return null
+    const request = { draftPath }
+    paperOpen.current = request
+    return request
+  }, [draftPath, retirePaperOpen])
+
+  /** A draft with no remembered paper returns to the Shelf and closes the previous reader. */
   const closeDocument = useCallback((width: number): void => {
     updateRoomWidth(clampReadingRoomWidth(width, measureSpan()))
-    pending.current = null
-    const closing = [...embeds.current]
-    for (const [index, embed] of closing.entries()) if (embed) void disposals.current.dispose(embed).then(() => {
-      if (embeds.current[index] === embed) { embeds.current[index] = null; persistence.current[index] = null }
-      setFrames(current => current.map((slot, i) => i === index && slot?.src === embed.src ? null : slot) as [FrameSlot, FrameSlot])
-    }).catch(error => onError(readingRoomError(error)))
+    for (const [index, embed] of embeds.current.entries()) {
+      if (embed) void discardReader(index, embed).catch(error => onError(readingRoomError(error)))
+    }
     activeIndexRef.current = -1
-    documentRef.current = null
-    pendingJump.current = null
+    authorisedDocument.current = null
     setActiveIndex(-1)
     setDocument(null)
     setLiveness(null)
@@ -172,16 +189,14 @@ export function ReadingRoom({
     setBookmarkIndexOpen(false)
     setColourPopoverOpen(false)
     setRoomView('shelf')
-  }, [measureSpan, updateRoomWidth])
+  }, [discardReader, measureSpan, onError, updateRoomWidth])
 
-  const readLiveness = useCallback(async (
-    embed: ReadingRoomClient,
-    index: number,
-  ): Promise<void> => {
+  const readLiveness = useCallback(async (embed: ReadingRoomClient): Promise<void> => {
     for (let attempt = 0; attempt < 100; attempt += 1) {
-      if (!mounted.current || activeIndexRef.current !== index) return
+      if (!mounted.current || embeds.current[activeIndexRef.current] !== embed) return
       try {
         const next = await embed.getLiveness()
+        if (!mounted.current || embeds.current[activeIndexRef.current] !== embed) return
         setLiveness(next)
         if (next.canvas) return
       } catch {
@@ -191,32 +206,38 @@ export function ReadingRoom({
     }
   }, [])
 
-  const beginDocument = useCallback((state: ReadingRoomState): void => {
+  const beginDocument = useCallback((state: ReadingRoomState, jump: string | null = null): void => {
     updateRoomWidth(clampReadingRoomWidth(state.roomWidth, measureSpan()))
-    if (!state.document) {
-      if (activeIndexRef.current < 0) setDocument(null)
-      return
-    }
-    // A document — restored on launch or just chosen on the Shelf — puts the Room in document view.
-    setRoomView('document')
-    if (activeIndexRef.current < 0) setDocument(state.document)
+    if (!state.document) return
+    authorisedDocument.current = null
     const index = activeIndexRef.current === 0 ? 1 : 0
-    const token = Date.now() + Math.random()
-    pending.current = {
+    const token = ++frameToken.current
+    const load: PendingLoad = {
       citationBaseLink: state.citationBaseLink,
       document: state.document,
       index,
+      jump,
+      started: false,
       token,
       viewState: state.viewState,
     }
-    void (async () => {
+    pending.current = load
+    setRoomView('document')
+    // Main allows one live lease per slot, even before its reply reaches the renderer.
+    const previousStart = readerStarts.current[index]
+    const starting = (async () => {
+      if (previousStart) await previousStart.catch(() => {})
+      if (pending.current !== load) return
       const closing = embeds.current[index]
-      if (closing) await disposals.current.dispose(closing)
-      if (!mounted.current || pending.current?.token !== token) return
+      if (closing) await discardReader(index, closing)
+      if (pending.current !== load) return
       const lease = await window.writeflex.readingRoom.createReaderLease({ selection: state.selection, slot: index as 0 | 1 })
-      if (!mounted.current || pending.current?.token !== token) { await window.writeflex.readingRoom.releaseReaderLease(lease.id); return }
+      if (pending.current !== load) {
+        await window.writeflex.readingRoom.releaseReaderLease(lease.id)
+        return
+      }
       const client = new ReadingRoomClient(lease, () => frameRefs.current[index], () => {
-        flushSync(() => setFrames(current => current.map((slot, i) => i === index && slot?.src === client.src ? null : slot) as [FrameSlot, FrameSlot]))
+        flushSync(() => setFrames(current => current.map((slot, i) => i === index && slot?.token === token ? null : slot) as [FrameSlot, FrameSlot]))
       })
       embeds.current[index] = client
       setFrames((current) => {
@@ -224,98 +245,112 @@ export function ReadingRoom({
         next[index] = { src: client.src, token }
         return next
       })
-    })().catch(error => onError(readingRoomError(error)))
-  }, [measureSpan, onError, updateRoomWidth])
+    })()
+    readerStarts.current[index] = starting
+    void starting.catch(error => {
+      if (pending.current !== load) return
+      pending.current = null
+      onError(readingRoomError(error))
+    }).finally(() => {
+      if (readerStarts.current[index] === starting) readerStarts.current[index] = null
+    })
+  }, [discardReader, measureSpan, onError, updateRoomWidth])
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     mounted.current = true
     return () => {
       mounted.current = false
+      retirePaperOpen()
       activeResizeRef.current?.dispose()
       void disposals.current.close(embeds.current).catch(error => onError(readingRoomError(error)))
     }
-  }, [onError])
+  }, [onError, retirePaperOpen])
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     registerLifetime(async () => {
-      pending.current = null
-      await disposals.current.close(embeds.current)
+      closingRoom.current = true
+      retirePaperOpen()
+      try {
+        await Promise.allSettled(readerStarts.current)
+        await disposals.current.close(embeds.current)
+      } catch (error) {
+        closingRoom.current = false
+        throw error
+      }
     })
     return () => registerLifetime(null)
-  }, [registerLifetime])
+  }, [registerLifetime, retirePaperOpen])
 
-  /**
-   * The paper for the draft in hand. This runs on mount AND on every draft switch, because they are
-   * the same question asked twice: "what was I reading beside this piece of writing?" A draft with no
-   * remembered paper tears the reader down and shows the Shelf — degrading to nothing is honest,
-   * degrading to another draft's reading is the bug ReadFlex ADR-0032 fixes.
-   */
-  useEffect(() => {
-    // Switching drafts faster than the replies arrive must not land an earlier draft's paper.
-    const token = (draftRequest.current += 1)
-    void window.writeflex.readingRoom
-      .getState(draftPath)
-      .then((state) => {
-        if (!mounted.current || draftRequest.current !== token) return
-        if (!state.document) {
-          closeDocument(state.roomWidth)
-          return
-        }
-        const showing = documentRef.current
-        if (
-          showing
-          && showing.libraryId === state.document.libraryId
-          && showing.attachmentKey === state.document.attachmentKey
-        ) {
-          // Two drafts can share a paper; reloading the same one would throw away the live view.
-          updateRoomWidth(clampReadingRoomWidth(state.roomWidth, measureSpan()))
-          return
-        }
-        beginDocument(state)
-      })
-      .catch((error: unknown) => {
-        if (draftRequest.current !== token) return
-        onError(readingRoomError(error))
-      })
-  }, [beginDocument, closeDocument, draftPath, measureSpan, onError, updateRoomWidth])
-
-  useEffect(() => {
-    if (shelfRequest === 0) return
-    setCiting(false)
-    setRoomView('shelf')
-    setShelfFocus((token) => token + 1)
-  }, [shelfRequest])
-
-  useEffect(() => {
-    if (citeRequest === 0) return
-    setCiting(true)
-    setRoomView('shelf')
-    setShelfFocus((token) => token + 1)
-  }, [citeRequest])
-
-  useEffect(() => {
-    if (highlightsRequest === 0) return
-    setRoomView('highlights')
-    setHighlightsFocus((token) => token + 1)
-    onOutboxChanged()
-  }, [highlightsRequest, onOutboxChanged])
-
-  /** Go to a mark. Navigating by RAW POSITION deliberately, not by annotation key: the reader is opened
-   *  without annotations loaded (writing them back is T5's outbox, not this parcel), so an annotation-key
-   *  target would have nothing to resolve against, while a position needs nothing preloaded. */
-  const jumpToHighlight = useCallback((row: Pick<HighlightRow, 'position'>): void => {
-    setRoomView('document')
-    const embed = embeds.current[activeIndexRef.current]
-    if (!embed) {
-      // The reader is still initialising, or its document was never opened in this session.
-      pendingJump.current = row
-      return
-    }
-    pendingJump.current = null
-    void embed.navigateTo({ position: row.position }).catch((error: unknown) => {
+  // Both mounting and switching drafts bind the bridge to the current draft before a Shelf click.
+  useLayoutEffect(() => {
+    const request = startPaperOpen()
+    if (!request) return
+    void window.writeflex.readingRoom.getState(request.draftPath).then((state) => {
+      if (paperOpen.current !== request) return
+      paperOpen.current = null
+      if (!state.document) {
+        closeDocument(state.roomWidth)
+        return
+      }
+      const showing = authorisedDocument.current
+      if (
+        showing
+        && showing.libraryId === state.document.libraryId
+        && showing.attachmentKey === state.document.attachmentKey
+        && showing.path === state.document.path
+      ) {
+        // Two drafts can share a paper; keep its live reading position.
+        updateRoomWidth(clampReadingRoomWidth(state.roomWidth, measureSpan()))
+        return
+      }
+      beginDocument(state)
+    }).catch((error: unknown) => {
+      if (paperOpen.current !== request) return
+      paperOpen.current = null
+      authorisedDocument.current = null
       onError(readingRoomError(error))
     })
-  }, [onError])
+  }, [beginDocument, closeDocument, measureSpan, onError, startPaperOpen, updateRoomWidth])
+
+  const viewRequests = useRef<{ shelfRequest: number; citeRequest: number; highlightsRequest: number } | null>(null)
+  useLayoutEffect(() => {
+    const previous = viewRequests.current
+    viewRequests.current = { shelfRequest, citeRequest, highlightsRequest }
+    const shelf = shelfRequest !== 0 && shelfRequest !== previous?.shelfRequest
+    const cite = citeRequest !== 0 && citeRequest !== previous?.citeRequest
+    const highlights = highlightsRequest !== 0 && highlightsRequest !== previous?.highlightsRequest
+    // App's counters survive a Room remount. Their initial values do not retire draft restoration.
+    if (previous && (shelf || cite || highlights)) retirePaperOpen()
+    if (shelf || cite) {
+      setCiting(cite)
+      setRoomView('shelf')
+      setShelfFocus((token) => token + 1)
+    }
+    if (highlights) {
+      setRoomView('highlights')
+      setHighlightsFocus((token) => token + 1)
+      onOutboxChanged()
+    }
+  }, [citeRequest, highlightsRequest, onOutboxChanged, retirePaperOpen, shelfRequest])
+
+  const selectRoomView = useCallback((view: RoomView): void => {
+    retirePaperOpen()
+    setRoomView(view)
+    if (view === 'highlights') setHighlightsFocus((token) => token + 1)
+    if (view === 'shelf') setShelfFocus((token) => token + 1)
+  }, [retirePaperOpen])
+
+  const showDocument = useCallback(() => selectRoomView('document'), [selectRoomView])
+
+  // A position can be resolved by the reader without an annotation key being loaded.
+  const jumpToHighlight = useCallback(({ position }: Pick<HighlightRow, 'position'>): void => {
+    showDocument()
+    const embed = embeds.current[activeIndexRef.current]
+    if (!embed) return
+    void embed.navigateTo({ position }).catch((error: unknown) => {
+      if (embeds.current[activeIndexRef.current] === embed) onError(readingRoomError(error))
+    })
+  }, [onError, showDocument])
 
   const activateMarkState = useCallback((next: ReadingRoomMarkState): void => {
     const embed = embeds.current[activeIndexRef.current]
@@ -359,56 +394,53 @@ export function ReadingRoom({
   const goToBookmark = useCallback((bookmark: ReadingBookmarkRow): void => {
     const embed = embeds.current[activeIndexRef.current]
     if (!embed) return
-    setRoomView('document')
+    showDocument()
     void restoreReadingBookmark(embed, bookmark.position)
       .catch((error: unknown) => onError(readingRoomError(error)))
-  }, [onError])
+  }, [onError, showDocument])
+
+  // Shelf, Recents and refused highlights all resolve the same keys through main.
+  const openPaper = useCallback((
+    target: Pick<RecentDocumentRow, 'attachmentKey' | 'itemKey' | 'libraryId'>,
+    position: string | null = null,
+  ): void => {
+    const request = startPaperOpen()
+    if (!request) return
+    // Main can advance its epoch and remember this paper before this reply comes back.
+    authorisedDocument.current = null
+    void window.writeflex.readingRoom.openShelfItem({ ...target, draftPath: request.draftPath })
+      .then((state) => {
+        if (paperOpen.current !== request) return
+        paperOpen.current = null
+        const jump = state.document?.libraryId === target.libraryId
+          && state.document.attachmentKey === target.attachmentKey ? position : null
+        beginDocument(state, jump)
+      })
+      .catch((error: unknown) => {
+        if (paperOpen.current !== request) return
+        paperOpen.current = null
+        onError(readingRoomError(error))
+      })
+  }, [beginDocument, onError, startPaperOpen])
 
   const openFromShelf = useCallback((row: ShelfRow, attachmentKey: string): void => {
-    void window.writeflex.readingRoom
-      .openShelfItem({ attachmentKey, draftPath, itemKey: row.itemKey, libraryId: row.libraryId })
-      .then(beginDocument)
-      .catch((error: unknown) => onError(readingRoomError(error)))
-  }, [beginDocument, draftPath, onError])
+    openPaper({ attachmentKey, itemKey: row.itemKey, libraryId: row.libraryId })
+  }, [openPaper])
 
-  /** Open something from Recents. It travels as KEYS through the same handler the Shelf uses, which
-   *  is why a paper reindexed or renamed in Zotero since still resolves. */
-  const openRecent = useCallback((recent: RecentDocumentRow): void => {
-    void window.writeflex.readingRoom
-      .openShelfItem({
-        attachmentKey: recent.attachmentKey,
-        draftPath,
-        itemKey: recent.itemKey,
-        libraryId: recent.libraryId,
-      })
-      .then(beginDocument)
-      .catch((error: unknown) => onError(readingRoomError(error)))
-  }, [beginDocument, draftPath, onError])
+  const openRecent = useCallback(({ attachmentKey, itemKey, libraryId }: RecentDocumentRow): void => {
+    openPaper({ attachmentKey, itemKey, libraryId })
+  }, [openPaper])
 
-  /** Go to a highlight Zotero would not take. It may belong to a paper other than the one on screen,
-   *  in which case that paper is opened through the Shelf's own handler and the jump is replayed once
-   *  its reader is live. */
-  const openRefused = useCallback((item: RefusedHighlight): void => {
-    if (!item.open) return
-    const target = item.position ? { position: item.position } : null
-    const shown = documentRef.current
-    if (
-      shown
-      && shown.libraryId === item.open.libraryId
-      && shown.attachmentKey === item.open.attachmentKey
-    ) {
-      if (target) jumpToHighlight(target)
-      else setRoomView('document')
+  const openRefused = useCallback(({ open, position }: RefusedHighlight): void => {
+    if (!open) return
+    const shown = authorisedDocument.current
+    if (shown?.libraryId === open.libraryId && shown.attachmentKey === open.attachmentKey) {
+      if (position) jumpToHighlight({ position })
+      else showDocument()
       return
     }
-    void window.writeflex.readingRoom
-      .openShelfItem({ ...item.open, draftPath })
-      .then((state) => {
-        pendingJump.current = state.document ? target : null
-        beginDocument(state)
-      })
-      .catch((error: unknown) => onError(readingRoomError(error)))
-  }, [beginDocument, draftPath, jumpToHighlight, onError])
+    openPaper(open, position)
+  }, [jumpToHighlight, openPaper, showDocument])
 
   useEffect(() => {
     for (const client of embeds.current) void client?.request('side', side).catch(error => onError(readingRoomError(error)))
@@ -417,10 +449,15 @@ export function ReadingRoom({
   const frameLoaded = useCallback(async (index: number, token: number): Promise<void> => {
     const load = pending.current
     const embed = embeds.current[index]
-    if (!load || load.index !== index || load.token !== token || !embed) return
+    if (!load || load.index !== index || load.token !== token || load.started || !embed) return
+    load.started = true
     await embed.ready
-    if (!mounted.current || pending.current?.token !== token) { await disposals.current.dispose(embed); return }
+    if (pending.current !== load) return
     const writer = createViewStatePersistence(async (viewState) => {
+      // Frames can still emit positions during loading or a draft handoff. A stale refusal
+      // would poison this frame's persistence queue and prevent its normal disposal.
+      if (paperOpen.current || authorisedDocument.current !== load.document
+        || embeds.current[activeIndexRef.current] !== embed) return
       const saved = await window.writeflex.readingRoom.saveViewState({
         lease: embed.lease.id,
         attachmentKey: load.document.attachmentKey,
@@ -430,85 +467,55 @@ export function ReadingRoom({
       if (!saved) throw new Error('The reader view state was not saved.')
     })
     const held = bindReaderEvents({ embed, writer, document: load.document, index, markStateRef, activeIndexRef, setMarkState, setColourPopoverOpen, setLiveness, onError, onReaderSelection, onHostChord, onWriteResult })
-    embeds.current[index] = embed
     persistence.current[index] = writer
 
-    // Your highlights must be ON THE PAGE, not only in the list — the locked mockup paints them, and a
-    // reader that shows a clean page cannot tell you what you already marked. Read-only: the reader emits
-    // create/update events but persists nothing, so nothing here writes to Zotero.
+    // Paint the paper's existing highlights without writing them back to Zotero.
     const painted = await window.writeflex.readingRoom
       .readHighlights(embed.lease.id)
       .then((result) => (result.error ? [] : result.forReader))
       .catch(() => [])
+    if (pending.current !== load) return
     held.load(painted)
     onOutboxChanged()
-    if (!mounted.current || pending.current?.token !== token) { await disposals.current.dispose(embed); return }
 
     const bytes = await window.writeflex.readingRoom.readDocument({ lease: embed.lease.id })
-    if (!mounted.current || pending.current?.token !== token) { await disposals.current.dispose(embed); return }
-    void embed
-      .openDocument({
-        bytes, side, viewState: load.viewState, citationBaseLink: load.citationBaseLink,
-        document: { attachmentKey: load.document.attachmentKey, authorYear: load.document.authorYear,
-          itemKey: load.document.itemKey, libraryId: load.document.libraryId, shortTitle: load.document.shortTitle },
-        annotations: painted,
-        kind: load.document.kind,
+    if (pending.current !== load) return
+    await embed.openDocument({
+      bytes, side, viewState: load.viewState, citationBaseLink: load.citationBaseLink,
+      document: { attachmentKey: load.document.attachmentKey, authorYear: load.document.authorYear,
+        itemKey: load.document.itemKey, libraryId: load.document.libraryId, shortTitle: load.document.shortTitle },
+      annotations: painted,
+      kind: load.document.kind,
+    })
+    if (pending.current !== load) return
+
+    const previous = activeIndexRef.current
+    const closing = embeds.current[previous]
+    pending.current = null
+    activeIndexRef.current = index
+    authorisedDocument.current = load.document
+    setActiveIndex(index)
+    setDocument(load.document)
+    setEvidenceBase(load.citationBaseLink)
+    setLiveness(null)
+    const active = (): boolean => mounted.current && !closingRoom.current && embeds.current[activeIndexRef.current] === embed
+    const reportActiveError = (error: unknown): void => {
+      if (active()) onError(readingRoomError(error))
+    }
+    void embed.setTool(readingRoomTool(markStateRef.current)).catch(reportActiveError)
+    void window.writeflex.readingRoom.listBookmarks().then((rows) => {
+      if (active()) setBookmarks(rows)
+    }).catch(reportActiveError)
+    onSyncHighlightsAutomatically()
+    void readLiveness(embed)
+    if (load.jump) void embed.navigateTo({ position: load.jump }).catch(reportActiveError)
+    if (closing && closing !== embed) {
+      window.requestAnimationFrame(() => {
+        void discardReader(previous, closing).catch(reportActiveError)
       })
-      .then(() => {
-        if (!mounted.current || pending.current?.token !== token) { void disposals.current.dispose(embed).catch(error => onError(readingRoomError(error))); return }
-        void embed.setTool(readingRoomTool(markStateRef.current)).catch(error => onError(readingRoomError(error)))
-        const previous = activeIndexRef.current
-        pending.current = null
-        activeIndexRef.current = index
-        setActiveIndex(index)
-        setDocument(load.document)
-        setEvidenceBase(load.citationBaseLink)
-        void window.writeflex.readingRoom
-          .listBookmarks()
-          .then((rows) => {
-            if (mounted.current && activeIndexRef.current === index) setBookmarks(rows)
-          })
-          .catch((error: unknown) => onError(readingRoomError(error)))
-        // The second of the two moments Zotero is asked to take what is waiting (ADR-0036).
-        onSyncHighlightsAutomatically()
-        void readLiveness(embed, index)
-        const queued = pendingJump.current
-        if (queued) {
-          pendingJump.current = null
-          void embed.navigateTo({ position: queued.position }).catch((error: unknown) => {
-            onError(readingRoomError(error))
-          })
-        }
-        if (previous >= 0 && previous !== index) {
-          window.requestAnimationFrame(() => {
-            const closing = embeds.current[previous]
-            if (!closing) return
-            void disposals.current.dispose(closing).then(() => {
-              if (embeds.current[previous] === closing) { embeds.current[previous] = null; persistence.current[previous] = null }
-              setFrames((current) => {
-                const next: [FrameSlot, FrameSlot] = [...current]
-                if (next[previous]?.src === closing.src) next[previous] = null
-                return next
-              })
-            }).catch(error => onError(readingRoomError(error)))
-          })
-        }
-      })
-      .catch((error: unknown) => {
-        if (!mounted.current || pending.current?.token !== token) return
-        pending.current = null
-        void disposals.current.dispose(embed).then(() => {
-          if (embeds.current[index] === embed) { embeds.current[index] = null; persistence.current[index] = null }
-          setFrames((current) => {
-            const next: [FrameSlot, FrameSlot] = [...current]
-            if (next[index]?.src === embed.src) next[index] = null
-            return next
-          })
-        }).catch(error => onError(readingRoomError(error)))
-        const message = readingRoomError(error)
-        onError(message)
-      })
+    }
   }, [
+    discardReader,
     onError,
     onHostChord,
     onOutboxChanged,
@@ -619,11 +626,7 @@ export function ReadingRoom({
       onSelectArea={() => activateMarkState(selectAreaMode(markStateRef.current))}
       onSelectColour={chooseHighlightColour}
       onSelectHighlight={() => activateMarkState(selectHighlightMode(markStateRef.current))}
-      onSelectView={(view) => {
-        setRoomView(view)
-        if (view === 'highlights') setHighlightsFocus((token) => token + 1)
-        if (view === 'shelf') setShelfFocus((token) => token + 1)
-      }}
+      onSelectView={selectRoomView}
       onToggleBookmarkIndex={() => setBookmarkIndexOpen((open) => !open)}
       onToggleColourPopover={() => {
         if (markStateRef.current.mode !== 'highlight') {
@@ -718,7 +721,7 @@ export function ReadingRoom({
             <ReadingRoomShelf
               focusToken={shelfFocus}
               onCite={citing ? (row) => { setCiting(false); onCite(row) } : null}
-              onDismiss={document ? () => setRoomView('document') : null}
+              onDismiss={document ? showDocument : null}
               onError={onError}
               onOpen={openFromShelf}
               onOpenRecent={openRecent}
@@ -738,7 +741,7 @@ export function ReadingRoom({
                 />
               )}
               focusToken={highlightsFocus}
-              onDismiss={document ? () => setRoomView('document') : null}
+              onDismiss={document ? showDocument : null}
               onError={onError}
               onJump={jumpToHighlight}
             />
@@ -770,7 +773,7 @@ export function ReadingRoom({
                 }}
               />
             ))}
-            {!document && roomView === 'document' && <div className="reading-room-empty">No document open</div>}
+            {!document && !pending.current && roomView === 'document' && <div className="reading-room-empty">No document open</div>}
           </div>
         </div>
         {side === 'right' && rail}

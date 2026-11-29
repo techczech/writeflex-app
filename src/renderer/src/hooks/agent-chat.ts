@@ -76,6 +76,7 @@ export type AgentChatEvent =
   | { type: 'replace'; available: boolean; messages: ChatMessage[]; suggestions: Suggestion[] }
   | { type: 'prompt'; text: string; at: number }
   | { type: 'prompt-silent'; at: number }
+  | { type: 'prompt-retired' }
   | { type: 'trace'; event: TraceEvent }
   | { type: 'suggestions'; suggestions: Suggestion[] }
   | { type: 'complete'; messages: ChatMessage[]; suggestions: Suggestion[]; at: number }
@@ -269,6 +270,11 @@ export function reduceAgentChat(state: AgentChatState, event: AgentChatEvent): A
       const reply: AgentTurn = { kind: 'agent', id: `t${seq++}`, text: null, activity: [], at: event.at, running: true, undoable: false }
       // A new turn opens a fresh restore point AFTER any earlier user save, so the disarm resets.
       return { ...state, turns: [...state.turns, user, reply], running: true, userSavedSinceTurn: false, seq }
+    }
+    case 'prompt-retired': {
+      const index = runningTurnIndex(state.turns)
+      if (index === -1) return state
+      return { ...state, running: false, turns: state.turns.filter((_, i) => i !== index) }
     }
     case 'prompt-silent': {
       if (state.running) return state

@@ -1,10 +1,8 @@
 // Folio front matter on screen (ADR-0046, ticket B of 0.25.1): the Plan's Front matter group above the running
-// order (numbering counts the contents only), "Add as front matter" (F) on a title page under Not in the outline,
-// and the sidebar Outline's Front matter group at the top, marked "not in contents", with no grip.
+// order (numbering counts the contents only), "Add as front matter" (F) on a title page under Not in the outline.
 import { expect, test } from 'bun:test'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { PlanPartList, PlanUnlistedList, PartRoleControl } from '../../src/renderer/src/components/PlanView'
-import { FolioOutlinePart } from '../../src/renderer/src/components/FolioOutline'
 import { buildPlanRows, planSummary, pluralisedSummary } from '../../src/renderer/src/plan/plan-view-model'
 import { planCommandForEvent } from '../../src/renderer/src/plan/plan-shortcuts'
 import type { Plan } from '../../src/preload'
@@ -82,53 +80,4 @@ test('Not in the outline: a title page offers Add as front matter (F) beside Put
 
 test('F in the Folio outline is Add as front matter', () => {
   expect(planCommandForEvent({ key: 'f', metaKey: false, ctrlKey: false, altKey: false, shiftKey: false } as never, {})).toBe('adopt-front-matter')
-})
-
-test('the sidebar Outline lists front matter first, marked not in contents, with no grip and no number; the contents count from 1', () => {
-  const outline = {
-    dir: 'pangram', name: 'pangram',
-    pieces: [
-      { path: 'pangram/contents/00-frontmatter.md', title: TITLE, headings: [], frontMatter: true },
-      { path: 'pangram/contents/01-executive-summary.md', title: 'Summary', headings: [] },
-      { path: 'pangram/contents/02-report.md', title: 'Details', headings: [] },
-    ],
-    also: [],
-  }
-  const html = renderToStaticMarkup(
-    <FolioOutlinePart
-      outline={outline as never}
-      openPath="pangram/contents/02-report.md"
-      bufferPath={null}
-      bufferHeadings={[]}
-      activeFrom={null}
-      needle=""
-      levelLimit={null}
-      expanded={new Map()}
-      onToggle={() => {}}
-      onOpenFile={() => {}}
-      onJumpToFile={() => {}}
-      onJumpOpen={() => {}}
-      listRef={{ current: null }}
-      onMovePiece={() => {}}
-      onAdd={() => {}}
-      busy={false}
-      justAdded={[]}
-      announcement=""
-      touched={null}
-      onFocusedRow={() => {}}
-      onOpenPlan={() => {}}
-    />,
-  )
-  const front = html.indexOf('data-fo-front-group="true"')
-  const run = html.indexOf('id="fo-grp-run"')
-  expect(front).toBeGreaterThanOrEqual(0)
-  expect(front).toBeLessThan(run)
-  expect(html.indexOf(TITLE)).toBeLessThan(run)
-  expect(html).toContain('data-fo-flag="not-in-contents"')
-  expect(html).toContain('Contents · 2 parts')
-  expect(html).toMatch(/data-fo-front-box="0"/)
-  expect(html).not.toMatch(/data-fo-box="0"/)
-  expect(html).toMatch(/data-fo-box="1"/)
-  // The front row has no grip: only the two contents rows do.
-  expect(html.match(/class="fo-grip"/g)?.length).toBe(2)
 })

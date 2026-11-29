@@ -39,22 +39,6 @@ test('with no author and year on any note only links count, and the result says 
   expect(result.availability.message).toContain('Author–year matching was unavailable')
 })
 
-test('partial metadata: only notes with both author and year take part, and the list says so', () => {
-  const result = matchAuthorYear(text, [HALL, note('c/research/bartlett.md', 'Bartlett, Remembering', ['bartlett'], null)])
-  expect(result.matched.map((hit) => hit.path)).toEqual([HALL.path])
-  expect(result.availability).toMatchObject({ available: true, notesWithMetadata: 1, notesTotal: 2 })
-  expect(result.availability.message).toContain('used 1 of 2 research notes')
-})
-
-test('a citation two notes fit is ambiguous: shown with its candidates, counted for neither', () => {
-  const result = matchAuthorYear('Hall 1976 said so, and Hall, 1976 again.', [HALL, HALL_SILENT])
-  expect(result.matched).toEqual([])
-  expect(result.ambiguous).toEqual([{
-    text: 'Hall 1976', count: 2,
-    candidates: [{ path: HALL.path, title: HALL.title }, { path: HALL_SILENT.path, title: HALL_SILENT.title }],
-  }])
-})
-
 test('a second author in the citation narrows the notes that fit; wikilinks and code are not scanned', () => {
   const abelson = note('c/research/abelson.md', 'Abelson, Beliefs', ['abelson'], '1977')
   expect(matchAuthorYear('Schank & Abelson 1977.', [SCHANK, note('c/research/schank-2.md', 'Schank, Other', ['schank'], '1977')]).matched.map((hit) => hit.path)).toEqual([SCHANK.path])
@@ -149,6 +133,8 @@ afterEach(async () => {
 })
 
 test('the reader merges the sources: list with wikilinks and author–year citations of a real collection', async () => {
+  await writeFile(join(root, PIECE), files[PIECE].replace('and Hall 1976.', 'and Hall 1976, Hall, 1976 again, and Bartlett 1932.'))
+  await writeFile(join(root, 'schemas/research/bartlett.md'), '---\nauthor: Bartlett, Frederic\n---\n# Bartlett, Remembering\n')
   const listing = await readPieceSources(ws, { path: PIECE, dir: 'schemas' })
   expect(listing).toMatchObject({ piece: PIECE, pieceTitle: 'How humans hallucinate', dir: 'schemas' })
   expect(listing.entries.map((entry) => [entry.path, entry.status, entry.cited])).toEqual([
@@ -157,9 +143,12 @@ test('the reader merges the sources: list with wikilinks and author–year citat
     ['schemas/research/schank.md', 'cited', 2],
   ])
   // "Hall 1976" fits two notes (hall-1976 and hall-beyond-culture): shown as ambiguous, counted for neither.
-  expect(listing.ambiguous).toEqual([expect.objectContaining({ text: 'Hall 1976', count: 1 })])
+  expect(listing.ambiguous).toEqual([expect.objectContaining({ text: 'Hall 1976', count: 2 })])
   expect(listing.ambiguous[0].candidates.map((candidate) => candidate.path).sort()).toEqual(['schemas/research/hall-1976.md', 'schemas/research/hall-beyond-culture.md'])
+  expect(listing.authorYearMatching).toMatchObject({ available: true, notesWithMetadata: 3, notesTotal: 4 })
   expect(listing.authorYearMatching.message).toContain('used 3 of 4 research notes')
+  // Bartlett has an author but no year. Its two wikilinks count, and the textual citation does not.
+  expect(listing.entries.find(entry => entry.path === 'schemas/research/bartlett.md')).toMatchObject({ links: 2, authorYear: 0 })
 })
 
 test('without dir the reader finds the piece\'s collection itself', async () => {

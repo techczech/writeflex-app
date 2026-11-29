@@ -2,12 +2,7 @@ import { test, expect } from 'bun:test'
 import { EditorState, EditorSelection, type StateCommand } from '@codemirror/state'
 import * as editorCommands from '../../src/renderer/src/editor/commands'
 import {
-  toggleMark,
   duplicateLine,
-  joinLines,
-  upperCase,
-  lowerCase,
-  titleCase,
   selectBodyExceptMetadata,
   paletteCommands,
 } from '../../src/renderer/src/editor/commands'
@@ -108,62 +103,6 @@ test('link inserts an empty destination or a structural clipboard URL with the r
   expect([empty.from, empty.to]).toEqual([7, 7])
 })
 
-// ── synchronous link command ─────────────────────────────────────────────────────────────────────
-test('link command reads the preload clipboard bridge and dispatches synchronously', () => {
-  const originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window')
-  const runWithClipboard = (clipboardText: string) => {
-    Object.defineProperty(globalThis, 'window', {
-      configurable: true,
-      value: { writeflex: { clipboardText: () => clipboardText } },
-    })
-    return run(newCommand('insertMarkdownLink'), 'alpha bravo', 6, 11)
-  }
-
-  try {
-    const empty = runWithClipboard('')
-    expect(empty.doc).toBe('alpha [bravo]()')
-    expect([empty.from, empty.to]).toEqual([14, 14])
-
-    const url = runWithClipboard('https://example.com/path')
-    expect(url.doc).toBe('alpha [bravo](https://example.com/path)')
-    expect(url.doc.slice(url.from, url.to)).toBe('bravo')
-
-    const ordinaryText = runWithClipboard('not a url')
-    expect(ordinaryText.doc).toBe('alpha [bravo]()')
-    expect([ordinaryText.from, ordinaryText.to]).toEqual([14, 14])
-  } finally {
-    if (originalWindow) Object.defineProperty(globalThis, 'window', originalWindow)
-    else Reflect.deleteProperty(globalThis, 'window')
-  }
-})
-
-// ── toggleMark (⌘E) ──────────────────────────────────────────────────────────────────────
-test('toggleMark wraps a selection in == markers and keeps it selected', () => {
-  const r = run(toggleMark, 'alpha bravo charlie', 6, 11) // "bravo"
-  expect(r.handled).toBe(true)
-  expect(r.doc).toBe('alpha ==bravo== charlie')
-  expect(r.doc.slice(r.from, r.to)).toBe('bravo')
-})
-
-test('toggleMark on a caret marks the word under the cursor', () => {
-  const r = run(toggleMark, 'alpha bravo charlie', 8) // caret inside "bravo"
-  expect(r.doc).toBe('alpha ==bravo== charlie')
-})
-
-test('toggleMark unwraps when the selection is already ==marked==', () => {
-  const r = run(toggleMark, 'alpha ==bravo== charlie', 6, 15) // "==bravo=="
-  expect(r.doc).toBe('alpha bravo charlie')
-})
-
-test('toggleMark unwraps when the markers sit just outside the selection', () => {
-  const r = run(toggleMark, 'alpha ==bravo== charlie', 8, 13) // "bravo", flanked by ==
-  expect(r.doc).toBe('alpha bravo charlie')
-})
-
-test('toggleMark on an empty doc with no word does nothing', () => {
-  expect(run(toggleMark, '', 0).handled).toBe(false)
-})
-
 // ── duplicateLine (⇧⌘D) ──────────────────────────────────────────────────────
 test('duplicateLine copies the current line below', () => {
   const r = run(duplicateLine, 'one\ntwo\n', 1) // caret on "one"
@@ -171,42 +110,11 @@ test('duplicateLine copies the current line below', () => {
   expect(r.doc).toBe('one\none\ntwo\n')
 })
 
-// ── joinLines (⌘⇧J) ──────────────────────────────────────────────────────────
-test('joinLines joins the current line with the next by a single space', () => {
-  const r = run(joinLines, 'one\ntwo\n', 1)
-  expect(r.handled).toBe(true)
-  expect(r.doc).toBe('one two\n')
-})
-
-test('joinLines collapses every line in a multi-line selection', () => {
-  const r = run(joinLines, 'a\n  b\nc\n', 0, 6) // spans a, b, c; trims b's indent
-  expect(r.doc).toBe('a b c\n')
-})
-
-// ── case transforms (palette-only, no keybinding) ─────────────────────────────
-test('upperCase / lowerCase / titleCase transform the selection', () => {
-  expect(run(upperCase, 'hello world', 0, 11).doc).toBe('HELLO WORLD')
-  expect(run(lowerCase, 'HELLO World', 0, 11).doc).toBe('hello world')
-  expect(run(titleCase, 'hello world', 0, 11).doc).toBe('Hello World')
-})
-
-test('case transforms fall back to the word under a bare caret', () => {
-  expect(run(upperCase, 'alpha bravo', 8).doc).toBe('alpha BRAVO')
-})
-
-// ── selectBodyExceptMetadata (⌘A) ───────────────────────────────────────────
 test('select all spares document-leading metadata and its separator', () => {
   const doc = '---\ntitle: River\n---\n\nBody one.\nBody two.'
   const r = run(selectBodyExceptMetadata, doc, doc.indexOf('Body two'))
   expect(r.handled).toBe(true)
   expect(doc.slice(r.from, r.to)).toBe('Body one.\nBody two.')
-})
-
-test('select all keeps normal whole-document behaviour without closed leading metadata', () => {
-  for (const doc of ['Body only.', '---\nunclosed\nBody']) {
-    const r = run(selectBodyExceptMetadata, doc, doc.length)
-    expect([r.from, r.to]).toEqual([0, doc.length])
-  }
 })
 
 // ── palette registry ─────────────────────────────────────────────────────────

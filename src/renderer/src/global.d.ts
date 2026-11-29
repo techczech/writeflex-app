@@ -6,6 +6,8 @@ declare global {
     __writeflexE2E?: {
       setSyncAdapter?(adapter: import('./sync/sync-status').SyncAdapter | undefined): void
       throwRendererError(): void
+      /** The app keydown listener is registered with the loaded settings and chord table. */
+      appShortcutsReady?: boolean
       /** Writes made from the page's record of unsaved text (unsaved-text.ts) fail until set back. */
       setRecoveryWrites?(behaviour: 'normal' | 'fail'): void
       setEditorSelection?(position: number, head?: number): void
