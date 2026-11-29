@@ -5,7 +5,7 @@ import { indexNotePath } from './folio'
 
 import { createHash } from 'node:crypto'
 import { existsSync, lstatSync, realpathSync, readFileSync } from 'node:fs'
-import { dirname } from 'node:path'
+import { dirname, join } from 'node:path'
 import { mkdir } from 'node:fs/promises'
 import type { Workspace } from './workspace'
 import { FOLIO_BACKUP_NAME, FOLIO_OWNERSHIP_NAME, MANIFEST_NAME, draftManifest } from './folio'
@@ -257,7 +257,11 @@ export async function turnBackRetirementPaths(ws: Workspace, dir: string): Promi
 /** Snapshot every conversion write, including receipt retirement. */
 export async function folioConversionTouchedPaths(ws: Workspace, dir: string): Promise<string[]> {
   const names = [MANIFEST_NAME, 'AGENTS.md', 'CLAUDE.md', FOLIO_OWNERSHIP_NAME, FOLIO_BACKUP_NAME, FOLIO_TURN_BACK_NAME, indexNotePath(ws, dir).split('/').at(-1)!]
-  return [...names.map(name => pathIn(dir, name)), ...(declarationIsSetAside(ws, dir) ? [SET_ASIDE_FILE] : []), ...await turnBackRetirementPaths(ws, dir)].map(path => ws.absolute(path))
+  const documents = names.map(name => ws.absolute(pathIn(dir, name)))
+  // Bridle snapshots this fixed app-store path; agent-supplied document paths still go through the Workspace.
+  const setAside = declarationIsSetAside(ws, dir) ? [join(ws.root, SET_ASIDE_FILE)] : []
+  const retired = (await turnBackRetirementPaths(ws, dir)).map(path => ws.absolute(path))
+  return [...documents, ...setAside, ...retired]
 }
 
 /** Exact restored bytes stay intact; an Index-Note-only Folio still gets missing instructions. */

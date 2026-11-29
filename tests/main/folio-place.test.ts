@@ -5,43 +5,7 @@ import { join } from 'node:path'
 import { MANIFEST_NAME } from '../../src/main/folio'
 import { folioPlace, invalidateFolioPlaces } from '../../src/main/folio-place'
 import { Workspace } from '../../src/main/workspace'
-import { folioPlaceFacts } from '../../src/shared/folio-place'
 import { askFolioPlace } from '../../src/renderer/src/app/folio-place-request'
-
-const INDEX = 'paper/_paper_INDEX.md'
-const pieces = ['paper/a.md', 'paper/b.md', 'paper/c.md']
-
-test('a piece in the middle has both neighbours and a position', () => {
-  expect(folioPlaceFacts('paper/b.md', pieces, INDEX)).toEqual({ kind: 'piece', position: 2, total: 3, previous: 'paper/a.md', next: 'paper/c.md' })
-})
-
-test('the first piece has no previous, the last no next', () => {
-  expect(folioPlaceFacts('paper/a.md', pieces, INDEX)).toMatchObject({ position: 1, previous: null, next: 'paper/b.md' })
-  expect(folioPlaceFacts('paper/c.md', pieces, INDEX)).toMatchObject({ position: 3, previous: 'paper/b.md', next: null })
-})
-
-test('a Folio of one piece has neither neighbour', () => {
-  expect(folioPlaceFacts('paper/a.md', ['paper/a.md'], INDEX)).toEqual({ kind: 'piece', position: 1, total: 1, previous: null, next: null })
-})
-
-test('the Index Note is not a position and leads to the first piece', () => {
-  expect(folioPlaceFacts(INDEX, pieces, INDEX)).toEqual({ kind: 'index', position: null, total: 3, previous: null, next: 'paper/a.md' })
-  expect(folioPlaceFacts(INDEX, [], INDEX).next).toBeNull()
-})
-
-test('an Index Note the manifest lists as a piece is a piece', () => {
-  expect(folioPlaceFacts(INDEX, [INDEX, ...pieces], INDEX)).toMatchObject({ kind: 'piece', position: 1, total: 4 })
-})
-
-test('a file the running order does not list has no position and no neighbours', () => {
-  expect(folioPlaceFacts('paper/extra.md', pieces, INDEX)).toEqual({ kind: 'unlisted', position: null, total: 3, previous: null, next: null })
-})
-
-test('a piece listed twice takes its first position and counts once', () => {
-  const twice = ['paper/a.md', 'paper/b.md', 'paper/a.md', 'paper/c.md']
-  expect(folioPlaceFacts('paper/a.md', twice, INDEX)).toMatchObject({ position: 1, total: 3, previous: null, next: 'paper/b.md' })
-  expect(folioPlaceFacts('paper/c.md', twice, INDEX)).toMatchObject({ position: 3, previous: 'paper/b.md' })
-})
 
 let root: string
 let ws: Workspace
@@ -71,9 +35,9 @@ test('resolves the Folio, titles and position from a manifest, skipping missing 
     next: { path: 'paper/evidence/e.md', title: 'Evidence' },
   })
   // A piece in a sub-folder belongs to the same Folio.
-  expect(await folioPlace(ws, 'paper/evidence/e.md')).toMatchObject({ dir: 'paper', position: 3, next: null })
+  expect(await folioPlace(ws, 'paper/evidence/e.md')).toMatchObject({ dir: 'paper', position: 3, total: 3, previous: { path: 'paper/b.md' }, next: null })
   // Neighbour title falls back to the file name.
-  expect(await folioPlace(ws, 'paper/a.md')).toMatchObject({ position: 1, previous: null, next: { title: 'b' } })
+  expect(await folioPlace(ws, 'paper/a.md')).toMatchObject({ position: 1, total: 3, previous: null, next: { path: 'paper/b.md', title: 'b' } })
 })
 
 test('the Index Note and an unlisted file inside the Folio folder', async () => {
@@ -81,8 +45,25 @@ test('the Index Note and an unlisted file inside the Folio folder', async () => 
   await write('paper/a.md', '# Alpha\n')
   await write('paper/_paper_INDEX.md', '# Paper\n')
   await write('paper/loose.md', '# Loose\n')
-  expect(await folioPlace(ws, 'paper/_paper_INDEX.md')).toMatchObject({ kind: 'index', position: null, next: { path: 'paper/a.md' } })
-  expect(await folioPlace(ws, 'paper/loose.md')).toMatchObject({ kind: 'unlisted', previous: null, next: null })
+  expect(await folioPlace(ws, 'paper/_paper_INDEX.md')).toMatchObject({ kind: 'index', position: null, total: 1, previous: null, next: { path: 'paper/a.md' } })
+  expect(await folioPlace(ws, 'paper/loose.md')).toMatchObject({ kind: 'unlisted', position: null, total: 1, previous: null, next: null })
+})
+
+test('the Folio line follows actual manifest membership for a lone part and the Index Note', async () => {
+  const rows = [
+    { dir: 'empty', order: [], file: '_empty_INDEX.md', kind: 'index', position: null, total: 0 },
+    { dir: 'single', order: ['a.md'], file: 'a.md', kind: 'piece', position: 1, total: 1 },
+    { dir: 'bound', order: ['_bound_INDEX.md', 'a.md'], file: '_bound_INDEX.md', kind: 'piece', position: 1, total: 2 },
+  ] as const
+  for (const { dir, order, file, kind, position, total } of rows) {
+    await write(dir + '/' + MANIFEST_NAME, manifest([...order]))
+    await write(dir + '/_' + dir + '_INDEX.md', '# Cover\n')
+    await write(dir + '/a.md', '# Alpha\n')
+    expect(await folioPlace(ws, dir + '/' + file)).toMatchObject({
+      kind, position, total, previous: null,
+      next: total === 2 ? { path: dir + '/a.md', title: 'Alpha' } : null,
+    })
+  }
 })
 
 test('a folder with a Folio outline and no manifest uses the fallback order', async () => {

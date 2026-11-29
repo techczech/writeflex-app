@@ -28,70 +28,61 @@ const write = async (rel: string, content: string): Promise<void> => {
 const piece = (title: string, purpose: string, status: string, body = 'Body.'): string =>
   `---\ntitle: ${title}\npurpose: ${purpose}\nstatus: ${status}\n---\n\n# ${title}\n\n${body}\n`
 
-// ---- Cover resolution (ADR-0008): _<name>_INDEX.md → _<name>.md → README.md → index.md ----
+test('opening a Collection selects its cover and lists only its own pieces and direct subfolders', async () => {
+  const rootName = basename(root)
+  await write(`_${rootName}_INDEX.md`, `# ${rootName}\n\nThe library cover.\n`)
+  await write('top.md', '# Top\n')
 
-test('the Index Note is the cover; its first paragraph after the H1 is the blurb; it is not a row', async () => {
-  await write('drafts/_drafts_INDEX.md', '# drafts\n\nWorking drafts for the metaphor series.\n\nA second paragraph.\n')
-  await write('drafts/metaphors.md', piece('metaphors-we-compute-by', 'blog', 'draft'))
-  const c = await listCollection(ws, 'drafts')
-  expect(c.name).toBe('drafts')
-  expect(c.cover).not.toBeNull()
-  expect(c.cover!.source).toBe('_drafts_INDEX.md')
-  expect(c.cover!.path).toBe('drafts/_drafts_INDEX.md')
-  expect(c.cover!.text).toBe('Working drafts for the metaphor series.') // first paragraph only
-  // The Index Note is chrome, never a piece.
-  expect(c.rows.map((r) => r.name)).toEqual(['metaphors.md'])
-})
+  const rootCollection = await listCollection(ws, '')
+  expect(rootCollection.name).toBe(rootName)
+  expect(rootCollection.cover).toEqual({ source: `_${rootName}_INDEX.md`, path: `_${rootName}_INDEX.md`, text: 'The library cover.' })
+  expect(rootCollection.rows.map(row => row.name)).toEqual(['top.md'])
 
-test('cover falls back through the order; README wins over index.md; none present → null cover', async () => {
+  await write('drafts/_drafts_INDEX.md', '# Drafts\n\nWorking drafts.\n\nA second paragraph.\n')
+  await write('drafts/_old_INDEX.md', '# Old\n\nA stale Index Note.\n')
+  await write('drafts/README.md', '# Not the cover\n')
+  await write('drafts/loose.md', '# Loose\n')
+  await write('drafts/sub1/a.md', '# A\n')
+  await write('drafts/sub2/b.md', '# B\n')
+  await write('plain/a.md', '# A\n')
   await write('notes/README.md', '# Notes\n\nA folder of loose notes.\n')
   await write('notes/index.md', '# Index\n\nShould not win over README.\n')
-  await write('notes/a.md', piece('a', 'note', 'idea'))
-  const withReadme = await listCollection(ws, 'notes')
-  expect(withReadme.cover!.source).toBe('README.md')
-  // README is the cover, so it is excluded; index.md is a plain piece (not an Index Note) and stays.
-  expect(withReadme.rows.map((r) => r.name).sort()).toEqual(['a.md', 'index.md'])
-
-  await write('plain/a.md', piece('a', 'note', 'idea'))
-  const noCover = await listCollection(ws, 'plain')
-  expect(noCover.cover).toBeNull()
-  expect(noCover.rows.map((r) => r.name)).toEqual(['a.md'])
+  await write('notes/a.md', '# A\n')
+  for (const [dir, cover, names] of [
+    ['drafts', { source: '_drafts_INDEX.md', path: 'drafts/_drafts_INDEX.md', text: 'Working drafts.' }, ['README.md', 'loose.md']],
+    ['notes', { source: 'README.md', path: 'notes/README.md', text: 'A folder of loose notes.' }, ['a.md', 'index.md']],
+    ['plain', null, ['a.md']],
+  ] as const) {
+    const collection = await listCollection(ws, dir)
+    expect(collection.name, dir).toBe(dir)
+    expect(collection.cover, dir).toEqual(cover)
+    expect(collection.rows.map(row => row.name).sort(), dir).toEqual(names)
+    if (dir === 'drafts') expect(collection.subfolders.map(sub => [sub.name, sub.pieces])).toEqual([['sub1', 1], ['sub2', 1]])
+  }
 })
 
-// ---- Rows: frontmatter promotes; bare files are welcome ----
-
-test('Collection rows derive title and Unsorted while preserving written purpose/status and bare truth', async () => {
-  await write('drafts/metaphors.md', piece('metaphors-we-compute-by', 'blog', 'draft'))
-  await write('drafts/lakoff-quotes.md', 'Just some quotes, no frontmatter.\n')
-  const c = await listCollection(ws, 'drafts')
-  const meta = c.rows.find((r) => r.name === 'metaphors.md')!
-  expect(meta.title).toBe('metaphors-we-compute-by')
-  expect(meta.purpose).toBe('blog')
-  expect(meta.status).toBe('draft')
-  expect(meta.bare).toBe(false)
-  const bare = c.rows.find((r) => r.name === 'lakoff-quotes.md')!
-  expect(bare.title).toBe('lakoff-quotes')
-  expect(bare.purpose).toBeNull()
-  expect(bare.status).toBe('Unsorted')
-  expect(bare.bare).toBe(true)
-  expect(meta.provenance).toEqual({ title: 'derived', purpose: 'written', status: 'written' })
-  expect(bare.provenance).toEqual({ title: 'derived', purpose: 'derived', status: 'derived' })
-})
-
-test('empty written values are derived by value in Piece and Collection-row provenance', async () => {
-  await write('series/empty.md', '---\nstatus:\npurpose:\nrelated: []\n---\n\n# Empty values\n')
-  const [pieceTruth] = await collectionPieces(ws, 'series')
-  const [row] = (await listCollection(ws, 'series')).rows
-  expect(pieceTruth.provenance).toEqual({ title: 'derived', date: 'derived', status: 'derived', purpose: 'derived', related: 'derived' })
-  expect(row.provenance).toEqual({ title: 'derived', purpose: 'derived', status: 'derived' })
-})
-
-test('word count ignores the frontmatter block; empty body counts zero', async () => {
-  await write('d/full.md', '---\ntitle: T\n---\n\n# Heading\n\nfour words go here\n')
-  await write('d/empty.md', '')
-  const c = await listCollection(ws, 'd')
-  expect(c.rows.find((r) => r.name === 'full.md')!.words).toBe(6) // "Heading" + "four words go here"
-  expect(c.rows.find((r) => r.name === 'empty.md')!.words).toBe(0)
+test('the Collection rows show authored values, derived fallbacks and body-only word counts', async () => {
+  await write('drafts/notes.md', piece('Working notes', 'blog', 'draft', 'four words go here'))
+  await write('drafts/loose.md', 'Just some quotes, no frontmatter.\n')
+  await write('drafts/empty-fields.md', '---\nstatus:\npurpose:\nrelated: []\n---\n\n# Empty values\n')
+  await write('drafts/empty.md', '')
+  const collection = await listCollection(ws, 'drafts')
+  const row = (name: string) => collection.rows.find(candidate => candidate.name === name)
+  expect(row('notes.md')).toMatchObject({
+    title: 'Working notes', purpose: 'blog', status: 'draft', bare: false, words: 7,
+    provenance: { title: 'derived', purpose: 'written', status: 'written' },
+  })
+  expect(row('loose.md')).toMatchObject({
+    title: 'loose', purpose: null, status: 'Unsorted', bare: true,
+    provenance: { title: 'derived', purpose: 'derived', status: 'derived' },
+  })
+  expect(row('empty-fields.md')).toMatchObject({
+    title: 'Empty values', status: 'Unsorted',
+    provenance: { title: 'derived', purpose: 'derived', status: 'derived' },
+  })
+  expect(row('empty.md')?.words).toBe(0)
+  const emptyFields = (await collectionPieces(ws, 'drafts')).find(candidate => candidate.path === 'drafts/empty-fields.md')
+  expect(emptyFields?.provenance).toEqual({ title: 'derived', date: 'derived', status: 'derived', purpose: 'derived', related: 'derived' })
 })
 
 test('Digest derivation ignores fenced gists and wikilinks and falls back to the Agent note kind', async () => {
@@ -153,13 +144,6 @@ test('description-less gists are capped at 120 characters with an ellipsis at de
   const [long] = await collectionPieces(ws, 'essays')
   expect(long.derived.gist.length).toBeLessThanOrEqual(120)
   expect(long.derived.gist).toEndWith('…')
-})
-
-test('a Collection is the folder’s OWN pieces — nested subfolder files are excluded', async () => {
-  await write('report/intro.md', piece('intro', 'report', 'draft'))
-  await write('report/sections/one.md', piece('one', 'report', 'draft'))
-  const c = await listCollection(ws, 'report')
-  expect(c.rows.map((r) => r.name)).toEqual(['intro.md'])
 })
 
 // ---- Folder Pieces (0.18, ADR-0033) ------------------------------------------------------------
@@ -505,25 +489,6 @@ test('listCollection walks Markdown files once with thirty Folder Pieces', async
 
   expect(collection.rows.filter((row) => row.folderPath)).toHaveLength(30)
   expect(walks).toBe(1)
-})
-
-test('any Index-Note-named file is excluded from rows even when it is not the chosen cover', async () => {
-  // _old_INDEX.md doesn't match the folder name, so it isn't the cover — but it is still an Index Note.
-  await write('drafts/_drafts_INDEX.md', '# drafts\n\nCover.\n')
-  await write('drafts/_old_INDEX.md', '# old\n\nA stale index note.\n')
-  await write('drafts/a.md', piece('a', 'blog', 'draft'))
-  const c = await listCollection(ws, 'drafts')
-  expect(c.cover!.source).toBe('_drafts_INDEX.md')
-  expect(c.rows.map((r) => r.name)).toEqual(['a.md'])
-})
-
-test('the workspace root is a Collection named after the workspace folder', async () => {
-  await write('top.md', piece('top', 'note', 'final'))
-  await write(`_${basename(root)}_INDEX.md`, `# ${basename(root)}\n\nThe library cover.\n`)
-  const c = await listCollection(ws, '')
-  expect(c.name).toBe(basename(root))
-  expect(c.cover!.text).toBe('The library cover.')
-  expect(c.rows.map((r) => r.name)).toEqual(['top.md'])
 })
 
 // ---- The one sanctioned Index-Note write ----
@@ -877,15 +842,6 @@ test('collectionSubfolders lists direct subfolders with piece counts, newest mti
   expect(collectionSubfolders('w', folders, files, new Set(['w/piece']), null).map((s) => s.path)).toEqual(['w/a', 'w/b', 'w/hidden'])
   // The root lists top-level folders only.
   expect(collectionSubfolders('', folders, files, new Set(), null).map((s) => s.path)).toEqual(['other', 'w'])
-})
-
-test('listCollection returns the direct subfolders beside the loose pieces', async () => {
-  await write('j/loose.md', '# Loose\n')
-  await write('j/sub1/a.md', '# A\n')
-  await write('j/sub2/b.md', '# B\n')
-  const c = await listCollection(ws, 'j')
-  expect(c.rows.map((r) => r.path)).toEqual(['j/loose.md'])
-  expect(c.subfolders.map((s) => [s.name, s.pieces])).toEqual([['sub1', 1], ['sub2', 1]])
 })
 
 test('collection body search data is opt-in', async () => {

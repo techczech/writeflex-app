@@ -1,6 +1,6 @@
 {
   "name": "writeflex-app",
-  "version": "0.29.0-alpha.10",
+  "version": "0.29.0-alpha.11",
   "private": true,
   "type": "module",
   "main": "./out/main/bootstrap.js",
@@ -110,6 +110,10 @@
       "package.json"
     ],
     "extraResources": [
+      {
+        "from": "resources/git-sync",
+        "to": "git-sync"
+      },
       {
         "from": "node_modules/.cache/writeflex/backup-native/${os}-${arch}",
         "to": "backup-helper"

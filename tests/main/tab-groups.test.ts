@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { MANIFEST_NAME } from '../../src/main/folio'
 import { resolveTabGroups, tabGroupPaths, TAB_GROUP_PATH_LIMIT } from '../../src/main/tab-groups'
 import { Workspace } from '../../src/main/workspace'
+import { activateTab, emptyTabState, openTab, ownFolderGroup, tabStripView } from '../../src/renderer/src/hooks/tab-state'
 
 let root: string
 let ws: Workspace
@@ -46,49 +47,6 @@ async function seedTree(): Promise<void> {
   await write('loose.md')
 }
 
-test('nearest Folio wins over a nearer Index Note folder; Index Note next; own folder last', async () => {
-  await seedTree()
-  expect(await resolveTabGroups(ws, [
-    'talks/ai-foundations-2026/parts/01.md',
-    'talks/ai-foundations-2026/research/priming.md',
-    'metaphor-series/drafts/machine.md',
-    'series-two/deep/nested/piece.md',
-    'notebooks/reading/dyslexia.md',
-    'loose.md',
-  ])).toEqual({
-    'talks/ai-foundations-2026/parts/01.md': 'talks/ai-foundations-2026',
-    'talks/ai-foundations-2026/research/priming.md': 'talks/ai-foundations-2026',
-    'metaphor-series/drafts/machine.md': 'metaphor-series',
-    'series-two/deep/nested/piece.md': 'series-two',
-    'notebooks/reading/dyslexia.md': 'notebooks/reading',
-    'loose.md': '',
-  })
-})
-
-test('without the manifest the nearer Index Note decides, and a file in the Folio folder itself groups there', async () => {
-  await seedTree()
-  await write('talks/ai-foundations-2026/outline.md')
-  expect(await resolveTabGroups(ws, ['talks/ai-foundations-2026/outline.md'])).toEqual({ 'talks/ai-foundations-2026/outline.md': 'talks/ai-foundations-2026' })
-  await rm(join(root, `talks/ai-foundations-2026/${MANIFEST_NAME}`))
-  expect(await resolveTabGroups(ws, ['talks/ai-foundations-2026/parts/01.md', 'talks/ai-foundations-2026/research/priming.md'])).toEqual({
-    'talks/ai-foundations-2026/parts/01.md': 'talks/ai-foundations-2026/parts',
-    'talks/ai-foundations-2026/research/priming.md': 'talks/ai-foundations-2026/research',
-  })
-})
-
-test('a malformed manifest still declares a Folio under the shared presence rule', async () => {
-  await write(`talk/${MANIFEST_NAME}`, '{ not json')
-  await write('talk/parts/01.md')
-  expect(await resolveTabGroups(ws, ['talk/parts/01.md'])).toEqual({ 'talk/parts/01.md': 'talk' })
-})
-
-test('a root manifest makes the whole workspace one group', async () => {
-  await write(MANIFEST_NAME, manifest)
-  await write('parts/01.md')
-  await write('research/x.md')
-  expect(await resolveTabGroups(ws, ['parts/01.md', 'research/x.md'])).toEqual({ 'parts/01.md': '', 'research/x.md': '' })
-})
-
 test('a folder path (the Board\'s Collection, `dir/`) resolves as a file inside that folder would', async () => {
   await seedTree()
   expect(await resolveTabGroups(ws, ['talks/ai-foundations-2026/parts/', 'metaphor-series/drafts/', 'notebooks/reading/'])).toEqual({
@@ -109,4 +67,47 @@ test('the IPC boundary accepts only a bounded array of strings', () => {
   expect(() => tabGroupPaths({ paths: [1] })).toThrow('Invalid tab group paths.')
   expect(() => tabGroupPaths(null)).toThrow('Invalid tab group paths.')
   expect(() => tabGroupPaths({ paths: Array(TAB_GROUP_PATH_LIMIT + 1).fill('a.md') })).toThrow('Too many tab group paths.')
+})
+
+test('the open tab strip follows Folio and Index Note boundaries in the actual workspace', async () => {
+  await seedTree()
+  const intro = 'talks/ai-foundations-2026/parts/01.md'
+  const research = 'talks/ai-foundations-2026/research/priming.md'
+  const outline = 'talks/ai-foundations-2026/outline.md'
+  const machine = 'metaphor-series/drafts/machine.md'
+  const series = 'series-two/deep/nested/piece.md'
+  const notebook = 'notebooks/reading/dyslexia.md'
+  await write(outline)
+  let tabs = emptyTabState
+  for (const path of [intro, research, outline, machine, series, notebook, 'loose.md']) tabs = openTab(tabs, path)
+
+  const observe = async (examples: Array<[string, string, string[]]>): Promise<void> => {
+    const groups = await resolveTabGroups(ws, tabs.tabs)
+    for (const [active, group, strip] of examples) {
+      const view = tabStripView(activateTab(tabs, active), path => groups[path] ?? ownFolderGroup(path))
+      expect(view.group, active).toBe(group)
+      expect(view.strip, active).toEqual(strip)
+    }
+  }
+  await observe([
+    [intro, 'talks/ai-foundations-2026', [intro, research, outline]],
+    [outline, 'talks/ai-foundations-2026', [intro, research, outline]],
+    [machine, 'metaphor-series', [machine]],
+    [series, 'series-two', [series]],
+    [notebook, 'notebooks/reading', [notebook]],
+    ['loose.md', '', ['loose.md']],
+  ])
+
+  const folio = join(root, 'talks/ai-foundations-2026', MANIFEST_NAME)
+  await writeFile(folio, '{ not json')
+  await observe([[intro, 'talks/ai-foundations-2026', [intro, research, outline]]])
+
+  await rm(folio)
+  await observe([
+    [intro, 'talks/ai-foundations-2026/parts', [intro]],
+    [research, 'talks/ai-foundations-2026/research', [research]],
+  ])
+
+  await write(MANIFEST_NAME, manifest)
+  await observe([[intro, '', tabs.tabs]])
 })

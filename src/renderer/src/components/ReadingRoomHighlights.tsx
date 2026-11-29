@@ -1,6 +1,6 @@
 import { setEvidenceDrag, useEvidenceAttachmentTarget } from '../folio-evidence-transfer'
 import type { EvidenceTransfer } from '../../../shared/folio-evidence-transfer'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { CircleAlert, Search, SquareDashed, Tag, Users } from 'lucide-react'
 import type { HighlightRow, HighlightsResult } from '../../../preload'
 import { claimKeyboard } from './claim-keyboard'
@@ -86,7 +86,7 @@ export function ReadingRoomHighlights({
   const [tags, setTags] = useState<Set<string>>(() => new Set())
   const [cursor, setCursor] = useState(0)
 
-  useEffect(() => claimKeyboard(() => field.current), [focusToken])
+  useLayoutEffect(() => claimKeyboard(field.current), [focusToken])
 
   useEffect(() => {
     let live = true

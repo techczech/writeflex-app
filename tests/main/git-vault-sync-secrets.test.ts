@@ -3,10 +3,12 @@
 // Real `git`, a bare remote and two clones through the shared fixture; no Electron.
 import { test, expect } from 'bun:test'
 import { randomBytes } from 'node:crypto'
-import { rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fixture, tree, snapshot, text, seed, hash } from './git-vault-sync-fixture'
 import { testWithSafeSyncGitAndGitleaks } from './git-sync-prerequisites'
+import { createGitSyncScanner } from '../../src/main/git-vault-sync'
 
 const timeout = 60_000
 const limit = 120_000
@@ -22,6 +24,109 @@ testWithSafeSyncGitAndGitleaks('a planted synthetic secret blocks a commit, name
     expect(JSON.stringify(result)).not.toContain(fake); expect(await snapshot(f)).toEqual(before)
   } finally { await f.close() }
 }, timeout)
+
+testWithSafeSyncGitAndGitleaks('a long vault and scan scratch path under a dependency directory still checks bytes before sending', async () => {
+  const previous = process.env.TMPDIR
+  const scratch = await mkdtemp(join(tmpdir(), 'wf-long-scan-'))
+  try {
+    const deep = join(scratch, 'node_modules', 'nested-'.repeat(20))
+    await mkdir(deep, { recursive: true })
+    process.env.TMPDIR = deep
+    const f = await fixture()
+    try {
+      expect(Buffer.byteLength(f.av)).toBeGreaterThan(150)
+      const remoteTip = () => f.git(f.base, '--git-dir', f.remote, 'rev-parse', 'main')
+      const initialTip = remoteTip()
+      const fake = 'ghp_' + randomBytes(18).toString('hex')
+      await f.put(f.av, 'draft.md', `Synthetic fixture only: ${fake}\n`)
+      const before = await snapshot(f)
+      const blocked = await f.A.send(f.av)
+      // Check the remote first, so a false clean cannot be mistaken for a safe scanner refusal.
+      expect(remoteTip()).toBe(initialTip)
+      expect(blocked.reason?.code).toBe('secret-found')
+      expect(blocked.reason?.document).toBe('draft.md')
+      expect(await snapshot(f)).toEqual(before)
+
+      await f.put(f.av, 'draft.md', 'A clean revision.\n')
+      const missing = await f.engineA({ scanner: async () => ({ unavailable: 'synthetic scanner failure' }) }).send(f.av)
+      expect(missing.reason?.code).toBe('scanner-unavailable')
+      expect(remoteTip()).toBe(initialTip)
+
+      expect((await f.A.send(f.av)).reason).toBeUndefined()
+      expect(remoteTip()).not.toBe(initialTip)
+      expect(f.git(f.base, '--git-dir', f.remote, 'show', 'main:draft.md')).toBe('A clean revision.')
+    } finally { await f.close() }
+  } finally {
+    if (previous === undefined) delete process.env.TMPDIR
+    else process.env.TMPDIR = previous
+    await rm(scratch, { recursive: true, force: true })
+  }
+}, timeout)
+
+// One path per applicable global path pattern in Gitleaks v8.30.1. Git rejects .git
+// as a path component. A plain vendor folder is a control for the narrower vendor rules.
+for (const path of [
+  '.gitleaks.toml',
+  'diagram.svg',
+  'font.woff2',
+  'attachment.pdf',
+  'go.sum',
+  'vendor/modules.txt',
+  'vendor/github.com/notes.md',
+  'gradlew',
+  'gradle.lockfile',
+  'mvnw.cmd',
+  '.mvn/wrapper/MavenWrapperDownloader.java',
+  'node_modules/draft.md',
+  'package-lock.json',
+  'bower_components/notes.md',
+  'jquery.min.js',
+  'javascript.json',
+  'poetry.lock',
+  'venv/lib/notes.md',
+  'lib/python3.12/notes.md',
+  'example-1.0.dist-info/notes.md',
+  'vendor/bundle/notes.md',
+  'example.gem',
+  'verification-metadata.xml',
+  'Database.refactorlog',
+  'vendor/notes.md',
+]) {
+  testWithSafeSyncGitAndGitleaks(`a synthetic secret at ${path} cannot reach the remote`, async () => {
+    const f = await fixture()
+    try {
+      const remoteTip = () => f.git(f.base, '--git-dir', f.remote, 'rev-parse', 'main')
+      const initialTip = remoteTip()
+      const fake = 'ghp_' + randomBytes(18).toString('hex')
+      await f.put(f.av, path, `Synthetic fixture only: ${fake}\n`)
+      const before = await snapshot(f)
+      const blocked = await f.A.send(f.av)
+      expect(remoteTip()).toBe(initialTip)
+      expect(blocked.reason?.code).toBe('secret-found')
+      expect(blocked.reason?.document).toBe(path)
+      expect(await snapshot(f)).toEqual(before)
+    } finally { await f.close() }
+  }, timeout)
+}
+
+for (const configState of ['missing', 'invalid']) {
+  testWithSafeSyncGitAndGitleaks(`a ${configState} Gitleaks config stops Git sync before sending`, async () => {
+    const f = await fixture()
+    try {
+      const configName = 'scanner-config.toml'
+      if (configState === 'invalid') await f.put(f.base, configName, '[invalid\n')
+      const remoteTip = () => f.git(f.base, '--git-dir', f.remote, 'rev-parse', 'main')
+      const initialTip = remoteTip()
+      await f.put(f.av, 'draft.md', 'A clean revision.\n')
+      const before = await snapshot(f)
+      const scanner = createGitSyncScanner(join(f.base, configName))
+      const blocked = await f.engineA({ scanner }).send(f.av)
+      expect(remoteTip()).toBe(initialTip)
+      expect(blocked.reason?.code).toBe('scanner-unavailable')
+      expect(await snapshot(f)).toEqual(before)
+    } finally { await f.close() }
+  }, timeout)
+}
 
 test('missing scanner fails closed and restores the index', async () => {
   const f = await fixture()

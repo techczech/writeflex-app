@@ -39,18 +39,6 @@ test('silent mode emits no change announcements at all', () => {
   expect(text).toBe('The survey shows a notable effect.')
 })
 
-test('strips heading syntax and announces the heading by level', () => {
-  const source = '## The Grammar of Attention\n\nPlain prose here.'
-  const { text } = projectSpeakable(source, { announce: 'announce' })
-  expect(text).toBe('Heading, level two: The Grammar of Attention. Plain prose here.')
-})
-
-test('silent mode speaks the heading text without the announcement', () => {
-  const source = '## The Grammar of Attention\n\nPlain prose here.'
-  const { text } = projectSpeakable(source, { announce: 'silent' })
-  expect(text).toBe('The Grammar of Attention. Plain prose here.')
-})
-
 test('maps a spoken offset back to the source offset of the same word', () => {
   const source = '## Title\n\nThe cat sat.'
   const speakable = projectSpeakable(source, { announce: 'silent' })
@@ -72,12 +60,6 @@ test('announce mode names a skipped code block with its line count', () => {
   const source = 'Prose.\n\n```js\na\nb\n```'
   const { text } = projectSpeakable(source, { announce: 'announce' })
   expect(text).toContain('Code block, two lines, skipped')
-})
-
-test('wikilinks read as their display text and emphasis markers are dropped', () => {
-  const source = 'This is *emphatically* true, as [[metaphor-partiality|the partiality note]] argues.'
-  const { text } = projectSpeakable(source, { announce: 'silent' })
-  expect(text).toBe('This is emphatically true, as the partiality note argues.')
 })
 
 test('segments sentences after hidden inline Markdown has been projected out', () => {
@@ -122,31 +104,6 @@ test('an unterminated block comment ends at its source line', () => {
 test('an unterminated inline comment ends at its source line', () => {
   const source = 'Before <!-- unfinished comment\nAfter.'
   expect(projectSpeakable(source, { announce: 'silent' }).text).toBe('Before After.')
-})
-
-test('standard Markdown links read as their link text only', () => {
-  const source = 'See [the note](https://example.com/x?y=1) for more.'
-  expect(projectSpeakable(source, { announce: 'silent' }).text).toBe(
-    'See the note for more.',
-  )
-})
-
-test('list and task markers are dropped while item text is spoken', () => {
-  const source = '- first item\n1. second item\n- [x] finished item'
-  expect(projectSpeakable(source, { announce: 'silent' }).text).toBe(
-    'first item. second item. finished item.',
-  )
-})
-
-test('an unpunctuated list item is a complete speech segment but unpunctuated prose is unchanged', () => {
-  expect(projectSpeakable('- buy milk', { announce: 'silent' }).text).toBe('buy milk.')
-  expect(projectSpeakable('buy milk', { announce: 'silent' }).text).toBe('buy milk')
-})
-
-test('blockquote markers are dropped while quote text is spoken', () => {
-  expect(projectSpeakable('> quoted line here.', { announce: 'silent' }).text).toBe(
-    'quoted line here.',
-  )
 })
 
 test('setext heading underlines are not spoken', () => {

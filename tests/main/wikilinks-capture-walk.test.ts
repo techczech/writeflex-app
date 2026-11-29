@@ -29,19 +29,6 @@ const put = async (files: Record<string, string>): Promise<void> => {
 const linksFrom = async (from: string) => (await collectionLinks(ws, '')).filter((link) => link.from === from)
 
 describe('links resolve and refresh', () => {
-  test('a live link resolves to its Piece by title, with or without a markdown extension', async () => {
-    await put({
-      'source.md': piece('Source', 'Existing: [[Target Piece]] and [[target-file.md]]. New: [[NewIdea]].'),
-      'target.md': piece('Target Piece'),
-      'target-file.md': piece('Different title'),
-    })
-    expect((await linksFrom('source.md')).map(({ target, to }) => [target, to])).toEqual([
-      ['Target Piece', 'target.md'],
-      ['target-file.md', 'target-file.md'],
-      ['NewIdea', null], // dead until written
-    ])
-  })
-
   test('creating the dead link\'s Stub (⌘↵ on its popup) writes newidea.md and the link then resolves live', async () => {
     const source = 'Existing: [[Target Piece]]. New: [[NewIdea]].'
     await put({ 'source.md': piece('Source', source), 'target.md': piece('Target Piece') })

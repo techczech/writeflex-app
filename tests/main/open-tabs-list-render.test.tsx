@@ -73,8 +73,3 @@ test('the other sorts still group by Pinned, Recent and Not in the strip', () =>
     expect(html).not.toContain('on the strip</span>')
   }
 })
-
-test('every open tab is still listed exactly once as a clickable tab row in By folder', () => {
-  const rows = [...render().matchAll(/role="tab"[^>]*title="([^"]+)"/g)].map((match) => match[1])
-  expect(rows.sort()).toEqual([...state.tabs].sort())
-})

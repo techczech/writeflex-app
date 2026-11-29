@@ -1,4 +1,4 @@
-import { invalidateFolioDeclarations, guardFolioWrite, finishFolioWrite, guardFolioFolderMove, finishFolioMove, guardFolioRemoval, carriesSetAsideIndex, EditorFolioAuthority, type FolioWriteOptions } from './folio-declaration'
+import { activateFolioDeclaration, invalidateFolioDeclarations, guardFolioWrite, finishFolioWrite, guardFolioFolderMove, finishFolioMove, guardFolioRemoval, carriesSetAsideIndex, EditorFolioAuthority, type FolioWriteOptions } from './folio-declaration'
 import { readStoreFile, writeStoreFile } from './checked-store-write'
 import { settleVersionMoves, withVersionMove } from './version-moves'
 import { sameFile, storeFolder } from './checked-store-append'
@@ -548,6 +548,12 @@ export class Workspace {
       }
     }))))
   }
+  /** Make Folio may clear only this folder's set-aside declaration. */
+  async activateFolioDeclaration(dir: string): Promise<void> {
+    this.assertWritable()
+    await activateFolioDeclaration(this, dir)
+  }
+
   /** App-owned whole-file store writes share the collection turn and operation rollback record. */
   async writeAppStoreFile(path: string, update: (previous: string | null) => string): Promise<void> {
     await this.exclusiveAll(async () => {
@@ -1019,17 +1025,20 @@ export class Workspace {
       const pinned: FolderIdentity = { real: folder, dev, ino }
       let written!: FileIdentity
       let retire: (() => void) | undefined
-      await this.#writeDocument(path, bytes, 'create', undefined, (target) => {
-        this.assertWritable()
-        if (!target) throw new Error('Could not identify the new Area image.')
-        written = target.staged
-        if (!retire && this.#areaImageJournal) {
-          retire = this.#areaImageJournal.remember(root, { path, folder: pinned, file: written })
-          // The journal sync can take time. Re-apply the write gates before giving the image its name.
+      await this.#writeDocument(path, bytes, 'create', {
+        inFolder: pinned,
+        beforeCommit: (target) => {
           this.assertWritable()
-          this.#assertInPinnedFolder(path, this.absolute(path), pinned)
-        }
-      }, false, pinned)
+          if (!target) throw new Error('Could not identify the new Area image.')
+          written = target.staged
+          if (!retire && this.#areaImageJournal) {
+            retire = this.#areaImageJournal.remember(root, { path, folder: pinned, file: written })
+            // The journal sync can take time. Re-apply the write gates before giving the image its name.
+            this.assertWritable()
+            this.#assertInPinnedFolder(path, this.absolute(path), pinned)
+          }
+        },
+      })
 
       return {
         path,
@@ -1088,7 +1097,12 @@ export class Workspace {
   /** The guarded write for a `documentOnly` save (guarded-document-write.ts), its refusals in this Workspace's own errors.
    *  Like `#writeAtomic` it returns this call's receipt and records the write for an operation's rollback
    *  (R7). `nameTaken`: a create over a taken name throws `NameTaken` (an exclusive save), not the create's sentence. */
-  async #writeDocument(path: string, content: string | Uint8Array, mode: 'create' | 'replace', expect?: { fingerprint: string }, beforeCommit?: (target?: CommitTarget) => void, nameTaken = false, inFolder?: FolderIdentity, folioOptions = this.#folioWriteOptions()): Promise<{ seq: number }> {
+  async #writeDocument(
+    path: string, content: string | Uint8Array, mode: 'create' | 'replace',
+    options: Pick<SaveFileOptions, 'expect' | 'beforeCommit' | 'exclusive' | 'inFolder'> = {},
+    folioOptions = this.#folioWriteOptions(),
+  ): Promise<{ seq: number }> {
+    const { expect, beforeCommit, exclusive, inFolder } = options
     const absolute = this.absolute(path)
     let before: string | null | undefined
     let leftover: string | undefined
@@ -1109,7 +1123,7 @@ export class Workspace {
       }))
     } catch (error) {
       // In this Workspace's words, still naming any temporary file the write could not remove.
-      throw carryLeftover(this.#documentWriteError(error, path, absolute, mode, nameTaken), error)
+      throw carryLeftover(this.#documentWriteError(error, path, absolute, mode, exclusive === true), error)
     }
     this.#recordOperationWrite(absolute, before, content)
     const receipt = this.#committed(absolute, content)
@@ -1253,7 +1267,7 @@ export class Workspace {
       // code above waited is refused there, and with `expect` so is a document that changed. An
       // exclusive save is a create whatever stands there (the guarded link refuses a taken name).
       const standing = options.exclusive ? null : await lstat(absolute).catch(() => null)
-      ;({ seq } = await this.#writeDocument(path, content, standing ? 'replace' : 'create', options.expect, beforeCommit, options.exclusive === true, options.inFolder, folioOptions))
+      ;({ seq } = await this.#writeDocument(path, content, standing ? 'replace' : 'create', { ...options, beforeCommit }, folioOptions))
     } else {
       ;({ seq } = await this.#writeAtomic(absolute, content, beforeCommit, options.exclusive, options.receipt, folioOptions))
     }
@@ -1457,7 +1471,7 @@ export class Workspace {
       if (!pinned) await mkdir(dirname(absolute), { recursive: true })
       if (documentOnly) {
         // Judged again inside the write, on the handle it stages through: making the folder waited.
-        await this.#writeDocument(this.relative(absolute), content, 'create', undefined, undefined, false, pinned)
+        await this.#writeDocument(this.relative(absolute), content, 'create', { inFolder: pinned })
         return this.#readDocument(this.relative(absolute))
       }
       try {

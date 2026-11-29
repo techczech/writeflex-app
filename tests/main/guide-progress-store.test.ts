@@ -86,3 +86,43 @@ test('a topic read is saved under the same key, announced once, and is still the
     expect(new GuideProgressStore(new SettingsStore(file)).read().read).toEqual(['how.3'])
   } finally { rmSync(dir, { recursive: true, force: true }) }
 })
+
+test('Guide commands, chapter dates, first steps and topics keep their first success after reopen', async () => {
+  const { dir, file, store, changes } = fresh()
+  try {
+    await store.commandRan('fold.current')
+    await store.chapterOpened('Listen')
+    await store.chapterFinished('Listen')
+    await store.stepDone('folder')
+    expect(store.read().steps).toEqual({})
+    await store.stepDone('folder', 'walking-book')
+    await store.stepDone('file', 'Chapter 1.md')
+    await store.stepDone('example')
+    await store.topicRead('feature.2')
+    const initial = new GuideProgressStore(new SettingsStore(file)).read()
+    expect(initial).toEqual({
+      ran: ['fold.current'], opened: ['Listen'], finished: { Listen: expect.any(Number) },
+      steps: { folder: 'walking-book', file: 'Chapter 1.md', example: true }, read: ['feature.2'],
+    })
+
+    const announcements = changes.length
+    await store.commandRan('fold.current')
+    await store.chapterOpened('Listen')
+    await store.chapterFinished('Listen')
+    await store.stepDone('folder', 'other')
+    await store.stepDone('file')
+    await store.topicRead('feature.2')
+    await store.topicRead('how.99')
+    await store.topicRead(3)
+    expect(changes).toHaveLength(announcements)
+    expect(new GuideProgressStore(new SettingsStore(file)).read()).toEqual(initial)
+
+    await store.commandRan('fold.all')
+    await store.topicRead('how.3')
+    expect(new GuideProgressStore(new SettingsStore(file)).read()).toEqual({
+      ...initial, ran: ['fold.current', 'fold.all'], read: ['feature.2', 'how.3'],
+    })
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

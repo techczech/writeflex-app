@@ -92,6 +92,7 @@ type AgentPanelProps = {
   onManageSkills: (skillName?: string) => void
   /** Run a folder skill from the switcher: App resolves the focused folder (ticket 10). */
   onRunFolderSkill?: (skillName: string) => void
+  onConversationChoice?: () => void
   /** Opens Settings at the existing account surface for API-key entry and broader account work. */
   /** Opens Settings at Accounts and keys, or at `page` (the Sign in page): sign-ins and keys change only there. */
   onOpenAccountSettings: (page?: 'sign-in') => void
@@ -279,6 +280,7 @@ export function AgentPanel({
   onOpenDigestPiece,
   onManageSkills,
   onRunFolderSkill,
+  onConversationChoice,
   onOpenAccountSettings,
   onShowSkillToast,
   onOpenReviewing,
@@ -360,6 +362,7 @@ export function AgentPanel({
   }, [closeThreads, threadsOpen])
 
   const adoptThreadState = useCallback(async (operation: () => Promise<AgentState>): Promise<void> => {
+    onConversationChoice?.()
     try {
       const next = await operation()
       agent.replaceState(next)
@@ -369,14 +372,16 @@ export function AgentPanel({
     } catch (error) {
       setThreadError(error instanceof Error ? error.message : String(error))
     }
-  }, [agent, closeThreads, refreshThreadData])
+  }, [agent, closeThreads, onConversationChoice, refreshThreadData])
 
   const startNewConversation = useCallback(async (): Promise<void> => {
     // `abort()` reads useAgent's live running ref, so a click in the same task as Submit cannot see
     // a stale render and skip the abort. An idle abort is deliberately a no-op.
-    await agent.abort().catch(() => {})
-    setDraft('')
-    await adoptThreadState(() => window.writeflex.threads.newChat())
+    await adoptThreadState(async () => {
+      await agent.abort().catch(() => {})
+      setDraft('')
+      return window.writeflex.threads.newChat()
+    })
   }, [adoptThreadState, agent])
 
   const closeThread = useCallback(async (id: string): Promise<void> => {
@@ -392,6 +397,7 @@ export function AgentPanel({
       onRunFolderSkill(name)
       return
     }
+    onConversationChoice?.()
     try {
       const next = await window.writeflex.threads.openSkill(name)
       agent.replaceState(next)
@@ -402,7 +408,7 @@ export function AgentPanel({
     } catch (error) {
       setThreadError(error instanceof Error ? error.message : String(error))
     }
-  }, [activeFile, agent, closeThreads, onRunFolderSkill, refreshThreadData, skills])
+  }, [activeFile, agent, closeThreads, onConversationChoice, onRunFolderSkill, refreshThreadData, skills])
 
   useEffect(() => window.writeflex.threads.onRunComplete((payload: ThreadRunComplete) => {
     if (payload.outcome === 'error') {
@@ -450,8 +456,10 @@ export function AgentPanel({
     })
   }, [configurationRequest])
 
+  const handledAgentAction = useRef(0)
   useEffect(() => {
-    if (!actionRequest?.tick) return
+    if (!actionRequest?.tick || handledAgentAction.current === actionRequest.tick) return
+    handledAgentAction.current = actionRequest.tick
     if (actionRequest.action === 'new-conversation') void startNewConversation()
     else if (actionRequest.action === 'show-conversations') {
       setThreadsOpen(true)

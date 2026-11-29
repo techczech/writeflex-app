@@ -81,6 +81,8 @@ export type WriteSeams = {
   afterFingerprintRead?: (path: string) => Promise<void>
   /** After the file at the name has been read and its fingerprint matched (`expect`), before the file takes its name. */
   afterFingerprint?: (path: string) => Promise<void>
+  /** Stand in for the hard-link syscall in a create. */
+  link?: typeof link
   /** After the file has taken its name, before the write returns. */
   afterCommit?: (path: string) => Promise<void>
 }
@@ -117,6 +119,14 @@ export class GuardedWriteRefused extends Error {
       changed: `${path} changed while it was being saved, so nothing was written.`,
     }[code])
   }
+}
+
+type GuardedWriteOptions = {
+  folioOptions?: FolioWriteOptions
+  seams?: WriteSeams
+  expect?: { fingerprint: string }
+  beforeCommit?: (target: CommitTarget) => void
+  inFolder?: FolderIdentity
 }
 
 type GuardedWorkspace = Pick<Workspace, 'root' | 'classifyPath' | 'absolute'> & Partial<Pick<Workspace, 'exclusiveAll'>>
@@ -249,7 +259,7 @@ export async function writeDocumentGuarded(
   path: string,
   content: string | Uint8Array,
   mode: 'create' | 'replace',
-  options: { folioOptions?: FolioWriteOptions; seams?: WriteSeams; expect?: { fingerprint: string }; beforeCommit?: (target: CommitTarget) => void; inFolder?: FolderIdentity } = {},
+  options: GuardedWriteOptions = {},
 ): Promise<GuardedWriteResult> {
   const run = async () => {
     const result = await writeDocumentGuardedHeld(ws, path, content, mode, options)
@@ -263,7 +273,7 @@ async function writeDocumentGuardedHeld(
   path: string,
   content: string | Uint8Array,
   mode: 'create' | 'replace',
-  options: { folioOptions?: FolioWriteOptions; seams?: WriteSeams; expect?: { fingerprint: string }; beforeCommit?: (target: CommitTarget) => void; inFolder?: FolderIdentity } = {},
+  options: GuardedWriteOptions = {},
 ): Promise<GuardedWriteResult> {
   const seams = options.seams ?? {}
   const pinned = options.inFolder
@@ -339,7 +349,7 @@ async function writeDocumentGuardedHeld(
     }
     commitCheck()
     try {
-      await link(realStaged, final)
+      await (seams.link ?? link)(realStaged, final)
       if (seams.afterCommit) await seams.afterCommit(path)
       await finishFolioWrite(ws, path, content, options.folioOptions, folioCommit)
       // The document has its name: the staged name is a second link to it, removed only while it is still that file.

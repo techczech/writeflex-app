@@ -49,11 +49,17 @@ test('with table regions on, a table is wrapped once and its own markup is what 
 })
 
 test('a copy never carries the wrapper, the table styles or the table script', async () => {
-  const copy = (await clipboardPayload(TWO_TABLES, 'rich')).payload
-  expect(copy.html).toBe(toHtml(TWO_TABLES, { images: 'omit' }).html)
+  const markdown = TWO_TABLES + '\n| Column | Another |\n| --- | ---: |\n| **bold** | `code` |\n'
+  const path = 'doc.md'
+  await writeFile(join(root, path), markdown)
+  const copy = (await clipboardPayload(markdown, 'rich', { workspace: ws, path })).payload
+  expect(copy.html).toBe(toHtml(markdown, { images: 'omit' }).html)
   expect(copy.html).not.toContain('wf-table-region')
   expect(copy.html).not.toContain('<script')
   expect(copy.html).toContain('<table border="1"')
+  expect(copy.html).toMatch(/<th style="[^"]*border:1px solid[^"]*">Column<\/th>/)
+  expect(copy.html).toMatch(/<td style="[^"]*border:1px solid[^"]*"><strong>bold<\/strong><\/td>/)
+  expect(copy.html).toMatch(/<td style="[^"]*text-align:right[^"]*"><code[^>]*>code<\/code><\/td>/)
   expect(toRtf(TWO_TABLES)).not.toContain('wf-table-region')
   expect(copy.text).not.toContain('wf-table-region')
 })

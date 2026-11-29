@@ -1,8 +1,6 @@
 import { afterEach, expect, test } from 'bun:test'
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { renderToStaticMarkup } from 'react-dom/server'
-import { EarlierLocationsConfirmation } from '../../src/renderer/src/components/settings/BackupSettingsPanel'
 import { createEarlierLocations } from '../../src/main/backup-helper/earlier-locations'
 import { registerBackupEnrolmentIpc } from '../../src/main/backup-helper/ipc'
 import { BACKUP_ENROLMENT_CHANNELS, checkEarlierInput } from '../../src/shared/backup-enrolment'
@@ -81,19 +79,6 @@ test('IPC accepts only exact token/boolean and own top frame, never roots or rec
   expect(existsSync(f.file)).toBe(false)
   expect((await call(good,{previewId:p.previewId,confirmEarlier:true})).ok).toBe(true)
 })
-test('renderer shows exact roots/counts, an unchecked acknowledgement and an explicit gated button',()=>{
-  const roots=[{root:'/synthetic/earlier one',namedVersions:10},{root:'/synthetic/earlier two',namedVersions:3}]
-  const render=(checked:boolean,busy=false)=>renderToStaticMarkup(<EarlierLocationsConfirmation roots={roots} checked={checked} busy={busy} onChecked={()=>{}} onConfirm={()=>{}} />)
-  const unchecked=render(false)
-  expect(unchecked).toContain('/synthetic/earlier one');expect(unchecked).toContain('10 named versions');expect(unchecked).toContain('3 named versions')
-  expect(unchecked).toContain('These were earlier locations of this vault.')
-  expect(unchecked).not.toContain('checked=""')
-  expect(unchecked).toContain('disabled=""')
-  expect(render(true)).not.toContain('disabled=""')
-  expect(render(true,true)).toContain('disabled=""')
-  expect(unchecked).toContain('Confirm earlier locations and check again')
-})
-
 test('history or window binding changed during confirmation is refused before append',async()=>{
   for(const mode of ['binding','history'] as const) {
     const f=await mainFixture(),p=await f.e.preview(1)

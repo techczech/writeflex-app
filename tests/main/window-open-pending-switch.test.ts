@@ -1,4 +1,7 @@
 import { expect, test } from 'bun:test'
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
 /**
  * Vaults 06 review round 2, at the WindowManager seam (src/main/windows.ts `openFolder`), in a child
@@ -11,11 +14,10 @@ import { expect, test } from 'bun:test'
  */
 const probe = String.raw`
   import { mock } from 'bun:test'
-  import { mkdtemp, mkdir, realpath, rm } from 'node:fs/promises'
-  import { tmpdir } from 'node:os'
+  import { mkdir } from 'node:fs/promises'
   import { join } from 'node:path'
 
-  const home = await realpath(await mkdtemp(join(tmpdir(), 'writeflex-open-pending-')))
+  const home = process.env.WRITEFLEX_WINDOW_PROBE_HOME
   void mock.module('electron', () => ({
     app: { getPath: () => home, getVersion: () => '0.0.0-test', isPackaged: false, quit: () => {} },
     BrowserWindow: class {},
@@ -146,19 +148,32 @@ const probe = String.raw`
     bindError, bindLog, claimFreeAfterBind,
     afterBindError, afterBindLog, claimFreeAfterBookkeeping,
   }))
-  await rm(home, { recursive: true, force: true })
   process.exit(0)
 `
 
-async function runProbe(hidden = false): Promise<Record<string, unknown>> {
-  const child = Bun.spawn([process.execPath, '-e', probe], { cwd: new URL('../..', import.meta.url).pathname, env: { ...process.env, WRITEFLEX_E2E: hidden ? '1' : '0' }, stdout: 'pipe', stderr: 'pipe' })
-  const [exitCode, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()])
-  if (exitCode !== 0) throw new Error(`The open-folder probe failed: ${stderr}`)
-  return JSON.parse(stdout.trim().split('\n').at(-1)!) as Record<string, unknown>
+const PROBE_TIMEOUT_MS = 20_000
+
+function runProbe(hidden = false): Record<string, unknown> {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), 'writeflex-open-pending-')))
+  try {
+    // Wait for the bounded child exit and its captured output in one operation.
+    const child = Bun.spawnSync([process.execPath, '-e', probe], {
+      cwd: new URL('../..', import.meta.url).pathname,
+      env: { ...process.env, WRITEFLEX_E2E: hidden ? '1' : '0', WRITEFLEX_WINDOW_PROBE_HOME: home },
+      stdout: 'pipe', stderr: 'pipe', timeout: PROBE_TIMEOUT_MS, killSignal: 'SIGKILL',
+    })
+    if (!child.success) {
+      const outcome = child.exitedDueToTimeout ? 'timed out' : `exited with ${child.signalCode ?? child.exitCode}`
+      throw new Error(`The open-folder probe ${outcome}: ${child.stderr.toString()}`)
+    }
+    return JSON.parse(child.stdout.toString().trim().split('\n').at(-1)!) as Record<string, unknown>
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
 }
 
-test('ordinary opens treat a pending hidden target as busy; a failed open cleans up its own window and claim', async () => {
-  const result = await runProbe()
+test('ordinary opens treat a pending hidden target as busy; a failed open cleans up its own window and claim', () => {
+  const result = runProbe()
   // Pending: nothing returned, the hidden window untouched, the source focused and told.
   expect(result.pendingResult).toBeNull()
   expect(result.pendingLog).toEqual(['focus source', 'source send window:status Switching to Notes…'])
@@ -174,10 +189,10 @@ test('ordinary opens treat a pending hidden target as busy; a failed open cleans
   expect(result.afterBindError).toContain('recents failed')
   expect(result.afterBindLog).toEqual(['create', 'destroy created'])
   expect(result.claimFreeAfterBookkeeping).toBe(true)
-}, 20_000)
+}, PROBE_TIMEOUT_MS)
 
-test('round 3 (T1): a reused start-screen window that bound keeps the claim when bookkeeping fails; one that did not bind lets it go', async () => {
-  const result = await runProbe()
+test('round 3 (T1): a reused start-screen window that bound keeps the claim when bookkeeping fails; one that did not bind lets it go', () => {
+  const result = runProbe()
   // Bound and failed afterwards: no throw, the window returned, still bound, the folder still ours, and told.
   expect(result.reusedError).toBe('')
   expect(result.reusedIsStart).toBe(true)
@@ -189,13 +204,13 @@ test('round 3 (T1): a reused start-screen window that bound keeps the claim when
   expect(result.unboundClaimHeld).toBe(false)
   expect(result.unboundWorkspace).toBeNull()
   expect(result.unboundLog).toEqual([])
-}, 20_000)
+}, PROBE_TIMEOUT_MS)
 
 // Electron is faked in this unit probe; no native window or app is launched.
-test('hidden automation keeps existing and pending-switch windows unfocused while still delivering status', async () => {
-  const result = await runProbe(true)
+test('hidden automation keeps existing and pending-switch windows unfocused while still delivering status', () => {
+  const result = runProbe(true)
   expect(result.pendingResult).toBeNull()
   expect(result.pendingLog).toEqual(['source send window:status Switching to Notes…'])
   expect(result.shownIsHidden).toBe(true)
   expect(result.shownLog).toEqual([])
-}, 20_000)
+}, PROBE_TIMEOUT_MS)

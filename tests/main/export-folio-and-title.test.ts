@@ -31,9 +31,10 @@ async function realFolio(): Promise<void> {
   await put('report/contents/02-report.md', '# Full report\n\nReport text.\n')
   await put('report/contents/evidence/passage.md', '# Passage\n\nPassage text.\n')
 }
-for (const active of ['report/_report_INDEX.md', 'report/contents/01-summary.md', 'report/contents/02-report.md', 'report/contents/evidence/passage.md']) {
-  test(`HTML export with ${active} open exports every part of the Folio in running order`, async () => {
-    await realFolio()
+test('Folio export uses the entire running order from its Index Note or any open part', async () => {
+  await realFolio()
+  const paths = ['report/_report_INDEX.md', 'report/contents/01-summary.md', 'report/contents/02-report.md', 'report/contents/evidence/passage.md']
+  for (const active of paths) {
     const dir = await exportCollectionDirFor(active, api())
     expect(dir).toBe('report')
     const result = await exportBundle(ws, { dir, format: 'html', target: join(out, 'r.html') })
@@ -42,50 +43,41 @@ for (const active of ['report/_report_INDEX.md', 'report/contents/01-summary.md'
     const order = ['Summary text.', 'Report text.', 'Passage text.'].map((t) => html.indexOf(t))
     expect(order.every((i) => i > -1)).toBe(true)
     expect([...order].sort((a, b) => a - b)).toEqual(order)
-  })
-}
+  }
+})
 test('a piece in no Folio keeps the nearest Collection', async () => {
   await put('loose/a.md', '# A\n')
   expect(await exportCollectionDirFor('loose/a.md', api())).toBe('loose')
 })
 
-// Defect 2.
-const doc = '# Offer for researchers\n\nIntro.\n\n## Access\n\nText.\n\n### Training\n\nMore.\n'
-test('a document whose opening H1 is its title: no repeat in the body, no contents row, H2 and H3 keep their levels', async () => {
-  await put('offer.md', doc)
-  const result = await exportDocument(ws, { path: 'offer.md', format: 'html', target: join(out, 'offer.html'), html: { titleBlock: true } })
-  const html = await readFile(result.target, 'utf8')
-  expect(html).not.toMatch(/<h1 id=/)
-  expect(html).not.toContain('>Offer for researchers</a>')
-  expect(contents(html)).toEqual(['level-1 Access', 'level-2 Training'])
-  expect(html).toContain('Access</h2>')
-  expect(html).toContain('Training</h3>')
-})
-test('the cover carries the title once; the body does not repeat it', async () => {
-  await put('offer.md', doc)
-  const result = await exportDocument(ws, { path: 'offer.md', format: 'html', target: join(out, 'o.html'), html: { titleBlock: false, frontPage: true } })
-  const html = await readFile(result.target, 'utf8')
-  expect(html).toContain('front-page-title')
-  expect(html).not.toMatch(/<h1 id=/)
-  expect(html.match(/<h1 class="front-page-title">Offer for researchers<\/h1>/g)?.length).toBe(1)
-  expect(contents(html)[0]).toBe('level-1 Access')
-})
-test('with no cover and no title block the H1 stays in the body, but is still not a contents row', async () => {
-  await put('offer.md', doc)
-  const result = await exportDocument(ws, { path: 'offer.md', format: 'html', target: join(out, 'o.html'), html: { titleBlock: false, frontPage: false } })
-  const html = await readFile(result.target, 'utf8')
-  expect(html).toMatch(/<h1[^>]*>Offer for researchers<\/h1>/)
-  expect(contents(html)).toEqual(['level-1 Access', 'level-2 Training'])
-  // Anchors of the headings in the body and in the contents agree.
-  const id = /<h2 id="([^"]+)"[^>]*>Access<\/h2>/.exec(html)![1]
-  expect(html).toContain(`href="#${id}">Access</a>`)
-})
-test('an opening H1 that is not the title stays in the body and in the contents', async () => {
+test('a piece exported as HTML has one title, while authored sections stay in its contents', async () => {
+  const markdown = '# Offer for researchers\n\nIntro.\n\n## Access\n\nText.\n\n### Training\n\nMore.\n'
+  const options = [
+    { titleBlock: true, frontPage: false },
+    { titleBlock: false, frontPage: true },
+    { titleBlock: false, frontPage: false },
+  ]
+  await put('offer.md', markdown)
+  for (const html of options) {
+    const result = await exportDocument(ws, { path: 'offer.md', format: 'html', target: join(out, 'offer.html'), html })
+    const output = await readFile(result.target, 'utf8')
+    const onCover = output.match(/<h1 class="front-page-title">Offer for researchers<\/h1>/g) ?? []
+    const inBody = output.match(/<h1 id="[^"]+"[^>]*>Offer for researchers<\/h1>/g) ?? []
+    expect(onCover).toHaveLength(html.frontPage ? 1 : 0)
+    expect(inBody).toHaveLength(html.titleBlock || html.frontPage ? 0 : 1)
+    if (html.titleBlock) expect(output).toContain('<h1>Offer for researchers</h1>')
+    expect(contents(output)).toEqual(['level-1 Access', 'level-2 Training'])
+    const anchor = /<h2 id="([^"]+)"[^>]*>Access<\/h2>/.exec(output)?.[1]
+    expect(anchor).toBeDefined()
+    expect(output).toContain('href="#' + anchor + '">Access</a>')
+    expect(output).toContain('Training</h3>')
+  }
+
   await put('offer.md', '---\ntitle: Offer\n---\n# Something else\n\n## Access\n')
-  const result = await exportDocument(ws, { path: 'offer.md', format: 'html', target: join(out, 'o.html'), html: { titleBlock: true } })
-  const html = await readFile(result.target, 'utf8')
-  expect(html).toMatch(/<h1[^>]*>Something else<\/h1>/)
-  expect(contents(html)).toEqual(['level-1 Something else', 'level-2 Access'])
+  const result = await exportDocument(ws, { path: 'offer.md', format: 'html', target: join(out, 'offer.html'), html: { titleBlock: true } })
+  const output = await readFile(result.target, 'utf8')
+  expect(output).toMatch(/<h1[^>]*>Something else<\/h1>/)
+  expect(contents(output)).toEqual(['level-1 Something else', 'level-2 Access'])
 })
 test('the Folio title is not a contents entry, with the cover on or off', async () => {
   await realFolio()

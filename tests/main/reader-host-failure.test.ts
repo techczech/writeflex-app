@@ -1,13 +1,12 @@
 import { test, expect } from 'bun:test'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
-import { tmpdir } from 'node:os'
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { dirname, resolve } from 'node:path'
 import { createHash } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
 import { createReaderResources } from '../../src/main/reading-room-resources'
 import { readerHostDevelopment } from '../../scripts/reader-host-development'
 import { build } from 'vite'
-import { waitForWatch } from '../helpers/watch-test-target.mjs'
+import { makeViteWatchTestRoot, waitForWatch } from '../helpers/watch-test-target.mjs'
 const A = resolve(import.meta.dir, '../..')
 const hash = (bytes: Uint8Array | string) => createHash('sha256').update(bytes).digest('hex')
 // On the Studio at peak load 27.2, recovery was still building at the old 5 s
@@ -29,7 +28,7 @@ function installedObserver(project: string, calls: string[]) {
   return { name: 'vite:electron-watcher', closeBundle: callback }
 }
 async function fixture(body: (f: any) => Promise<void>) {
-  const root = mkdtempSync(join(tmpdir(), 'wf-reader-watch-')), identity = statSync(root), project = root + '/p'
+  const root = makeViteWatchTestRoot(A), identity = statSync(root), project = root + '/p'
   const calls: string[] = [], errors: any[] = [], ends: any[] = []
   let watcher: any, closed = false, refuseOutput = false
   const invalidations = new Map<string, number>()

@@ -1,18 +1,17 @@
 import { test, expect } from 'bun:test'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
-import { tmpdir } from 'node:os'
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { dirname, resolve } from 'node:path'
 import { createHash } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
 import { createReaderResources } from '../../src/main/reading-room-resources'
-import { waitForWatch } from '../helpers/watch-test-target.mjs'
+import { makeViteWatchTestRoot, waitForWatch } from '../helpers/watch-test-target.mjs'
 const A=resolve(import.meta.dir,'../..'),hash=(s:Uint8Array|string)=>createHash('sha256').update(s).digest('hex')
 const vite=await import('vite')
 // This three-build test reached 7.0 s on the contended Studio. Give each real
 // build 12 s to report END, with a separate deadline for the whole test.
 const waitForBuild = (check: () => boolean, phase: string) => waitForWatch(check, phase, 12000)
 test('normal main dev watcher rebuilds a host dependency into a fresh immutable served map and retains ordinary main/editor/preload wiring',async()=>{
- const root=mkdtempSync(join(tmpdir(), 'wf-reader-watch-')),identity=statSync(root),project=root+'/p',events:any[]=[],errors:any[]=[]
+ const root=makeViteWatchTestRoot(A),identity=statSync(root),project=root+'/p',events:any[]=[],errors:any[]=[]
  let watcher:any,closed=false
  try{
   mkdirSync(project);cpSync(A+'/src',project+'/src',{recursive:true});mkdirSync(project+'/node_modules')

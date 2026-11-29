@@ -3,10 +3,11 @@ import { existsSync, realpathSync } from 'node:fs'
 import { mkdir, readFile } from 'node:fs/promises'
 import { assertCollectionWritable } from './collection-write-gate'
 import { createHash } from 'node:crypto'
-import { ChangedSinceRead, Workspace } from './workspace'
+import { ChangedSinceRead, DiskChangedUnderBuffer, Workspace } from './workspace'
 import { createIndexNote, localCalendarDate } from './collection'
 import { documentTitle, parseFrontmatter } from './frontmatter'
 import { removeFrontmatterKeys, setFrontmatterKeys } from './capabilities'
+import { countedCollectionIndexNotePath } from '../shared/collection-index-note'
 
 export const DIARY_FOLDER_SETTING = 'diary.folder'
 export const COUNTED_VALUE = 'counted'
@@ -24,20 +25,15 @@ export type DiarySessionRecord = {
   edited?: boolean
 }
 
-function indexPath(ws: Workspace, dir: string): string {
-  const name = dir === '' ? basename(ws.root) : basename(dir)
-  return dir === '' ? `_${name}_INDEX.md` : posix.join(dir, `_${name}_INDEX.md`)
-}
-
 export async function isCountedCollection(ws: Workspace, dir: string): Promise<boolean> {
-  const path = indexPath(ws, dir)
+  const path = countedCollectionIndexNotePath(ws.root, dir)
   if (!(await ws.listFiles()).some((file) => file.path === path)) return false
   const value = parseFrontmatter((await ws.readFile(path)).content)?.extra.diary
   return typeof value === 'string' && value.trim().toLowerCase() === COUNTED_VALUE
 }
 
 export async function setCollectionCounted(ws: Workspace, dir: string, counted: boolean) {
-  const path = indexPath(ws, dir)
+  const path = countedCollectionIndexNotePath(ws.root, dir)
   if (!(await ws.listFiles()).some((file) => file.path === path)) {
     if (!counted) throw new Error(`Could not stop counting ${dir || basename(ws.root)} because its Index Note no longer exists.`)
     await createIndexNote(ws, dir)
@@ -46,9 +42,22 @@ export async function setCollectionCounted(ws: Workspace, dir: string, counted: 
   const content = counted
     ? setFrontmatterKeys(source.content, { diary: COUNTED_VALUE }, path)
     : removeFrontmatterKeys(source.content, ['diary'], path)
-  const saved = await ws.saveFile(path, content)
-  invalidateCountedCollectionCache(ws.root, dir)
-  return saved
+  try {
+    if (content === source.content) {
+      await ws.assertOnDisk(path, { kind: 'disk', text: source.content })
+      return null
+    }
+    const saved = await ws.saveFileOverRead(path, content, source.content)
+    invalidateCountedCollectionCache(ws.root, dir)
+    return saved
+  } catch (error) {
+    if (error instanceof DiskChangedUnderBuffer) {
+      throw new Error(error.diskText === null
+        ? 'The Index Note is no longer on disk. Refresh the Collection, then try again.'
+        : 'The Index Note changed on disk. Review the disk changes, then try again.')
+    }
+    throw error
+  }
 }
 
 export async function countedCollections(ws: Workspace): Promise<CountedCollection[]> {

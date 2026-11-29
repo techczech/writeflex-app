@@ -42,38 +42,28 @@ const agentEdit = (over: Partial<NewChange> = {}): NewChange => ({
 
 // ---- the store ---------------------------------------------------------------------------------
 
-test('add assigns a namespaced id, a timestamp, and a default pending status', async () => {
-  const change = await store.add(agentEdit())
-  expect(change.id).toMatch(/^c_[0-9a-z]+$/)
-  expect(change.ts).toBeGreaterThan(0)
-  expect(change.status).toBe('pending')
-  expect(existsSync(join(root, '.writeflex', 'changes.jsonl'))).toBe(true)
-})
+test('a reopened review ledger lists the right document and reviewer, including newly classified writer edits', async () => {
+  const queuedAt = Date.now()
+  const agent = await store.add(agentEdit({ path: 'a.md' }))
+  const correction = await store.add(agentEdit({ path: 'a.md', provenance: 'writer', editClass: null, isCorrection: true }))
+  const move = await store.add(agentEdit({ path: 'b.md', provenance: 'writer', editClass: null, isCorrection: true }))
+  const reviewer = await store.add(agentEdit({ path: 'a.md', provenance: 'reviewer', appliedBy: 'agent', reviewerLabel: 'Jo' }))
+  expect(agent.id).toMatch(/^c_[0-9a-z]+$/)
+  expect(agent.ts).toBeGreaterThanOrEqual(queuedAt)
+  expect(agent.status).toBe('pending')
+  expect(existsSync(join(root, changeJournalPath()))).toBe(true)
 
-test('list returns every change and narrows by scope', async () => {
-  await store.add(agentEdit({ path: 'a.md', provenance: 'agent' }))
-  await store.add(agentEdit({ path: 'b.md', provenance: 'writer', editClass: null }))
-  await store.add(agentEdit({ path: 'a.md', provenance: 'reviewer', appliedBy: 'agent', reviewerLabel: 'Jo' }))
-  expect(await store.list()).toHaveLength(3)
-  expect(await store.list({ path: 'a.md' })).toHaveLength(2)
-  expect(await store.list({ provenance: 'writer' })).toHaveLength(1)
-  expect((await store.list({ provenance: 'reviewer' }))[0].appliedBy).toBe('agent')
-})
-
-test('a writer edit is stored unclassified and classified lazily', async () => {
-  const edit = await store.add(agentEdit({ provenance: 'writer', editClass: null, isCorrection: true }))
-  expect(edit.editClass).toBeNull()
-  const classified = await store.setEditClass(edit.id, 'copy')
-  expect(classified.editClass).toBe('copy')
-  expect((await store.get(edit.id))?.editClass).toBe('copy')
-})
-
-test('setEditClass can lazily classify a normal change as a move', async () => {
-  const edit = await store.add(agentEdit({ provenance: 'writer', editClass: null, isCorrection: true }))
-  const classified = await store.setEditClass(edit.id, 'move')
-  expect(classified.editClass).toBe('move')
-  expect(classified.moveTo).toBeUndefined()
-  expect((await store.get(edit.id))?.editClass).toBe('move')
+  expect((await new ChangeStore(ws).get(correction.id))?.editClass).toBeNull()
+  for (const [id, editClass] of [[correction.id, 'copy'], [move.id, 'move']] as const) {
+    expect(await store.setEditClass(id, editClass)).toMatchObject({ id, editClass })
+    expect((await new ChangeStore(ws).get(id))?.editClass).toBe(editClass)
+  }
+  expect((await new ChangeStore(ws).get(move.id))?.moveTo).toBeUndefined()
+  const reloaded = new ChangeStore(ws)
+  expect((await reloaded.list()).map(c => c.id).sort()).toEqual([agent.id, correction.id, move.id, reviewer.id].sort())
+  expect((await reloaded.list({ path: 'a.md' })).map(c => c.id).sort()).toEqual([agent.id, correction.id, reviewer.id].sort())
+  expect((await reloaded.list({ provenance: 'writer' })).map(c => c.id).sort()).toEqual([correction.id, move.id].sort())
+  expect(await reloaded.list({ provenance: 'reviewer' })).toMatchObject([{ id: reviewer.id, appliedBy: 'agent', reviewerLabel: 'Jo' }])
 })
 
 test('setStatus accepts/rejects and persists across a fresh store instance', async () => {

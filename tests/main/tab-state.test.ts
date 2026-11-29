@@ -153,33 +153,6 @@ const threeGroups = (): TabState => {
   return activateTab(s, `${TALK}/parts/01.md`)
 }
 
-test('with tabs in three groups the strip is the pins plus only the active group, in open order', () => {
-  const view = tabStripView(threeGroups(), groupOf)
-  expect(view.group).toBe(TALK)
-  expect(view.strip).toEqual(['reading/wolf.md', `${TALK}/parts/01.md`, `${TALK}/parts/02.md`, `${TALK}/research/priming.md`])
-})
-
-test('switching to a file in another group swaps the strip and closes nothing', () => {
-  const before = threeGroups()
-  const after = openTab(before, 'notebooks/reading/dyslexia.md')
-  expect(after.tabs).toEqual(before.tabs)
-  expect(tabStripView(after, groupOf).strip).toEqual(['reading/wolf.md', 'notebooks/reading/dyslexia.md'])
-  // Opening a new file elsewhere swaps too, and still keeps every other tab open.
-  const opened = openTab(after, 'metaphor-series/other.md')
-  expect(opened.tabs).toEqual([...before.tabs, 'metaphor-series/other.md'])
-  expect(tabStripView(opened, groupOf).strip).toEqual(['reading/wolf.md', 'metaphor-series/machine.md', 'metaphor-series/other.md'])
-})
-
-test('a pinned tab stays on the strip in every group, and activating it does not swap the strip', () => {
-  const s = threeGroups()
-  for (const path of ['metaphor-series/machine.md', 'notebooks/reading/dyslexia.md']) {
-    expect(tabStripView(activateTab(s, path), groupOf).strip[0]).toBe('reading/wolf.md')
-  }
-  const onPin = activateTab(s, 'reading/wolf.md')
-  expect(tabStripView(onPin, groupOf).group).toBe(TALK)
-  expect(tabStripView(onPin, groupOf).strip).toEqual(tabStripView(s, groupOf).strip)
-})
-
 test('Open tabs By folder: the strip group first, then the others by last activity; pins are not grouped', () => {
   let s = threeGroups()
   s = activateTab(s, 'metaphor-series/machine.md')

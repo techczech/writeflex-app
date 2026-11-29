@@ -10,7 +10,6 @@ void mock.module('@bridle/electron/renderer', () => ({
 
 ;(globalThis as { window?: unknown }).window = { writeflex: { auth: {} } }
 import { AgentPanel, unavailableModelTitle } from '../../src/renderer/src/components/AgentPanel'
-import { emptyAgentChat, reduceAgentChat } from '../../src/renderer/src/hooks/agent-chat'
 import type { UseAgent } from '../../src/renderer/src/hooks/useAgent'
 
 const markdown = [
@@ -141,18 +140,4 @@ test('disabled model choices explain whether the provider is signed out or the m
   expect(unavailableModelTitle(
     { provider: 'anthropic', id: 'claude-opus', name: 'Claude Opus' }, available,
   )).toBe('Anthropic is signed out.')
-})
-
-
-test('rendered conversation omits discovery activity and retains every real capability row', () => {
-  let state = reduceAgentChat(emptyAgentChat(), { type: 'prompt', text: 'Read my draft', at: 1 })
-  for (const capability of ['tools.search', 'tools.enable', 'tools.search_documents', 'files.read', 'housekeeping.create_file']) {
-    state = reduceAgentChat(state, { type: 'trace', event: { id: capability, timestamp: 2, type: 'policy.decision', title: `${capability}: allow`, metadata: { capability, decision: 'allow' } } })
-  }
-  const html = renderConversation('Done.', 'Read my draft', { messages: state.turns })
-  expect(html).not.toContain('tools.search: allow')
-  expect(html).not.toContain('tools.enable: allow')
-  expect(html).toContain('tools.search_documents: allow')
-  expect(html).toContain('Read')
-  expect(html).toContain('Created')
 })

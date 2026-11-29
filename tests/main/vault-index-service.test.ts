@@ -85,6 +85,83 @@ describe('VaultIndexService', () => {
     expect(JSON.parse(readFileSync(join(cacheDir, snapshots[0]), 'utf8'))).toMatchObject({ root, index: first })
   })
 
+  test('the vault index distinguishes works, covers and support in a mixed writing folder', async () => {
+    const root = folder({
+      'AGENTS.md': '# Instructions',
+      'README.md': '# Vault guide',
+      'notes/essay.md': '---\ntitle: Old title\nstatus: draft\n---\n### First heading\n# Later heading',
+      'notes/research/background.md': '# Background',
+      'book/0001-intro.md': '# Opening',
+      'book/0002-body.md': '# Middle',
+      'book/evidence/source.md': '---\nstatus: draft\n---\n# Source',
+      'covered/_covered.md': '# A cover',
+      'covered/01-draft.md': '# Standalone draft',
+      'covered/notes.md': '# Standalone notes',
+      'dates/2024-05-draft.md': '# May',
+      'dates/2024-06-draft.md': '# June',
+      'declared/_declared_INDEX.md': '---\npiece: one\n---\n# One work\n\nSome cover prose.',
+      'declared/part.md': '# Part',
+      'guides/README.md': '---\nstatus: draft\n---\n# README',
+      'guides/research/brief.md': '# Brief',
+      'plain-readme/README.md': '---\nstatus: idea\n---\nBackground without a heading',
+      'plain-readme/notes/brief.md': '# Brief',
+      'named/named.md': '# A guide',
+      'named/part.md': '# Part',
+      'named/drafts/old.md': '# Old draft',
+      'report/_report-structure.json': JSON.stringify({ files: [], status: 'idea' }),
+      'with-readme/_report-structure.json': JSON.stringify({ files: [] }),
+      'with-readme/README.md': '---\ntitle: Legacy\nstatus: review\n---\n# A report',
+      'with-readme/AGENTS.md': '# Instructions',
+      'with-readme/CLAUDE.md': '@AGENTS.md',
+      'series/_series_INDEX.md': '---\npiece: many\n---\n# A series',
+      'series/README.md': '# Series readme',
+      'series/part-a.md': '# Part A',
+      'series/part-b.md': '# Part B',
+      'single/01-lone.md': '# One numbered file',
+      '_TEMPLATE/a.md': '# Template part',
+      '_TEMPLATE/_report-structure.json': JSON.stringify({ files: [] }),
+    }, '{}')
+    mkdirSync(join(root, 'report/empty'))
+    const service = new VaultIndexService({ cacheDir: null })
+    const index = await service.get(new Workspace(root))
+    expect(index?.works.map(({ path, kind, title, status }) => [path, kind, title, status])).toEqual([
+      ['book', 'folder-piece', 'book', null],
+      ['covered/01-draft.md', 'file', 'Standalone draft', null],
+      ['covered/notes.md', 'file', 'Standalone notes', null],
+      ['dates/2024-05-draft.md', 'file', 'May', null],
+      ['dates/2024-06-draft.md', 'file', 'June', null],
+      ['declared', 'folder-piece', 'One work', null],
+      ['guides', 'folder-piece', 'README', 'draft'],
+      ['named', 'folder-piece', 'A guide', null],
+      ['notes/essay.md', 'file', 'First heading', 'draft'],
+      ['plain-readme', 'folder-piece', 'plain-readme', 'idea'],
+      ['report', 'folio', 'report', 'idea'],
+      ['series/part-a.md', 'file', 'Part A', null],
+      ['series/part-b.md', 'file', 'Part B', null],
+      ['single/01-lone.md', 'file', 'One numbered file', null],
+      ['with-readme', 'folio', 'A report', 'review'],
+    ])
+    const byPath = new Map(index?.works.map((work) => [work.path, work]))
+    expect(byPath.get('book')).toMatchObject({
+      parts: ['book/0001-intro.md', 'book/0002-body.md'], support: ['book/evidence/source.md'],
+    })
+    expect(byPath.get('guides')).toMatchObject({
+      mainPath: 'guides/README.md', parts: [], support: ['guides/research/brief.md'],
+    })
+    expect(byPath.get('named')).toMatchObject({
+      mainPath: 'named/named.md', parts: ['named/part.md'], support: ['named/drafts/old.md'],
+    })
+    expect(byPath.get('report')).toMatchObject({ mainPath: null, parts: [] })
+    expect(byPath.get('with-readme')?.mainPath).toBe('with-readme/README.md')
+    expect(index?.labels).toMatchObject({ 'notes/essay.md': 'First heading', guides: 'README', 'with-readme': 'A report' })
+    expect(Object.keys(index?.labels ?? {})).toEqual(index?.works.map((work) => work.path))
+    expect(index?.workFolders).toEqual(['book', 'declared', 'guides', 'named', 'plain-readme', 'report', 'with-readme'])
+    expect(index?.hidden).toEqual({
+      paths: ['AGENTS.md', 'README.md', '_TEMPLATE', 'series/README.md', 'with-readme/AGENTS.md', 'with-readme/CLAUDE.md'],
+      countText: '1 folder and 5 files hidden',
+    })
+  })
+
   test('after a change is invalidated, the next ask recomputes and re-reads only the changed file', async () => {
     const root = folder({ 'a.md': '# A', 'b.md': '# B' }, '{}')
     const service = new VaultIndexService({ cacheDir: null })

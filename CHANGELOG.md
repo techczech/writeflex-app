@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.29.0-alpha.11] — 2026-11-29
+
+An alpha: early, and it can break.
+
+### Fixed
+- Git sync could send a document without the secret scanner checking it when the temporary folder's path contained `node_modules`.
+- Git sync sent documents at paths the scanner skips by default (for example under `node_modules/`, `package-lock.json`, text files named `.pdf`, `.gitleaks.toml`) without checking them. Every document is now scanned wherever it sits, and sync refuses to send if the scanner cannot run.
+- Marking or unmarking a Counted Collection no longer overwrites newer text that another program saved.
+- The agent drafting a Folio no longer overwrites a newer Folio manifest.
+- WriteFlex no longer crashes when it cannot store panel widths.
+- Read Aloud no longer reads heading underlines aloud.
+- Commands that finish late stay where you were: Manage Folio, opening a new document or Folio after creating it, Reading Room Shelf results and paper opens, and palette skills keep their document and conversation.
+- Reading Room search takes the keyboard once, then follows you if you move on.
+- Windows packaging no longer refuses the backup helper's files.
+
 ## [0.29.0-alpha.10] — 2026-11-28
 
 An alpha: early, and it can break.

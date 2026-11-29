@@ -1,9 +1,12 @@
 import { test, expect, beforeEach, afterEach } from 'bun:test'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createBridle, createManifest, scriptedSessionFactory, type Capability, type AgentTrigger, type CapabilityContext } from '@bridle/core'
 import { Workspace } from '../../src/main/workspace'
+import { MANIFEST_NAME } from '../../src/main/folio'
+import { documentOnlyView } from '../../src/main/document-only-workspace'
+import { documentSaveSeams } from '../../src/main/guarded-document-write'
 import { ScrapStore } from '../../src/main/scraps'
 import { buildWriteFlexManifest, capabilityEnabled, mergeFrontmatterKeys, resolveProseInsert, resolveProseMove, setFrontmatterKeys, writeflexApprovalPolicy, type ProseEditInput, type ProseInsertInput, type ProseMoveInput } from '../../src/main/capabilities'
 
@@ -709,6 +712,101 @@ test('folio.create_manifest drafts a manifest when absent, then refuses to clobb
   expect(second.isError).toBe(true)
   expect(second.text).toMatch(/already exists/i)
 })
+
+for (const arrival of ['during drafting', 'at the guarded save', 'after staging', 'before receipt read-back'] as const) {
+  test(`folio.create_manifest refuses a competing manifest that arrives ${arrival}`, async () => {
+    const dir = 'report'
+    const path = `${dir}/${MANIFEST_NAME}`
+    const competing = Buffer.from('{"schema_version":1,"files":[{"path":"02-Second.md","role":"section"},{"path":"01-First.md","role":"section"}]}\r\n')
+    await mkdir(join(root, dir))
+    await writeFile(join(root, dir, '01-First.md'), '# First\n')
+    await writeFile(join(root, dir, '02-Second.md'), '# Second\n')
+    let arrived = false
+    const commitCompetitor = async () => {
+      await writeFile(join(root, path), competing, { flag: arrival === 'before receipt read-back' ? 'w' : 'wx' })
+      arrived = true
+    }
+
+    const view = arrival === 'during drafting' ? ws : documentOnlyView(ws).workspace
+    if (arrival === 'during drafting') {
+      const list = ws.listFilesIn.bind(ws)
+      ws.listFilesIn = async (...args) => {
+        if (args[0] === dir && !arrived) await commitCompetitor()
+        return list(...args)
+      }
+    } else if (arrival === 'at the guarded save') {
+      const save = ws.saveFile.bind(ws)
+      ws.saveFile = async (...args) => {
+        if (args[0] === path && !arrived) await commitCompetitor()
+        return save(...args)
+      }
+    } else {
+      const seam = arrival === 'after staging' ? 'afterStage' : 'afterCommit'
+      documentSaveSeams[seam] = async (savedPath) => {
+        if (savedPath === path) await commitCompetitor()
+      }
+    }
+
+    const create = buildWriteFlexManifest(view).capabilities.find(c => c.name === 'folio.create_manifest')!
+    try {
+      const result = await create.execute({ dir }, ctx)
+      expect(arrived).toBe(true)
+      expect(await readFile(join(root, path))).toEqual(competing)
+      expect(result.isError).toBe(true)
+      const refusal = arrival === 'during drafting'
+        ? 'A Folio manifest already exists in report.'
+        : arrival === 'before receipt read-back'
+          ? 'The Folio manifest in report changed after it was created. Folio setup stopped.'
+          : 'A Folio manifest appeared in report while Make Folio was waiting. Nothing was replaced.'
+      expect(result.text).toBe(refusal)
+      expect(result.details).toBeUndefined()
+      expect((await readdir(join(root, dir))).sort()).toEqual(['01-First.md', '02-Second.md', MANIFEST_NAME])
+    } finally {
+      if (arrival === 'after staging') delete documentSaveSeams.afterStage
+      if (arrival === 'before receipt read-back') delete documentSaveSeams.afterCommit
+    }
+  })
+}
+
+for (const destination of ['free', 'taken during the failed link'] as const) {
+  test('folio.create_manifest on a disk without hard links, with the destination ' + destination, async () => {
+    const dir = 'report'
+    const manifestPath = join(root, dir, MANIFEST_NAME)
+    const competing = Buffer.from('{"schema_version":1,"files":[{"path":"01-First.md","role":"section"}],"title":"Writer’s order"}\r\n')
+    await mkdir(join(root, dir))
+    await writeFile(join(root, dir, '01-First.md'), '# First\n')
+    const create = buildWriteFlexManifest(documentOnlyView(ws).workspace).capabilities.find(c => c.name === 'folio.create_manifest')!
+    let triedLink = false
+    documentSaveSeams.link = async (_staged, final) => {
+      if (final === manifestPath) {
+        triedLink = true
+        if (destination !== 'free') await writeFile(final, competing, { flag: 'wx' })
+      }
+      throw Object.assign(new Error('Hard links are unavailable'), { code: destination === 'free' ? 'ENOTSUP' : 'EPERM' })
+    }
+    try {
+      const result = await create.execute({ dir }, ctx)
+      expect(triedLink).toBe(true)
+      if (destination === 'free') {
+        expect(result.isError).toBeUndefined()
+        expect(result.text).toContain('Drafted a Folio manifest at report/_report-structure.json.')
+        expect(JSON.parse(await readFile(manifestPath, 'utf8'))).toMatchObject({
+          files: [{ path: '01-First.md', role: 'section' }],
+        })
+      } else {
+        expect(result).toMatchObject({
+          isError: true,
+          text: 'A Folio manifest appeared in report while Make Folio was waiting. Nothing was replaced.',
+        })
+        expect(result.details).toBeUndefined()
+        expect(await readFile(manifestPath)).toEqual(competing)
+        expect((await readdir(join(root, dir))).sort()).toEqual(['01-First.md', MANIFEST_NAME])
+      }
+    } finally {
+      delete documentSaveSeams.link
+    }
+  })
+}
 
 test('folio.create_manifest returns a capability failure when no Markdown parts can seed it', async () => {
   const result = await cap('folio.create_manifest').execute({ dir: 'empty' }, ctx)

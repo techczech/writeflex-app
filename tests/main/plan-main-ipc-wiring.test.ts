@@ -1,13 +1,15 @@
 import { expect, test } from 'bun:test'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
 const probe = String.raw`
   import { mock } from 'bun:test'
   import { electronMainStandIn, settingsForIpcTest } from './tests/helpers/electron-main-stand-in.ts'
-  import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
-  import { tmpdir } from 'node:os'
+  import { mkdir, readFile, writeFile } from 'node:fs/promises'
   import { join } from 'node:path'
 
-  const root = await mkdtemp(join(tmpdir(), 'writeflex-main-ipc-'))
+  const root = process.env.WRITEFLEX_PLAN_IPC_PROBE_ROOT
   const handlers = new Map()
   const ipcMain = {
     handle: (channel, handler) => handlers.set(channel, handler),
@@ -32,12 +34,16 @@ const probe = String.raw`
     import('./src/main/workspace.ts'),
   ])
   let flushSaved = true
+  let rebindBeforeFlushReply = false
   const flushed = []
   const state = registerWindow({
     webContents: { id: 7, send: (channel, input) => {
       if (channel !== 'folio:flush-requested') return
       flushed.push(input.dir)
-      queueMicrotask(() => handlers.get('folio:flush-result')({ sender: { id: 7 } }, { id: input.id, saved: flushSaved }))
+      queueMicrotask(() => {
+        if (rebindBeforeFlushReply) state.bindGeneration += 1
+        handlers.get('folio:flush-result')({ sender: { id: 7 } }, { id: input.id, saved: flushSaved })
+      })
     } },
     on: () => {},
     isDestroyed: () => false,
@@ -57,6 +63,13 @@ const probe = String.raw`
   let dirtyInstructionsRefused = false
   try { await fileServices.prepareFolioInstructions('report') } catch (error) { dirtyInstructionsRefused = String(error).includes('Save any open AGENTS.md and CLAUDE.md') }
   const instructionFlushWired = flushed.join('|') === 'report|report' && dirtyInstructionsRefused
+
+  flushSaved = true
+  rebindBeforeFlushReply = true
+  let staleFlushRefused = false
+  try { await fileServices.prepareFolioInstructions('report') } catch (error) { staleFlushRefused = String(error).includes('workspace changed') }
+  rebindBeforeFlushReply = false
+  await agentFileServices(state).prepareFolioInstructions('report')
 
   const expectedChannels = [
     'plan:read',
@@ -106,28 +119,35 @@ const probe = String.raw`
         && await readFile(join(root, 'broken', '_report-structure.json'), 'utf8') === malformed
     }
   }
-  await rm(root, { recursive: true, force: true })
-  console.log(JSON.stringify({ instructionFlushWired, planChannelsPresent, dispatchedWithoutAgent, previewMatchesMaterialised, malformedManifestRefused }))
+  const result = { instructionFlushWired, staleFlushRefused, planChannelsPresent, dispatchedWithoutAgent, previewMatchesMaterialised, malformedManifestRefused }
+  process.stdout.write(JSON.stringify(result), () => process.exit(0))
 `
 
-async function realMainIpcBehaviour(): Promise<{ instructionFlushWired: boolean; planChannelsPresent: boolean; dispatchedWithoutAgent: boolean; previewMatchesMaterialised: boolean; malformedManifestRefused: boolean }> {
-  const child = Bun.spawn([process.execPath, '-e', probe], {
-    cwd: new URL('../..', import.meta.url).pathname,
-    stdout: 'pipe',
-    stderr: 'pipe',
-  })
-  const [exitCode, stdout, stderr] = await Promise.all([
-    child.exited,
-    new Response(child.stdout).text(),
-    new Response(child.stderr).text(),
-  ])
-  if (exitCode !== 0) throw new Error(`The real main IPC behaviour probe failed: ${stderr}`)
-  return JSON.parse(stdout) as { planChannelsPresent: boolean; dispatchedWithoutAgent: boolean }
+function realMainIpcBehaviour(): unknown {
+  const root = mkdtempSync(join(tmpdir(), 'writeflex-main-ipc-'))
+  try {
+    const child = Bun.spawnSync([process.execPath, '-e', probe], {
+      cwd: new URL('../..', import.meta.url).pathname,
+      env: { ...process.env, WRITEFLEX_PLAN_IPC_PROBE_ROOT: root },
+      stdout: 'pipe',
+      stderr: 'pipe',
+      timeout: 5_000,
+      killSignal: 'SIGKILL',
+    })
+    if (!child.success) {
+      const outcome = child.exitedDueToTimeout ? 'timed out' : 'exited with ' + (child.signalCode ?? child.exitCode)
+      throw new Error('The real main IPC behaviour probe ' + outcome + ': ' + child.stderr.toString())
+    }
+    return JSON.parse(child.stdout.toString())
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
 }
 
-test('the real main IPC stubTarget forwards every materialisation field byte-identically', async () => {
-  expect(await realMainIpcBehaviour()).toEqual({
+test('the real main IPC stubTarget forwards every materialisation field byte-identically', () => {
+  expect(realMainIpcBehaviour()).toEqual({
     instructionFlushWired: true,
+    staleFlushRefused: true,
     planChannelsPresent: true,
     dispatchedWithoutAgent: true,
     previewMatchesMaterialised: true,

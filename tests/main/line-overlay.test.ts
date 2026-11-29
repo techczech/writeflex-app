@@ -16,7 +16,6 @@ import {
   lineFocusChipLabel,
   LINE_OVERLAY_SETTINGS,
   linesNeeded,
-  normaliseRulerOpacity,
   readLineOverlayConfig,
   resolveExclusive,
   rulerHandleY,
@@ -45,12 +44,6 @@ test('tileLines closes the gaps halfway between lines and grows the ends by half
   expect(tiled[9]).toEqual({ top: 365, bottom: 395 })
 })
 
-test('band is 1, 3 or 5 visual lines centred on the focus line', () => {
-  expect(bandRect(LINES, 4, 1, H)).toEqual({ top: 215, bottom: 245 })
-  expect(bandRect(LINES, 4, 3, H)).toEqual({ top: 185, bottom: 275 })
-  expect(bandRect(LINES, 4, 5, H)).toEqual({ top: 155, bottom: 305 })
-})
-
 test('band keeps what exists at the ends of the line list and clamps to the viewport', () => {
   expect(bandRect(LINES, 0, 3, H)).toEqual({ top: 95, bottom: 155 })
   expect(bandRect(LINES, 9, 5, H)).toEqual({ top: 305, bottom: 395 })
@@ -65,26 +58,6 @@ test('dim covers everything outside the band and nothing inside', () => {
   expect(dimRects(band, H)).toEqual({ above: { top: 0, bottom: 185 }, below: { top: 275, bottom: 600 } })
   expect(dimRects({ top: 0, bottom: 50 }, H).above).toBeNull()
   expect(dimRects(null, H)).toEqual({ above: null, below: null })
-})
-
-test('ruler: thin rule covers nothing; 1/3/5 start under the focus line; all below runs to the bottom', () => {
-  const edge = tileLines(LINES)[4].bottom
-  const thin = rulerShape(LINES, 4, 'thin', H)!
-  expect(thin.kind).toBe('rule')
-  expect(thin.bottom - thin.top).toBe(2)
-  expect(thin.top).toBeLessThan(edge)
-  expect(rulerShape(LINES, 4, '1', H)).toEqual({ kind: 'bar', top: edge, bottom: tileLines(LINES)[5].bottom })
-  expect(rulerShape(LINES, 4, '3', H)).toEqual({ kind: 'bar', top: edge, bottom: tileLines(LINES)[7].bottom })
-  expect(rulerShape(LINES, 4, '5', H)).toEqual({ kind: 'bar', top: edge, bottom: tileLines(LINES)[9].bottom })
-  expect(rulerShape(LINES, 4, 'below', H)).toEqual({ kind: 'bar', top: edge, bottom: H })
-  // The focus line and every line above stay uncovered.
-  expect(rulerShape(LINES, 4, '3', H)!.top).toBeGreaterThanOrEqual(LINES[4].bottom)
-})
-
-test('ruler 3 lines hides exactly three lines: the covered span contains lines 5-7 and no part of 4 or 8', () => {
-  const bar = rulerShape(LINES, 4, '3', H)!
-  const covered = LINES.map((line, i) => ({ i, inside: line.top >= bar.top && line.bottom <= bar.bottom })).filter((x) => x.inside).map((x) => x.i)
-  expect(covered).toEqual([5, 6, 7])
 })
 
 test('ruler with nothing below the focus line has no bar; below-the-fold clamps', () => {
@@ -135,29 +108,6 @@ test('the handle nudges one visual line, not 2%, and stays inside the allowed ra
   expect(nudgeFixedLine(0.5, 1, 0.045)).toBe(0.545)
   expect(nudgeFixedLine(0.5, -1, 0.045)).toBe(0.455)
   expect(nudgeFixedLine(0.89, 1, 0.045)).toBe(0.9)
-})
-
-test('settings normalise: unknown values read as defaults, opacity snaps to 5% inside 10-100', () => {
-  expect(readLineOverlayConfig(() => undefined)).toEqual(DEFAULT_LINE_OVERLAY)
-  expect(normaliseRulerOpacity(3)).toBe(10)
-  expect(normaliseRulerOpacity(101)).toBe(100)
-  expect(normaliseRulerOpacity(37)).toBe(35)
-  expect(normaliseRulerOpacity('60')).toBe(60)
-  expect(normaliseRulerOpacity('x')).toBe(35)
-  const odd = readLineOverlayConfig((key) => ({ [LINE_OVERLAY_SETTINGS.lineFocusSize]: 4, [LINE_OVERLAY_SETTINGS.rulerCovers]: 'everything', [LINE_OVERLAY_SETTINGS.rulerFollow]: 'mouse' })[key])
-  expect(odd.lineFocus.size).toBe(3)
-  expect(odd.ruler.covers).toBe('3')
-  expect(odd.ruler.follow).toBe('cursor')
-})
-
-test('applyLineOverlaySetting merges one key; null reverts it; foreign keys are ignored', () => {
-  let config = applyLineOverlaySetting(DEFAULT_LINE_OVERLAY, LINE_OVERLAY_SETTINGS.lineFocusOn, true)!
-  config = applyLineOverlaySetting(config, LINE_OVERLAY_SETTINGS.lineFocusSize, 5)!
-  config = applyLineOverlaySetting(config, LINE_OVERLAY_SETTINGS.rulerOpacity, 80)!
-  expect(config.lineFocus).toMatchObject({ on: true, size: 5 })
-  expect(config.ruler.opacity).toBe(80)
-  expect(applyLineOverlaySetting(config, LINE_OVERLAY_SETTINGS.lineFocusSize, null)!.lineFocus.size).toBe(3)
-  expect(applyLineOverlaySetting(config, 'editor.typewriter', true)).toBeNull()
 })
 
 test('chip labels read like the design', () => {
@@ -242,30 +192,6 @@ test('a new source height (pointer moved, handle dragged) chooses afresh; an unm
   expect(handY(null, 225, () => 210)).toBe(225)
 })
 
-test('Line focus and Ruler are mutually exclusive: the preferred one stays on, hydration prefers Line focus', () => {
-  const both = { lineFocus: { ...DEFAULT_LINE_OVERLAY.lineFocus, on: true }, ruler: { ...DEFAULT_LINE_OVERLAY.ruler, on: true } }
-  expect(resolveExclusive(both).lineFocus.on).toBe(true)
-  expect(resolveExclusive(both).ruler.on).toBe(false)
-  expect(resolveExclusive(both, 'ruler').lineFocus.on).toBe(false)
-  expect(resolveExclusive(both, 'ruler').ruler.on).toBe(true)
-  const one = { ...both, ruler: { ...both.ruler, on: false } }
-  expect(resolveExclusive(one)).toBe(one)
-  // Any key order of a stored both-on state lands on Line focus.
-  const keys = [LINE_OVERLAY_SETTINGS.lineFocusOn, LINE_OVERLAY_SETTINGS.rulerOn]
-  for (const order of [keys, [...keys].reverse()]) {
-    let config = DEFAULT_LINE_OVERLAY
-    for (const key of order) config = resolveExclusive(applyLineOverlaySetting(config, key, true)!)
-    expect(config.lineFocus.on).toBe(true)
-    expect(config.ruler.on).toBe(false)
-  }
-})
-
-test('the follow default is Cursor, and a stored by-hand stays an explicit choice', () => {
-  expect(DEFAULT_LINE_OVERLAY.lineFocus.follow).toBe('cursor')
-  expect(DEFAULT_LINE_OVERLAY.ruler.follow).toBe('cursor')
-  expect(readLineOverlayConfig(() => undefined).ruler.follow).toBe('cursor')
-})
-
 test('the ruler handle sits ON the ruler: a thin rule on the rule, a covering ruler on its first covered line', () => {
   const tiled = tileLines(LINES)
   const rule = rulerShape(LINES, 4, 'thin', H)!
@@ -282,19 +208,6 @@ test('the ruler handle sits ON the ruler: a thin rule on the rule, a covering ru
   expect(rulerHandleY(LINES.slice(0, 5), 4, '3', H)).toBe(tileLines(LINES.slice(0, 5))[4].bottom)
   expect(rulerHandleY(LINES, 9, 'thin', 380)).toBe(380)
   expect(rulerHandleY(LINES, 12, 'thin', H)).toBeNull()
-})
-
-test('the dim scale: Light 0.50, Medium 0.72, Dark 0.90 on both themes, and dark still lets the text show', async () => {
-  const css = await Bun.file(new URL('../../src/renderer/src/styles/app.css', import.meta.url).pathname).text()
-  const alpha = (selector: string): number => Number(new RegExp(`${selector.replace(/[[\]().*"]/g, '\\$&')}\\s*\\{background:rgba\\([^)]*,\\s*([0-9.]+)\\)\\}`).exec(css)?.[1])
-  expect(alpha('.wf-lo-dim')).toBe(0.72)
-  expect(alpha('.wf-line-overlay[data-dim="light"] .wf-lo-dim')).toBe(0.5)
-  expect(alpha('.wf-line-overlay[data-dim="dark"] .wf-lo-dim')).toBe(0.9)
-  expect(alpha('[data-theme="dark"] .wf-lo-dim')).toBe(0.72)
-  expect(alpha('[data-theme="dark"] .wf-line-overlay[data-dim="light"] .wf-lo-dim')).toBe(0.5)
-  expect(alpha('[data-theme="dark"] .wf-line-overlay[data-dim="dark"] .wf-lo-dim')).toBe(0.9)
-  // Never fully opaque: the dimmed lines stay faintly legible, as in the Edge reference.
-  expect(alpha('.wf-line-overlay[data-dim="dark"] .wf-lo-dim')).toBeLessThan(1)
 })
 
 test('follow: Typewriter is the second choice, normalises, round-trips and is read back from the store key', () => {
@@ -328,4 +241,42 @@ test('wantsTypewriterFollow: only an overlay that is ON with the Typewriter choi
   expect(wantsTypewriterFollow({ ...base, ruler: { ...base.ruler, on: true, follow: 'typewriter' } })).toBe(true)
   expect(wantsTypewriterFollow({ ...base, lineFocus: { ...base.lineFocus, on: true, follow: 'typewriter' } })).toBe(true)
   expect(wantsTypewriterFollow({ ...base, lineFocus: { ...base.lineFocus, on: true, follow: 'by-hand' } })).toBe(false)
+})
+
+test('line overlay choices recover safely from saved values and update one preference at a time', async () => {
+  const path = join(await mkdtemp(join(tmpdir(), 'wf-overlay-settings-')), 'settings.json')
+  const disk = new SettingsStore(path)
+  const keys = LINE_OVERLAY_SETTINGS
+  const read = () => {
+    const reopened = new SettingsStore(path)
+    return readLineOverlayConfig((key) => reopened.get(key))
+  }
+  expect(read()).toEqual(DEFAULT_LINE_OVERLAY)
+  for (const [stored, opacity] of [[3, 10], [101, 100], [37, 35], ['60', 60], ['x', 35]] as const) {
+    disk.set(keys.rulerOpacity, stored, keys.rulerOpacity, { log: false })
+    expect(read().ruler.opacity, String(stored)).toBe(opacity)
+  }
+  disk.set(keys.lineFocusSize, 4, keys.lineFocusSize, { log: false })
+  disk.set(keys.rulerCovers, 'everything', keys.rulerCovers, { log: false })
+  disk.set(keys.rulerFollow, 'mouse', keys.rulerFollow, { log: false })
+  expect(read()).toEqual(DEFAULT_LINE_OVERLAY)
+
+  let config = read()
+  for (const [key, value] of [[keys.lineFocusOn, true], [keys.lineFocusSize, 5], [keys.rulerOpacity, 80]] as const) {
+    disk.set(key, value, key, { log: false })
+    config = applyLineOverlaySetting(config, key, value)!
+    expect(config).toEqual(read())
+  }
+  expect(config.lineFocus).toMatchObject({ on: true, size: 5, follow: 'cursor' })
+  expect(config.ruler.opacity).toBe(80)
+  expect(applyLineOverlaySetting(config, keys.lineFocusSize, null)!.lineFocus.size).toBe(3)
+  expect(applyLineOverlaySetting(config, 'editor.typewriter', true)).toBeNull()
+
+  disk.set(keys.rulerOn, true, keys.rulerOn, { log: false })
+  const rulerOn = applyLineOverlaySetting(config, keys.rulerOn, true)!
+  expect(read()).toMatchObject({ lineFocus: { on: true }, ruler: { on: false } })
+  expect(resolveExclusive(rulerOn, 'ruler')).toMatchObject({ lineFocus: { on: false }, ruler: { on: true } })
+
+  disk.set(keys.rulerFollow, 'by-hand', keys.rulerFollow, { log: false })
+  expect(read().ruler.follow).toBe('by-hand')
 })

@@ -124,6 +124,28 @@ test('a Folio reads its depth from the Index Note; no Index Note, no home', asyn
 
 const FIVE = ['# One', '', '## Two', '', '### Three', '', '#### Four', '', '##### Five', ''].join('\n')
 
+test('the HTML file limits its Contents without changing the authored heading levels', async () => {
+  await put('deep.md', '---\ntitle: Deep\n---\n\n# One\n\n## Two\n\n#### Jumped to four\n\n##### Five\n\n### Three\n\n###### Six\n')
+  const choices = [
+    { depth: 6, rows: ['level-1 One', 'level-2 Two', 'level-4 Jumped to four', 'level-5 Five', 'level-3 Three', 'level-6 Six'] },
+    { depth: 3, rows: ['level-1 One', 'level-2 Two', 'level-3 Three'] },
+    { depth: 4, rows: ['level-1 One', 'level-2 Two', 'level-4 Jumped to four', 'level-3 Three'] },
+    { depth: undefined, rows: ['level-1 One', 'level-2 Two', 'level-4 Jumped to four', 'level-3 Three'] },
+  ]
+  const files = new Map<number | undefined, string>()
+  for (const { depth, rows } of choices) {
+    const result = await exportDocument(ws, { path: 'deep.md', format: 'html', target: join(out, 'deep.html'), html: { tocDepth: depth } })
+    const html = await readFile(result.target, 'utf8')
+    expect([...html.matchAll(/<a class="nav-link (level-\d)" href="#[^"]*">([^<]*)<\/a>/g)]
+      .map((m) => m[1] + ' ' + m[2])).toEqual(rows)
+    for (const body of ['One</h1>', 'Two</h2>', 'Three</h3>', 'Jumped to four</h4>', 'Five</h5>', 'Six</h6>']) {
+      expect(html).toContain(body)
+    }
+    files.set(depth, html)
+  }
+  expect(files.get(undefined)).toBe(files.get(4))
+})
+
 test('a document export without an explicit depth uses its toc_depth; an explicit one wins', async () => {
   await put('deep.md', `---\ntoc_depth: 2\n---\n\n${FIVE}`)
   await exportDocument(ws, { path: 'deep.md', format: 'html', target: join(out, 'a.html'), html: {} })

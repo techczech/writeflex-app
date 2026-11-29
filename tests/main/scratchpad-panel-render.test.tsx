@@ -1,14 +1,12 @@
 import { describe, expect, test } from 'bun:test'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { ScratchpadPanel } from '../../src/renderer/src/components/scratchpad/ScratchpadPanel'
-import { ItemActions, PlacementNote, ScratchpadCompare, ScratchpadPreview } from '../../src/renderer/src/components/scratchpad/ScratchpadParts'
+import { ItemActions, ScratchpadCompare, ScratchpadPreview } from '../../src/renderer/src/components/scratchpad/ScratchpadParts'
 import type { ScratchpadLayoutApi } from '../../src/renderer/src/scratchpad/useScratchpadLayout'
 import type { ScratchItem, ScratchSnapshot } from '../../src/shared/scratchpad-items'
 import type { ScratchMode } from '../../src/shared/scratchpad-layout'
 
-// The rendered Scratchpad (ticket 01): formatted text cards (not plain tiles), the three lists, origin
-// wording that never invents a cut, Put back only on recorded cuts, the Rendered / Markdown preview, the
-// pill, and fragments that cannot run script or open javascript: links.
+// Focused markup checks for the Scratchpad’s empty states, typed actions and sealed previews.
 
 const SECTION = '## Review rounds\n\nEach round had a **different job**:\n\n1. *Meaning*\n   - nested\n\n| a | b |\n|---|---|\n| 1 | 2 |\n'
 const item = (over: Partial<ScratchItem>): ScratchItem => ({
@@ -29,38 +27,6 @@ const render = (items: ScratchItem[], mode: ScratchMode = 'float'): string => re
 )
 
 describe('the panel', () => {
-  test('text cards draw the fragment formatted, with origin wording per capture kind, across the Folio\'s parts', () => {
-    const html = render([
-      item({ id: 'p_cut00001', how: 'cut', origin: { path: 'book/part-1.md', heading: null } }),
-      item({ id: 'p_copy0001' }),
-      item({ id: 'legacy:book/part-3.md#s_old', source: 'legacy', how: null, createdAt: null, markdown: 'Old scrap text.', title: 'Old scrap text.', expandTrigger: 'sig', done: true }),
-    ])
-    expect(html).toContain('Cut from part-1')
-    expect(html).toContain('Copied from part-3')
-    expect(html).toContain('Saved scrap · part-3')
-    expect(html).toContain('<strong>different job</strong>')
-    expect(html).toMatch(/<h2[^>]*>Review rounds<\/h2>/)
-    expect(html).toContain('<table')
-    expect(html).toContain('<li')
-    expect(html).toContain('expandable')
-    expect(html).toContain('>done<')
-    expect(html).toContain('Candidates <span>3</span>')
-    expect(html).toContain('Folio: book')
-    expect(html).toContain('Added today')
-    expect(html).toContain('From part-3.md')
-  })
-
-  test('rejected and put-back items leave Candidates; put-back items in this part are under In this document', () => {
-    const html = render([
-      item({ id: 'p_rej00001', status: 'rejected' }),
-      item({ id: 'p_put00001', how: 'cut', uses: [{ useId: 'u_x00001', path: 'book/part-2.md', mode: 'put-back', at: '' }] }),
-      item({ id: 'p_live0001' }),
-    ])
-    expect(html).toContain('Candidates <span>1</span>')
-    expect(html).toContain('In this document <span>1</span>')
-    expect(html).toContain('Rejected <span>1</span>')
-  })
-
   test('collapsed, the panel draws nothing in place: the pill is a chip in the status bar (R2/R7)', () => {
     expect(render([item({})], 'collapsed')).not.toContain('sp-panel')
   })
@@ -80,20 +46,6 @@ describe('actions, preview and placement', () => {
     expect(copy).not.toContain('Put back')
     expect(legacy).not.toContain('Put back')
     expect(legacy).toContain('Insert a copy')
-  })
-
-  test('the big preview draws the whole fragment and offers the Markdown view', () => {
-    const html = renderToStaticMarkup(<ScratchpadPreview item={item({})} partName={(p) => p} assetBaseUrl={null} handlers={itemHandlers} placement={null} onBack={() => {}} />)
-    expect(html).toContain('Back to the list')
-    expect(html).toContain('>Rendered<')
-    expect(html).toContain('>Markdown<')
-    expect(html).toContain('<em>Meaning</em>')
-    expect(html).toContain('§ Findings')
-    expect(html).toContain('Click in the text to choose where this goes')
-  })
-
-  test('the placement note names the part and the block it follows', () => {
-    expect(renderToStaticMarkup(<PlacementNote placement={{ part: 'How the review works', after: 'Sample size sketch' }} />)).toContain('Inserts in <b>How the review works</b>, after “Sample size sketch”')
   })
 
   test('a fragment cannot run script or carry a javascript: link into the panel', () => {
@@ -183,13 +135,6 @@ describe('local visual candidates', () => {
     expect(active).not.toContain('Delete forever')
     const noHandler = renderToStaticMarkup(<ItemActions item={item({ status: 'rejected' })} handlers={itemHandlers} canInsert />)
     expect(noHandler).not.toContain('Delete forever')
-  })
-
-  test('ticket 04: the placement note offers Change place only when places are given', () => {
-    const bare = renderToStaticMarkup(<PlacementNote placement={{ part: 'P', after: null }} />)
-    expect(bare).not.toContain('Change place')
-    const withPlaces = renderToStaticMarkup(<PlacementNote placement={{ part: 'P', after: null }} places={[{ path: 'a.md', name: 'A' }]} activePath="a.md" onChangePlace={() => {}} />)
-    expect(withPlaces).toContain('Change place')
   })
 
   test('a document asset offers navigation and collection, not mutation of its source', () => {

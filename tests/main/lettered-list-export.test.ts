@@ -1,12 +1,27 @@
-import { expect, test } from 'bun:test'
+import { afterEach, beforeEach, expect, test } from 'bun:test'
 // jszip is the zip library `docx` itself packs with; reading the package back is the honest check.
 import JSZip from 'jszip'
-import { toDocx } from '../../src/shared/markdown/to-docx'
-import { toHtml as renderHtml } from '../../src/shared/markdown/to-html'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { clipboardPayload } from '../../src/main/clipboard'
+import { exportDocument } from '../../src/main/export'
+import { Workspace } from '../../src/main/workspace'
 
-const toHtml = (markdown: string): string => renderHtml(markdown).html
-import { toPlain } from '../../src/shared/markdown/to-plain'
-import { toRtf } from '../../src/shared/markdown/to-rtf'
+let root: string
+let workspace: Workspace
+beforeEach(async () => {
+  root = await mkdtemp(join(tmpdir(), 'wf-export-numbering-'))
+  workspace = new Workspace(root)
+})
+afterEach(async () => { await rm(root, { recursive: true, force: true }) })
+
+async function exported(markdown: string, format: 'html' | 'docx') {
+  const path = 'list.md'
+  await writeFile(join(root, path), markdown)
+  const result = await exportDocument(workspace, { path, format, target: join(root, 'list.' + format) })
+  return readFile(result.target)
+}
 
 /**
  * Lettered and roman lists keep their letters in every export (the locked export frame,
@@ -16,20 +31,8 @@ import { toRtf } from '../../src/shared/markdown/to-rtf'
 
 const SOURCE = 'a. The pupil who decoded perfectly\nb. The pupil who understood\n   i. because nobody asked\n   ii. because the answer had no words yet\n'
 
-test('HTML: <ol type="a|A|i|I">, with the matching list-style-type and a start where it is not 1', () => {
-  const html = toHtml(SOURCE)
-  expect(html).toMatch(/<ol type="a" style="[^"]*list-style-type:lower-alpha;[^"]*">/)
-  expect(html).toMatch(/<ol type="i" style="[^"]*list-style-type:lower-roman;[^"]*">/)
-  expect(toHtml('C)  third\nD)  fourth\n')).toMatch(/<ol type="A" start="3" style="[^"]*list-style-type:upper-alpha;/)
-  expect(toHtml('I.  One\nII.  Two\n')).toMatch(/<ol type="I" style=/)
-  // Numbered lists are untouched.
-  expect(toHtml('1. one\n2. two\n')).toMatch(/<ol style="[^"]*">/)
-  expect(toHtml('1. one\n2. two\n')).not.toContain('type=')
-})
-
 async function wordParts(markdown: string): Promise<{ document: string; numbering: string }> {
-  const { buffer } = await toDocx(markdown)
-  const zip = await JSZip.loadAsync(buffer)
+  const zip = await JSZip.loadAsync(await exported(markdown, 'docx'))
   return {
     document: await zip.file('word/document.xml')!.async('string'),
     numbering: await zip.file('word/numbering.xml')!.async('string'),
@@ -54,21 +57,29 @@ async function wordNumbering(markdown: string): Promise<string[]> {
   })
 }
 
-test('Word: each item is numbered in the matching format, nested lists in theirs', async () => {
-  expect(await wordNumbering(SOURCE)).toEqual(['lowerLetter %1.', 'lowerLetter %1.', 'lowerRoman %2.', 'lowerRoman %2.'])
-  expect(await wordNumbering('A)  one\nB)  two\n')).toEqual(['upperLetter %1)', 'upperLetter %1)'])
-  expect(await wordNumbering('I.  One\n')).toEqual(['upperRoman %1.'])
-  expect(await wordNumbering('1. one\n')).toEqual(['decimal %1.'])
-})
+test('letter and Roman lists keep their markers across HTML, Word and rich copy', async () => {
+  const exportRows = [
+    { source: SOURCE, html: [/<ol type="a" style="[^"]*list-style-type:lower-alpha;[^"]*">/, /<ol type="i" style="[^"]*list-style-type:lower-roman;[^"]*">/],
+      word: ['lowerLetter %1.', 'lowerLetter %1.', 'lowerRoman %2.', 'lowerRoman %2.'] },
+    { source: 'A)  one\nB)  two\n', html: [/<ol type="A" style="[^"]*list-style-type:upper-alpha;/], word: ['upperLetter %1)', 'upperLetter %1)'] },
+    { source: 'I.  One\nII.  Two\n', html: [/<ol type="I" style=/], word: ['upperRoman %1.', 'upperRoman %1.'] },
+    { source: '1. one\n2. two\n', html: [/<ol style="[^"]*">/], word: ['decimal %1.', 'decimal %1.'] },
+  ]
+  for (const row of exportRows) {
+    const html = (await exported(row.source, 'html')).toString('utf8')
+    for (const format of row.html) expect(html).toMatch(format)
+    expect(await wordNumbering(row.source)).toEqual(row.word)
+  }
 
-test('Word: a lettered list that starts past a says where it continues from, in letters', async () => {
-  const { document } = await wordParts('c. third\nd. fourth\n')
-  expect(document).toContain('(continuing from c)')
-})
+  const continued = 'C)  third\nD)  fourth\n'
+  expect((await exported(continued, 'html')).toString('utf8')).toMatch(/<ol type="A" start="3" style="[^"]*list-style-type:upper-alpha;/)
+  expect((await wordParts('c. third\nd. fourth\n')).document).toContain('(continuing from c)')
 
-test('plain text and RTF write the letters too', () => {
-  expect(toPlain(SOURCE)).toContain('a. The pupil who decoded perfectly')
-  expect(toPlain(SOURCE)).toContain('  ii. because the answer had no words yet')
-  expect(toPlain('A)  one\nB)  two\n')).toContain('B) two')
-  expect(toRtf(SOURCE)).toContain('b.\\tab ')
+  const path = 'list.md'
+  await writeFile(join(root, path), SOURCE)
+  const payload = (await clipboardPayload((await workspace.readFile(path)).content, 'rich', { workspace, path })).payload
+  expect(payload.text).toContain('a. The pupil who decoded perfectly')
+  expect(payload.text).toContain('  ii. because the answer had no words yet')
+  expect(payload.rtf).toContain('b.\\tab ')
+  expect((await clipboardPayload('A)  one\nB)  two\n', 'plain', { workspace, path })).payload.text).toContain('B) two')
 })

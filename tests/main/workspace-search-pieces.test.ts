@@ -52,13 +52,15 @@ test('a quoted phrase matches only where the phrase sits on one line', async () 
     'phrase.md': { body: body(6, { 4: 'It all turns on reader expectation, as ever.' }) },
     'spread.md': { body: body(45, { 3: 'The reader arrives.', 40: 'The expectation follows.' }) },
     'reordered.md': { body: body(6, { 2: 'The expectation of the reader.' }) },
-    'wrapped-space.md': { body: body(6, { 2: 'Reader   expectation, spaced out.' }) },
+    'wrapped-space.md': { body: body(6, { 2: 'Reader \t expectation, spaced out.' }) },
   })
   const { matches } = await ws.search('"reader expectation"')
   expect(matches.map((m) => m.path).sort()).toEqual(['phrase.md', 'wrapped-space.md'])
   const phrase = matches.find((m) => m.path === 'phrase.md')!
   expect(phrase.line).toBe(4)
   expect(phrase.preview.slice(phrase.column - 1, phrase.column - 1 + phrase.length)).toBe('reader expectation')
+  const spaced = matches.find((m) => m.path === 'wrapped-space.md')!
+  expect(spaced.preview.slice(spaced.column - 1, spaced.column - 1 + spaced.length)).toBe('Reader \t expectation')
   // The unquoted words still match all four pieces.
   expect((await ws.search('reader expectation')).total).toBe(4)
 })
@@ -94,9 +96,10 @@ test('/regex/ yields one result per piece, at the first matching line', async ()
   const ws = await workspace({
     'r.md': { body: 'nothing\nThe Artefact glimmers.\nanother artefacts line\n' },
   })
-  const { matches } = await ws.search('/artef\\w+/')
+  const { matches, note } = await ws.search('/artef\\w+/')
   expect(matches).toHaveLength(1)
   expect(matches[0]).toMatchObject({ path: 'r.md', line: 2, column: 5, length: 8 })
+  expect(note).toBeUndefined()
 })
 
 test('tag: plus words: the tag gates the file, the words match anywhere in it', async () => {
@@ -129,13 +132,56 @@ test('one result per piece: the best line wins, with every term marked in the sn
   expect(hit.marks.map((m) => hit.preview.slice(m.column - 1, m.column - 1 + m.length))).toEqual(['reader', 'expectation', 'reader'])
 })
 
+test('Search opens the best line, with merged marks and a stable selection on a tie', async () => {
+  const ws = await workspace({
+    'animals.md': { body: 'cat dog bird\ncat\ncat cat\ndog\ndog\n' },
+    'reader.md': { body: 'the reader reads\n' },
+    'other.md': { body: 'a dog barks\n' },
+  })
+  for (const { query, paths, line, selection, marked } of [
+    { query: 'cat dog -bird', paths: ['animals.md'], line: 3, selection: 'cat', marked: ['cat', 'cat'] },
+    { query: 'cat OR dog -bird', paths: ['animals.md', 'other.md'], line: 3, selection: 'cat', marked: ['cat', 'cat'] },
+    { query: 'dog', paths: ['animals.md', 'other.md'], line: 1, selection: 'dog', marked: ['dog'] },
+    { query: 'dog -bird', paths: ['animals.md', 'other.md'], line: 4, selection: 'dog', marked: ['dog'] },
+    { query: 'read reader', paths: ['reader.md'], line: 1, selection: 'read', marked: ['reader', 'read'] },
+  ]) {
+    const { matches } = await ws.search(query)
+    expect(matches.map((hit) => hit.path)).toEqual(paths)
+    const [hit] = matches
+    expect(hit.line).toBe(line)
+    expect(hit.preview.slice(hit.column - 1, hit.column - 1 + hit.length)).toBe(selection)
+    expect(hit.snippet.marks.map(({ column, length }) => hit.snippet.text.slice(column - 1, column - 1 + length))).toEqual(marked)
+  }
+})
+
+test('Search handles unfinished queries without returning unrelated pieces', async () => {
+  const ws = await workspace({
+    'keep.md': { body: 'The reader expects (an aside).\n' },
+    'decline.md': { body: 'A reader says no thanks.\n' },
+    'unrelated.md': { body: 'No search terms.\n' },
+  })
+  const result = await ws.search('/(/')
+  expect(result.note).toBe('literal')
+  expect(result.matches.map(({ path, column, length }) => [path, column, length])).toEqual([['keep.md', 20, 1]])
+  for (const [query, paths] of [
+    ['   ', []],
+    ['-reader', []],
+    ['"" reader', ['decline.md', 'keep.md']],
+    ['"reader exp', ['keep.md']],
+    ['reader -"no thanks"', ['keep.md']],
+  ] as const) {
+    expect({ query, paths: (await ws.search(query)).matches.map((hit) => hit.path) }).toEqual({ query, paths: [...paths] })
+  }
+})
+
 test('a long best line is cut to a window around the marks', async () => {
-  const long = `${'lorem ipsum dolor '.repeat(20)}the reader meets an expectation here ${'sit amet consectetur '.repeat(20)}`
+  const long = `${'lorem ipsum dolor '.repeat(20)}the reader meets an expectation here ${'sit amet consectetur '.repeat(20)}reader at the end`
   const ws = await workspace({ 'long.md': { body: `${long}\n` } })
   const [hit] = (await ws.search('reader expectation')).matches
   expect(hit.snippet.text.startsWith('…')).toBe(true)
   expect(hit.snippet.text.endsWith('…')).toBe(true)
   expect(hit.snippet.text.length).toBeLessThanOrEqual(142)
+  expect(hit.snippet.text[1]).not.toBe(' ')
   const marked = hit.snippet.marks.map((m) => hit.snippet.text.slice(m.column - 1, m.column - 1 + m.length))
   expect(marked).toEqual(['reader', 'expectation'])
   // The jump offsets stay in doc-line coordinates.

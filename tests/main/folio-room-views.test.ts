@@ -14,7 +14,7 @@ import { registerFolioRoomIpc } from '../../src/main/folio-room-ipc'
 import { SettingsStore } from '../../src/main/settings'
 import { Workspace } from '../../src/main/workspace'
 import {
-  DEFAULT_ROOM_STATE, ROOM_AVAILABLE_VIEWS, mergeRoomState, neighbourPart, outlineTotals, readRoomState, shownSelection, splitApplies, textBeside, textPaneKind,
+  DEFAULT_ROOM_STATE, ROOM_AVAILABLE_VIEWS, neighbourPart, outlineTotals, shownSelection, splitApplies, textBeside, textPaneKind,
 } from '../../src/shared/folio-room'
 import { mixedFolio } from '../fixtures/folio-room/folio-room-fixtures'
 
@@ -45,28 +45,6 @@ const part = (index: number, written = true) => ({ index, written, key: { title:
 
 test('All eight workspace tabs are available, in tab order', () => {
   expect([...ROOM_AVAILABLE_VIEWS]).toEqual(['outline', 'text', 'cards', 'map', 'flags', 'evidence', 'files', 'versions'])
-})
-
-test('switching views keeps the selection and the split toggle, in every view (interaction 3)', () => {
-  const selected = { title: 'Method', path: 'mixed/method.md' }
-  let state = mergeRoomState(DEFAULT_ROOM_STATE, { selected })
-  state = mergeRoomState(state, { split: true })
-  for (const view of ROOM_AVAILABLE_VIEWS) {
-    state = mergeRoomState(state, { view })
-    expect(state.view).toBe(view)
-    expect(state.selected).toEqual(selected)
-    expect(state.split).toBe(true)
-  }
-  // A view that is not built keeps the one on screen; the selection is untouched.
-  expect(mergeRoomState(state, { view: 'unknown' })).toEqual(state)
-})
-
-test('the stored view and split come back as stored; a malformed split is off', () => {
-  expect(readRoomState({ view: 'text', split: true, selected: { title: 'A', path: null } })).toEqual({ view: 'text', selected: { title: 'A', path: null }, surface: 'room', split: true })
-  expect(readRoomState({ view: 'outline' }).view).toBe('outline')
-  expect(readRoomState({ split: 'yes' }).split).toBe(false)
-  expect(mergeRoomState({ ...DEFAULT_ROOM_STATE, split: true }, { split: 'no' }).split).toBe(true)
-  expect(mergeRoomState({ ...DEFAULT_ROOM_STATE, split: true }, { split: false }).split).toBe(false)
 })
 
 test('Split puts the text beside the cards only in Cards; Text is already the text alone', () => {
@@ -134,5 +112,43 @@ test('on a Folio with an unwritten part, Next from Method reaches Results (unwri
   expect(await call('folio-room:get-state', { dir: built.dir })).toEqual({ view: 'text', selected: method.key, surface: 'room', split: true })
   expect(store.folioRoomState(roomStateKey(ws, built.dir))).toBeDefined()
   await readFolioRoom(ws, built.dir)
+  expect(await snapshot(join(root, built.dir))).toEqual(before)
+})
+
+
+test('reopening one Folio restores its view, selection and Split through the settings IPC', async () => {
+  const built = await mixedFolio(root)
+  const before = await snapshot(join(root, built.dir))
+  const settingsPath = join(root, 'app-settings.json')
+  let store = new SettingsStore(settingsPath)
+  const handlers = new Map<string, (event: { sender: { id: number } }, input: any) => unknown>()
+  registerFolioRoomIpc({ handle: (channel, handler) => { handlers.set(channel, handler) } }, {
+    stateForSender: () => ({}), requireWorkspace: () => ws,
+    store: { folioRoomState: key => store.folioRoomState(key), setFolioRoomState: (key, value) => store.setFolioRoomState(key, value) },
+  })
+  const call = (channel: string, input: unknown) => handlers.get(channel)!({ sender: { id: 1 } }, input)
+  const get = () => call('folio-room:get-state', { dir: built.dir })
+  const set = (state: unknown) => call('folio-room:set-state', { dir: built.dir, state })
+  const key = roomStateKey(ws, built.dir)
+  // Old or malformed settings should land on a usable view.
+  store.setFolioRoomState(key, { view: 'retired', selected: { title: 3 }, surface: 'retired', split: 'yes' })
+  expect(get()).toEqual(DEFAULT_ROOM_STATE)
+
+  const selected = { title: 'Method', path: 'mixed/method.md' }
+  expect(set({ selected, split: true })).toBe(true)
+  for (const view of ['outline', 'text', 'cards', 'map', 'flags', 'evidence', 'files', 'versions']) {
+    expect(set({ view }), view).toBe(true)
+    expect(get(), view).toEqual({ view, selected, surface: 'room', split: true })
+  }
+  expect(set({ view: 'text' })).toBe(true)
+  for (const patch of [
+    'invalid',
+    { view: 'unknown', surface: 'page', split: 'no', selected: 42 },
+    { surface: 'unknown', selected: { title: 3 } },
+  ]) expect(set(patch)).toBe(true)
+  store = new SettingsStore(settingsPath)
+  expect(get()).toEqual({ view: 'text', selected, surface: 'page', split: true })
+  expect(set({ selected: null, surface: 'room', split: false })).toBe(true)
+  expect(get()).toEqual({ view: 'text', selected: null, surface: 'room', split: false })
   expect(await snapshot(join(root, built.dir))).toEqual(before)
 })

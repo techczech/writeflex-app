@@ -688,12 +688,14 @@ function changeAnnouncer(
 /**
  * Project one source slice into speech. `from` shifts every source coordinate in the returned
  * piece map, matching segmentSentences(text, from): callers may project a paragraph while keeping
- * the map in document-absolute space.
+ * the map in document-absolute space. A Setext title identified in the full document can
+ * supply its level and slice-relative line end while projection still uses a typed line.
  */
 export function projectSpeakable(
   source: string,
   options: SpeakableOptions,
   from = 0,
+  setextTitle?: { level: 1 | 2; to: number },
 ): Speakable {
   const builder = new SpeakableBuilder(source, from)
   const sortedChanges = [...(options.changes ?? [])].sort((left, right) => left.from - right.from)
@@ -701,10 +703,27 @@ export function projectSpeakable(
   const frontmatter = frontmatterBlock(source)
   let cursor = frontmatter?.end ?? (source.startsWith('\uFEFF') ? 1 : 0)
 
+  const appendHeading = (heading: Omit<Heading, 'after'>): void => {
+    builder.ensureGap(cursor)
+    if (options.announce === 'announce') {
+      builder.appendSynthetic(`Heading, level ${numberWord(heading.level)}: `, cursor)
+    }
+    appendSegmented(source, builder, heading.contentFrom, heading.contentTo, true, changes)
+  }
+
   while (cursor < source.length) {
     while (cursor < source.length && /\s/.test(source[cursor])) cursor++
     changes.emitThrough(cursor)
     if (cursor >= source.length) break
+
+    if (setextTitle) {
+      appendHeading({
+        level: setextTitle.level,
+        contentFrom: cursor,
+        contentTo: source.slice(0, setextTitle.to).trimEnd().length,
+      })
+      break
+    }
 
     if (source.startsWith('<!--', cursor)) {
       cursor = commentAfter(source, cursor)
@@ -748,24 +767,9 @@ export function projectSpeakable(
         continue
       }
 
-      const setext = setextHeadingAt(source, cursor)
-      if (setext) {
-        builder.ensureGap(cursor)
-        if (options.announce === 'announce') {
-          builder.appendSynthetic(`Heading, level ${numberWord(setext.level)}: `, cursor)
-        }
-        appendSegmented(source, builder, setext.contentFrom, setext.contentTo, true, changes)
-        cursor = setext.after
-        continue
-      }
-
-      const heading = headingAt(source, cursor)
+      const heading = setextHeadingAt(source, cursor) ?? headingAt(source, cursor)
       if (heading) {
-        builder.ensureGap(cursor)
-        if (options.announce === 'announce') {
-          builder.appendSynthetic(`Heading, level ${numberWord(heading.level)}: `, cursor)
-        }
-        appendSegmented(source, builder, heading.contentFrom, heading.contentTo, true, changes)
+        appendHeading(heading)
         cursor = heading.after
         continue
       }

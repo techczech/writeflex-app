@@ -131,42 +131,32 @@ function onSaveOf(path: string, replace: (original: Workspace['saveFileWithoutRe
 
 // exportOrderAgreement: the comparison
 
-test('D-ORD-3 example: Index B, A; manifest A, B, C (C not in the outline) → orderDiffers on the common files, C reported beside it', async () => {
-  await folio(runningOrder(['- [[beta]]', '- [[alpha]]']), ['alpha.md', 'beta.md', 'gamma.md'])
-  const result = await agreement()
-  expect(result).toEqual({
-    kind: 'disagree',
-    orderDiffers: { index: [p('beta'), p('alpha')], manifest: [p('alpha'), p('beta')] },
-    notInExport: [],
-    notInRunningOrder: [p('gamma')],
-  })
-  expect(exportOrderNeedsRepair(result)).toBe(true)
-  expect(exportOrderLine(result, 'unreadable')).toEqual({ lines: ['The export order does not match the running order'], repair: true })
-})
-
-test('an extra entry on either side never hides a wrong order; membership alone (manifest extra) shows no line', async () => {
-  // An Index-only part (gamma) and a wrong order of alpha and beta: both reported.
-  await folio(runningOrder(['- [[beta]]', '- [[gamma]]', '- [[alpha]]']), ['alpha.md', 'beta.md'])
-  const both = await agreement()
-  expect(both).toEqual({ kind: 'disagree', orderDiffers: { index: [p('beta'), p('alpha')], manifest: [p('alpha'), p('beta')] }, notInExport: [p('gamma')], notInRunningOrder: [] })
-  expect(exportOrderLine(both, '')?.lines).toEqual(['The export order does not match the running order', '1 part is not in the export'])
-  // The same order on the common files, a manifest entry no line names: reported, but no line (Not in the outline shows it).
-  await writeFile(join(root, INDEX), runningOrder(['- [[alpha]]', '- [[beta]]']))
-  await writeManifest(['alpha.md', 'gamma.md', 'beta.md'])
-  const extra = await agreement()
-  expect(extra).toEqual({ kind: 'disagree', notInExport: [], notInRunningOrder: [p('gamma')] })
-  expect(exportOrderNeedsRepair(extra)).toBe(false)
-  expect(exportOrderLine(extra, '')).toBeNull()
-})
-
-test('a mixed written/unwritten order whose written projections agree → no line; disagree → line', async () => {
-  await folio(runningOrder(['- [[Unwritten idea]]', '- [[alpha]]', '- [[Another idea]]', '- [[beta]]', '- [[gamma]]']), ['alpha.md', 'beta.md', 'gamma.md'])
-  expect(await agreement()).toEqual({ kind: 'agree' })
-  await writeFile(join(root, INDEX), runningOrder(['- [[Unwritten idea]]', '- [[gamma]]', '- [[Another idea]]', '- [[beta]]', '- [[alpha]]']))
-  const result = await agreement()
-  expect(result.kind).toBe('disagree')
-  expect(exportOrderNeedsRepair(result)).toBe(true)
-  if (result.kind === 'disagree') expect(result.orderDiffers).toEqual({ index: ['gamma', 'beta', 'alpha'].map(p), manifest: ['alpha', 'beta', 'gamma'].map(p) })
+test('the Folio export warning reports the written order and omitted parts', async () => {
+  await folio(runningOrder(['- [[alpha]]', '- [[beta]]', '- [[gamma]]']), ['alpha.md', 'beta.md', 'gamma.md'])
+  const order = 'The export order does not match the running order'
+  const wrong = { index: [p('beta'), p('alpha')], manifest: [p('alpha'), p('beta')] }
+  const rows = [
+    { index: ['beta', 'alpha'], manifest: ['alpha', 'beta', 'gamma'],
+      answer: { kind: 'disagree', orderDiffers: wrong, notInExport: [], notInRunningOrder: [p('gamma')] }, lines: [order] },
+    { index: ['beta', 'gamma', 'alpha'], manifest: ['alpha', 'beta'],
+      answer: { kind: 'disagree', orderDiffers: wrong, notInExport: [p('gamma')], notInRunningOrder: [] },
+      lines: [order, '1 part is not in the export'] },
+    { index: ['alpha', 'beta'], manifest: ['alpha', 'gamma', 'beta'],
+      answer: { kind: 'disagree', notInExport: [], notInRunningOrder: [p('gamma')] }, lines: null },
+    { index: ['Unwritten idea', 'alpha', 'Another idea', 'beta', 'gamma'], manifest: ['alpha', 'beta', 'gamma'],
+      answer: { kind: 'agree' }, lines: null },
+    { index: ['Unwritten idea', 'gamma', 'Another idea', 'beta', 'alpha'], manifest: ['alpha', 'beta', 'gamma'],
+      answer: { kind: 'disagree', orderDiffers: { index: ['gamma', 'beta', 'alpha'].map(p), manifest: ['alpha', 'beta', 'gamma'].map(p) },
+        notInExport: [], notInRunningOrder: [] }, lines: [order] },
+  ]
+  for (const row of rows) {
+    await writeFile(join(root, INDEX), runningOrder(row.index.map((name) => '- [[' + name + ']]')))
+    await writeManifest(row.manifest.map((name) => name + '.md'))
+    const result = await agreement()
+    expect(result).toEqual(row.answer)
+    expect(exportOrderNeedsRepair(result)).toBe(row.lines !== null)
+    expect(exportOrderLine(result, 'unreadable')).toEqual(row.lines ? { lines: row.lines, repair: true } : null)
+  }
 })
 
 test('missing files, agent instructions and room support entries in the manifest are skipped, as export skips them', async () => {

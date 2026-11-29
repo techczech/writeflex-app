@@ -54,7 +54,7 @@ test('frontmatter offsets remain structural with carriage-return line endings', 
 })
 
 test('builds a collection-scoped graph with title-first, basename, alias, and dead-link resolution', async () => {
-  await write('source.md', '# Source\n\n[[Named]] [[file-stem]] [[Other name]] [[Missing|idea]]\n')
+  await write('source.md', '# Source\n\n[[Named]] [[file-stem]] [[Other name]] [[Missing|idea]] [[Unwritten]]\n')
   await write('title.md', '---\ntitle: Named\n---\n\n# Different heading\n')
   await write('file-stem.md', '# A heading that differs\n')
   await write('alias.md', '---\ntitle: Canonical\naliases: [Other name]\n---\n\nBody\n')
@@ -66,6 +66,7 @@ test('builds a collection-scoped graph with title-first, basename, alias, and de
     { target: 'file-stem', display: 'file-stem', to: 'file-stem.md' },
     { target: 'Other name', display: 'Other name', to: 'alias.md' },
     { target: 'Missing', display: 'idea', to: 'outside.md' },
+    { target: 'Unwritten', display: 'Unwritten', to: null },
   ])
 })
 

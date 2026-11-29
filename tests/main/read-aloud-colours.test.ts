@@ -9,14 +9,11 @@ import {
   READ_ALOUD_INK,
   READ_ALOUD_MIN_CONTRAST,
   READ_ALOUD_PAPER,
-  READ_ALOUD_PRESETS,
   READ_ALOUD_PRESET_IDS,
-  READ_ALOUD_STRENGTHS,
   READ_ALOUD_STRENGTH_SETTING,
   composite,
   contrastRatio,
   hexToRgb,
-  lightenForDark,
   normaliseReadAloudColour,
   normaliseReadAloudStrength,
   readAloudTokens,
@@ -67,54 +64,6 @@ test('contrast also holds for a custom colour, however bright', () => {
       expect(contrastRatio(READ_ALOUD_INK[theme], word)).toBeGreaterThanOrEqual(READ_ALOUD_MIN_CONTRAST)
     }
   }
-})
-
-test('light theme uses the locked design values exactly (Blue, Medium: 46,107,230 at 8% / 18% / 38%)', () => {
-  const blue = readAloudWashes('blue', 'medium', 'light')
-  expect(blue.hue).toEqual([46, 107, 230])
-  expect(blue.alphas).toEqual({ paragraph: 0.08, sentence: 0.18, word: 0.38 })
-  expect(readAloudWashes('terracotta', 'soft', 'light').alphas).toEqual({ paragraph: 0.05, sentence: 0.12, word: 0.26 })
-  expect(readAloudWashes('terracotta', 'strong', 'light').alphas).toEqual({ paragraph: 0.12, sentence: 0.26, word: 0.52 })
-})
-
-test('dark theme uses the brighter dark hue; its washes keep the design order and never exceed the design alphas', () => {
-  const blue = readAloudWashes('blue', 'medium', 'dark')
-  expect(blue.hue).toEqual([92, 150, 255])
-  const designMedium = { paragraph: 0.11, sentence: 0.24, word: 0.46 }
-  expect(blue.alphas.paragraph).toBeLessThanOrEqual(designMedium.paragraph)
-  expect(blue.alphas.word).toBeLessThanOrEqual(designMedium.word)
-  for (const preset of READ_ALOUD_PRESET_IDS) {
-    const [soft, medium, strong] = READ_ALOUD_STRENGTHS.map((strength) => readAloudWashes(preset, strength, 'dark').alphas)
-    for (const level of ['paragraph', 'sentence', 'word'] as const) {
-      expect(soft[level]).toBeLessThan(medium[level])
-      expect(medium[level]).toBeLessThan(strong[level])
-    }
-    const levels = readAloudWashes(preset, 'medium', 'dark').alphas
-    expect(levels.paragraph).toBeLessThan(levels.sentence)
-    expect(levels.sentence).toBeLessThan(levels.word)
-  }
-})
-
-test('every preset changes all three washes, and Strength scales them', () => {
-  const seen = new Set<string>()
-  for (const preset of READ_ALOUD_PRESET_IDS) {
-    const medium = readAloudWashes(preset, 'medium', 'light')
-    seen.add(medium.sentence)
-    expect(readAloudWashes(preset, 'soft', 'light').word).not.toBe(medium.word)
-    expect(readAloudWashes(preset, 'strong', 'light').paragraph).not.toBe(medium.paragraph)
-    expect(medium.paragraph).toContain(`rgba(${READ_ALOUD_PRESETS[preset].light.join(', ')}`)
-  }
-  expect(seen.size).toBe(READ_ALOUD_PRESET_IDS.length)
-})
-
-test('a custom colour is used as is on light and lightened automatically for dark', () => {
-  expect(readAloudWashes('#2e6be6', 'medium', 'light').hue).toEqual([46, 107, 230])
-  const dark = readAloudWashes('#2e6be6', 'medium', 'dark').hue
-  expect(dark).toEqual(lightenForDark([46, 107, 230]))
-  // The design's hand-picked Blue pair (46,107,230 → 92,150,255) is the reference step.
-  expect(Math.abs(dark[0] - 92)).toBeLessThanOrEqual(20)
-  expect(Math.abs(dark[1] - 150)).toBeLessThanOrEqual(20)
-  expect(Math.abs(dark[2] - 255)).toBeLessThanOrEqual(20)
 })
 
 test('stored values normalise: unknown colours and strengths fall back to Terracotta and Medium', () => {

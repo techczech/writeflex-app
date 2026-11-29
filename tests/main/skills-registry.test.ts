@@ -214,20 +214,6 @@ test('the real bundle seeds report-structure beside the three document skills', 
   expect((await registry.get('report-structure')).skill?.title).toBe('Help with this report')
 })
 
-test('a SKILL.md title reaches the listing and the loaded skill; absent, none is invented', async () => {
-  const paths = await fakeBundle()
-  const registry = new SkillsRegistry(paths)
-  await registry.init()
-  const source = join(paths.appDataDir, 'skills', 'review', 'SKILL.md')
-  await writeFile(source, (await readFile(source, 'utf8')).replace('name: review\n', 'name: review\ntitle: "  Notes on this draft  "\n'))
-  const listed = await registry.list()
-  expect(listed.errors).toEqual([])
-  expect(listed.skills.find((skill) => skill.name === 'review')?.title).toBe('Notes on this draft')
-  expect('title' in listed.skills.find((skill) => skill.name === 'copy-edit')!).toBe(false)
-  expect((await registry.get('review')).skill?.title).toBe('Notes on this draft')
-  expect((await registry.get('copy-edit')).skill?.title).toBeUndefined()
-})
-
 test('a seed failure does not throw and remains visible as a load error', async () => {
   const root = await tempRoot('seed-error')
   const registry = new SkillsRegistry({

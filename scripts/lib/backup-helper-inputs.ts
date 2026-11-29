@@ -71,7 +71,9 @@ export function compareHelperPackage(directory: string, files: TarFile[]): Map<s
   const seen = new Set<string>()
   const walk = (dir: string) => {
     for (const name of readdirSync(dir)) {
-      const path = join(dir, name), rel = relative(directory, path), st = lstatSync(path)
+      const path = join(dir, name), st = lstatSync(path)
+      // Tar member names use forward slashes on every build host.
+      const rel = relative(directory, path).split(sep).join('/')
       if (st.isSymbolicLink()) fail(`installed link: ${path}`)
       if (st.isDirectory()) {
         if (![...expected.keys()].some(k => k.startsWith(`${rel}/`))) fail(`unexpected directory: ${path}`)

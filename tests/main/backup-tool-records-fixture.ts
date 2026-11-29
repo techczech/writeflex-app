@@ -9,7 +9,7 @@ export const s = (ms: number) => Math.floor(ms / 1000)
 export const ID = 'repo-' + 'a'.repeat(64)
 export const HEAD = 'b'.repeat(40), TREE = 'c'.repeat(40)
 
-export type Over = { catalogue?: (c: any) => void; status?: (s: any) => void; entry?: (e: any) => void; noStatus?: boolean; noConfig?: boolean; setup?: (h: { home: string; folder: string }) => Promise<void> }
+export type Over = { now?: number; catalogue?: (c: any) => void; status?: (s: any) => void; entry?: (e: any) => void; noStatus?: boolean; noConfig?: boolean; setup?: (h: { home: string; folder: string }) => Promise<void> }
 /** A synthetic home folder with a backup tool's records in `<home>/<dir>` and `<home>/.local/state/<dir without the dot>`. */
 export async function home(over: Over = {}, dir = '.examplesync'): Promise<{ home: string; folder: string; records: string }> {
   const name = dir.replace(/^\./, '')
@@ -27,7 +27,7 @@ export async function home(over: Over = {}, dir = '.examplesync'): Promise<{ hom
     unbucketed_default_selected_machines: ['macbook-pro', 'air'] }, pending: null }
   over.catalogue?.(catalogue)
   await writeFile(join(home, dir, 'catalogue-local.json'), JSON.stringify(catalogue))
-  const observed = s(NOW - 60_000)
+  const observed = s((over.now ?? NOW) - 60_000)
   const entry: any = { relative_path: '02_writing-creation/book', managed_branch: 'main', branch: 'main', mode: 'automatic_document', head: HEAD, tree: TREE, clean: true, dirty_count: 0,
     last_successful_remote_check: { head: HEAD, evidence: { sequence: 9, observed_at: observed } },
     last_publish: { head: HEAD, tree: TREE, evidence: { sequence: 4, observed_at: observed } },

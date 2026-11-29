@@ -67,18 +67,21 @@ describe('no backup tool connected', () => {
     expect(await readBackupToolEvidence('/any/folder', '', BACKUP_TOOL_READER)).toEqual(NOT_CONNECTED)
   })
   test('the records folder set in Settings is read: a verified upload shows as backed up by the backup tool', async () => {
-    const h = await home()
+    // Use one clock for the recorded proof and for the UI's "today" wording.
+    const now = new Date(2026, 0, 1, 12).getTime()
+    const h = await home({ now })
+    const audited = { ...AUDITED, checkedAt: now }
     try {
       const generic = recordsReader(BACKUP_TOOL, () => null)
       expect(await readBackupToolEvidence(h.folder, '', generic)).toEqual(NOT_CONNECTED)
-      const evidence = await readBackupToolEvidence(h.folder, h.records, generic, { now: NOW })
+      const evidence = await readBackupToolEvidence(h.folder, h.records, generic, { now })
       expect(evidence).toMatchObject({ state: 'protected', coverage: { kind: 'unchecked' } })
       // This build's own reader reads the same folder when it is set.
-      expect((await readBackupToolEvidence(h.folder, h.records, BACKUP_TOOL_READER, { now: NOW })).state).toBe('protected')
-      const shown = presentProtection({ tool: BACKUP_TOOL, evidence: { ...evidence, coverage: { kind: 'current' } } as BackupToolEvidence, ignored: AUDITED, readAt: NOW }, { enabled: false, state: null }, NOW)
+      expect((await readBackupToolEvidence(h.folder, h.records, BACKUP_TOOL_READER, { now })).state).toBe('protected')
+      const shown = presentProtection({ tool: BACKUP_TOOL, evidence: { ...evidence, coverage: { kind: 'current' } } as BackupToolEvidence, ignored: audited, readAt: now }, { enabled: false, state: null }, now)
       expect(shown).toMatchObject({ tone: 'green', heading: 'Backed up by the backup tool' })
       expect(shown.routes[0]).toMatchObject({ name: 'Backup tool', text: expect.stringMatching(/^The backup tool last verified an upload of this folder to its remote today \d\d:\d\d, and nothing here is newer\.$/) })
-      const stale = presentProtection({ tool: BACKUP_TOOL, evidence: await readBackupToolEvidence(h.folder, h.records, generic, { now: NOW + 3 * 86_400_000 }), ignored: AUDITED, readAt: NOW }, { enabled: false, state: null }, NOW + 3 * 86_400_000)
+      const stale = presentProtection({ tool: BACKUP_TOOL, evidence: await readBackupToolEvidence(h.folder, h.records, generic, { now: now + 3 * 86_400_000 }), ignored: audited, readAt: now }, { enabled: false, state: null }, now + 3 * 86_400_000)
       expect(stale.routes[0].text).toMatch(/^The backup tool’s record for this folder cannot be relied on: the backup tool has not checked this Mac recently\./)
     } finally { await rm(h.home, { recursive: true, force: true }) }
   })

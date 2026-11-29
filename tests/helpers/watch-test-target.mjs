@@ -1,7 +1,17 @@
 import { EventEmitter } from 'node:events'
-import { statSync } from 'node:fs'
-import { join } from 'node:path'
+import { mkdirSync, mkdtempSync, realpathSync, statSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, sep } from 'node:path'
 import { setTimeout as pause } from 'node:timers/promises'
+
+// Vite ignores these path components even in ancestors of the synthetic project.
+export function makeViteWatchTestRoot(repo) {
+  const temp = realpathSync(tmpdir())
+  const viteIgnored = temp.split(sep).some(part => ['.git', 'node_modules', 'test-results'].includes(part))
+  const parent = viteIgnored ? join(repo, 'out') : temp
+  if (viteIgnored) mkdirSync(parent, { recursive: true })
+  return mkdtempSync(join(parent, 'wf-reader-watch-'))
+}
 
 // Exercise real file changes through the application's watch port without depending on FSEvents delivery.
 export function watchTestTarget(folder, name, listener, identityOnly = false) {

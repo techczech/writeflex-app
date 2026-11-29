@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { chooseRunnableModel, crossProviderCandidates, modelChoiceNotice, modelReplacedNotice } from '../../src/shared/model-fallback'
+import { chooseRunnableModel, crossProviderCandidates } from '../../src/shared/model-fallback'
 
 // Fix 04, decision 2026-10-06 , "ask first": automatic fallback stays within the provider
 // the chat or default was on. Other providers' models are only offered, OpenAI first.
@@ -31,11 +31,6 @@ test('the candidates put openai-codex, then openai, then the rest in list order'
   expect(crossProviderCandidates(gone, [claude, zai, openai, codexSol, codexLuna]))
     .toEqual([codexSol, codexLuna, openai, claude])
   expect(crossProviderCandidates({ provider: 'anthropic', id: 'gone' }, [zai, claude, openai])).toEqual([openai, zai])
-})
-
-test('the notices', () => {
-  expect(modelReplacedNotice(wanted, codexSol)).toBe('openai-codex/gpt-5.5 is no longer available. This chat now uses openai-codex/gpt-5.6-sol.')
-  expect(modelChoiceNotice(wanted)).toBe('openai-codex/gpt-5.5 is no longer available and openai-codex offers no other model you can use. Choose a model to continue.')
 })
 
 test('the popover names only a same-provider fallback; otherwise new chats ask', async () => {

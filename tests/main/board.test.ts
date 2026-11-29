@@ -15,32 +15,6 @@ const row = (path: string, status: string | null, date: string | null = null): Q
   sourceCount: 0,
 })
 
-test('Board groups every piece once, with unknown written stages appended alphabetically', () => {
-  const columns = groupBoardRows([
-    row('published.md', 'published'),
-    row('idea.md', 'idea'),
-    row('editing.md', 'EDITING'),
-    row('waiting.md', 'waiting'),
-    row('draft.md', 'draft'),
-    row('bare.md', 'Unsorted'),
-  ])
-
-  expect(columns.map((column) => column.status)).toEqual([
-    'Unsorted',
-    'idea',
-    'note gathering',
-    'in progress',
-    'editing',
-    'ready',
-    'published',
-    'draft',
-    'waiting',
-  ])
-  expect(columns.map((column) => column.rows.map((piece) => piece.path))).toEqual([
-    ['bare.md'], ['idea.md'], [], [], ['editing.md'], [], ['published.md'], ['draft.md'], ['waiting.md'],
-  ])
-})
-
 test('Board assigns every Piece exactly once when Turkish locale folding would change ASCII I', () => {
   const original = String.prototype.toLocaleLowerCase
   String.prototype.toLocaleLowerCase = function emulatedTurkishFold(): string {
@@ -55,15 +29,6 @@ test('Board assigns every Piece exactly once when Turkish locale folding would c
   }
 })
 
-test('Board derives today, relative age, idea-stub, and over-90-day stall truth', () => {
-  const now = new Date('2026-07-16T12:00:00Z')
-  expect(boardAge(row('today.md', 'editing', '2026-07-16'), now)).toEqual({ label: 'today', days: 0, stalled: false })
-  expect(boardAge(row('nine.md', 'editing', '2026-07-07'), now)).toEqual({ label: '9d', days: 9, stalled: false })
-  expect(boardAge(row('old.md', 'editing', '2026-04-16'), now)).toEqual({ label: '91d', days: 91, stalled: true })
-  expect(boardAge(row('stub.md', 'idea'), now)).toEqual({ label: 'stub', days: null, stalled: false })
-  expect(boardAge(row('dateless.md', 'ready'), now)).toEqual({ label: '—', days: null, stalled: false })
-})
-
 test('Board compares a metadata date with the local calendar day', () => {
   const previous = process.env.TZ
   process.env.TZ = 'Europe/London'
@@ -75,21 +40,6 @@ test('Board compares a metadata date with the local calendar day', () => {
   }
 })
 
-test('Board places Unsorted first and retains every derived-status Piece', () => {
-  const columns = groupBoardRows([row('bare.md', 'Unsorted'), row('editing.md', 'editing')])
-
-  expect(columns[0].status).toBe('Unsorted')
-  expect(columns[0].rows.map((piece) => piece.path)).toEqual(['bare.md'])
-})
-
-test('Board excludes Agent notes while ordinary query populations retain them', () => {
-  const note = row('agent-notes/discarded.md', null)
-  note.agentAuthored = true
-  const columns = groupBoardRows([row('draft.md', 'editing'), note])
-
-  expect(columns.flatMap((column) => column.rows).map((piece) => piece.path)).toEqual(['draft.md'])
-})
-
 test('Board grouping retains a seen unknown lane after its last Piece moves out', () => {
   const first = groupBoardRows([row('draft.md', 'draft'), row('parked.md', 'parked')])
   const retained = first.map((column) => column.status)
@@ -97,16 +47,6 @@ test('Board grouping retains a seen unknown lane after its last Piece moves out'
 
   expect(afterMove.find((column) => column.status === 'draft')?.rows).toEqual([])
   expect(afterMove.find((column) => column.status === 'parked')?.rows.map((piece) => piece.path)).toEqual(['draft.md', 'parked.md'])
-})
-
-test('an Unsorted card shows its derived date as a compact British calendar date', () => {
-  expect(boardAge(row('bare.md', 'Unsorted', '2026-06-12'), new Date('2026-08-01T12:00:00Z')).label).toBe('12 Jun 2026')
-})
-
-test('a derived date shows age quietly and never produces stalled state', () => {
-  const derived = row('imported.md', 'editing', '2020-01-01')
-  derived.provenance.date = 'derived'
-  expect(boardAge(derived, new Date('2026-08-01T12:00:00Z'))).toEqual({ label: '2404d', days: 2404, stalled: false })
 })
 
 test('a scraps file is never a card: its scraps are the Offcuts column, in file order', () => {

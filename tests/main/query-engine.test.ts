@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, test } from 'bun:test'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { projectionQuerySource, serialiseQueryValues } from '../../src/shared/query-source'
 import { Workspace } from '../../src/main/workspace'
 import { collectionQueryInvalidation, evaluateCollectionQuery, parseQuery } from '../../src/main/query-engine'
 
@@ -121,8 +122,41 @@ test('sort supports the new scalar fields and keeps absent values last in both d
   expect(await titles('sort: project asc')).toEqual(['Alpha', 'Beta', 'Gamma'])
 })
 
-test('blank source is a valid Query over every Piece', () => {
-  expect(parseQuery('\n  \n')).toEqual({ ok: true, query: {} })
+test('a saved Board or Rail query reopens the same lane, including quoted status names', async () => {
+  for (const [path, status] of [
+    ['legacy.md', null], ['series/chapters/active.md', 'editing'],
+    ['series/waiting.md', 'needs, review'], ['series/hold.md', 'editor says "hold"'],
+    ['elsewhere/active.md', 'editing'],
+  ] as const) {
+    await write(path, status === null ? '# Legacy draft\n' : `---\nstatus: ${JSON.stringify(status)}\n---\n# Draft\n`)
+  }
+  await write('series/special.md', [
+    '---', 'tags:', '  - "language, style"', `  - ${JSON.stringify('editor says "hold"')}`,
+    'project: "book, one"', '---', '# Special', '',
+  ].join('\n'))
+
+  const blank = await evaluateCollectionQuery(ws, '', '\n  \n')
+  expect(blank.ok && blank.query).toEqual({})
+  expect(blank.ok && blank.rows).toHaveLength(6)
+
+  const selections = [
+    [{ dir: '', status: 'Unsorted' }, 'status: Unsorted', ['legacy.md', 'series/special.md']],
+    [{ dir: 'series', status: 'Unsorted' }, 'folder: series\nstatus: Unsorted', ['series/special.md']],
+    [{ dir: 'series/chapters', status: 'editing' }, 'folder: series/chapters\nstatus: editing', ['series/chapters/active.md']],
+    [{ dir: 'series', status: 'needs, review' }, 'folder: series\nstatus: "needs, review"', ['series/waiting.md']],
+    [{ dir: 'series', status: 'editor says "hold"' }, 'folder: series\nstatus: "editor says \\"hold\\""', ['series/hold.md']],
+  ] as const
+  for (const [selection, expectedSource, paths] of selections) {
+    const source = projectionQuerySource(selection)
+    expect(source).toBe(expectedSource)
+    const result = await evaluateCollectionQuery(ws, '', source)
+    expect(result.ok && result.rows.map(row => row.path).sort(), source).toEqual(paths)
+  }
+  const tags = serialiseQueryValues(['language, style', 'editor says "hold"'])
+  const project = serialiseQueryValues(['book, one'])
+  const result = await evaluateCollectionQuery(ws, '', `tags: ${tags}\nproject: ${project}`)
+  expect(result.ok && result.query).toMatchObject({ tags: ['language, style', 'editor says "hold"'], project: ['book, one'] })
+  expect(result.ok && result.rows.map(row => row.path)).toEqual(['series/special.md'])
 })
 
 test('invalid Query source returns its line and a human-readable message', () => {
@@ -242,17 +276,6 @@ test('folder filters are Collection-relative and agent-notes Pieces carry filesy
   const all = await evaluateCollectionQuery(ws, 'series', 'sort: title asc')
   expect(all.ok && all.rows.find((row) => row.path === 'series/agent-notes/report.md')?.agentAuthored).toBe(true)
   expect(all.ok && all.rows.find((row) => row.path === 'series/root.md')?.agentAuthored).toBe(false)
-})
-
-test('a folder filter evaluates an ordinary Index-Note folder as the Collection root', async () => {
-  await write('essays/_essays_INDEX.md', doc({ title: 'Essays', status: 'ready' }))
-  await write('essays/draft.md', doc({ title: 'Draft', status: 'editing' }))
-  await write('essays/ready.md', doc({ title: 'Ready', status: 'ready' }))
-
-  const rail = await evaluateCollectionQuery(ws, 'essays', 'status: editing')
-  const inserted = await evaluateCollectionQuery(ws, '', 'folder: essays\nstatus: editing')
-  expect(rail.ok && rail.rows.map((row) => row.path)).toEqual(['essays/draft.md'])
-  expect(inserted.ok && inserted.rows.map((row) => row.path)).toEqual(rail.ok ? rail.rows.map((row) => row.path) : [])
 })
 
 test('a folder filter opens a folder-named Folder Piece as a Collection root', async () => {
@@ -411,6 +434,58 @@ test('Board rows count each piece\'s scraps by origin and its sources from front
   expect(row('frames-and-scripts.md')).toMatchObject({ scrapCount: 1, sourceCount: 0, drawer: { scraps: [{ id: 's_four', firstWords: 'A list is a promise about order.' }], moreScraps: 0, sources: [], moreSources: 0 } })
   expect(row('tools-of-reason.md')).toMatchObject({ scrapCount: 0, sourceCount: 0 })
   expect(row('tools-of-reason.md')).not.toHaveProperty('drawer')
+})
+
+test('a Board read associates material with its own piece and credits only writing pieces as source users', async () => {
+  await write('series/a.md', [
+    '---', 'sources:', '  - research/b.md', '  - "[[A notes]]"', '  - Beyond Culture', '  - research/scan.pdf', '---',
+    '# Main draft', '', '[[A notes]] [[deep-note]] [[sub/a]] [[Beyond Culture]]',
+  ].join('\n'))
+  await write('series/sub/a.md', '# Nested draft\n\nSee [[B notes]].\n')
+  await write('series/research/a.md', '# A notes\n')
+  await write('series/research/b.md', '# B notes\n')
+  await write('series/sub/research/deep-note.md', '# Deep note\n')
+  await write('series/research/unused.md', '# Unused note\n')
+  await write('series/research.md', '# Research overview\n')
+  await write('series/loose.md', '# Loose draft\n\n[[An unresolved link]]\n')
+  await write('research/root-note.md', '# Workspace-wide research\n')
+  await write('series/research/commentary.md', '# Commentary\n\n[[Unused note]]\n')
+  await write('series/agent-notes/review.md', '# Agent review\n\n[[Unused note]]\n')
+  await write('series/scraps/a-SCRAPS.md', '## s_one\n> quoted\n\nline   two\n\n## s_two\nSecond.\n\n## s_three\n[[Unused note]]\n')
+  await write('series/sub/scraps/a-SCRAPS.md', '## s_nested\nNested only.\n')
+
+  const result = await evaluateCollectionQuery(ws, 'series', '')
+  if (!result.ok) throw new Error(result.error.message)
+  const row = (path: string) => result.rows.find(candidate => candidate.path === `series/${path}`)
+  expect(row('a.md')).toMatchObject({
+    scrapCount: 3, sourceCount: 5,
+    drawer: {
+      scraps: [{ id: 's_one', firstWords: 'quoted line two' }, { id: 's_two', firstWords: 'Second.' }],
+      moreScraps: 1,
+      sources: [
+        { path: 'series/research/b.md', title: 'B notes' },
+        { path: 'series/research/a.md', title: 'A notes' },
+      ],
+      moreSources: 3,
+    },
+  })
+  expect(row('sub/a.md')).toMatchObject({ scrapCount: 1, drawer: { scraps: [{ id: 's_nested' }], moreScraps: 0 } })
+  expect(row('research/b.md')?.usedBy).toEqual([
+    { path: 'series/a.md', title: 'Main draft' },
+    { path: 'series/sub/a.md', title: 'Nested draft' },
+  ])
+  expect(row('research/a.md')?.usedBy).toEqual([{ path: 'series/a.md', title: 'Main draft' }])
+  expect(row('sub/research/deep-note.md')).toMatchObject({
+    material: 'research', usedBy: [{ path: 'series/a.md', title: 'Main draft' }],
+  })
+  expect(row('research/unused.md')?.usedBy).toEqual([])
+  expect(row('research.md')?.material).toBeUndefined()
+  expect(row('loose.md')).toMatchObject({ scrapCount: 0, sourceCount: 0 })
+  expect(row('loose.md')).not.toHaveProperty('drawer')
+  const workspace = await evaluateCollectionQuery(ws, '', '')
+  expect(workspace.ok && workspace.rows.find(row => row.path === 'research/root-note.md')).toMatchObject({
+    material: 'research', usedBy: [],
+  })
 })
 
 test('material counts need no disk read beyond the pieces the query already reads', async () => {

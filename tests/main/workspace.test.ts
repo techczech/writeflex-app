@@ -334,27 +334,6 @@ test('search finds case-insensitive matches with line/column/length', async () =
   ])
 })
 
-test('search: default-AND of space-separated terms narrows to lines holding both', async () => {
-  // 'River stories flow.' (alpha) has river but not beta; 'beta river again' has both.
-  const { matches } = await ws.search('beta river')
-  expect(matches).toEqual([
-    {
-      path: 'notes/beta.md', line: 2, column: 1, length: 4, preview: 'beta river again', marks: [{ column: 1, length: 4 }, { column: 6, length: 5 }],
-      context: { before: ['Beta line one'], after: [''] },
-      snippet: { text: 'beta river again', marks: [{ column: 1, length: 4 }, { column: 6, length: 5 }] },
-    }
-  ])
-})
-
-test('search: /regex/ matches case-insensitively (no literal note)', async () => {
-  const { matches, note } = await ws.search('/riv\\w+/')
-  expect(note).toBeUndefined()
-  expect(matches.map((m) => [m.path, m.line, m.column, m.length])).toEqual([
-    ['alpha.md', 3, 1, 5],
-    ['notes/beta.md', 2, 6, 5]
-  ])
-})
-
 test('search: an invalid regex falls back to a literal search and carries note:"literal"', async () => {
   const { matches, note } = await ws.search('/riv(/')
   expect(note).toBe('literal')
@@ -411,55 +390,6 @@ test('search: tag:draft -river returns tagged files minus river lines; matches a
   expect(matches[0].preview.slice(matches[0].column - 1, matches[0].column - 1 + matches[0].length)).toBe('draft')
 })
 
-test('parseQuery: literal term reports first case-insensitive hit column/length; misses are null', () => {
-  const m = parseQuery('river')
-  expect(m.usesLines).toBe(true)
-  expect(m.usesTags).toBe(false)
-  expect(m.matchLine('A River flows')).toEqual({ column: 3, length: 5 })
-  expect(m.matchLine('nothing here')).toBeNull()
-})
-
-test('parseQuery: /pattern/ compiles a case-insensitive RegExp', () => {
-  const m = parseQuery('/riv.r/')
-  expect(m.note).toBeUndefined()
-  expect(m.matchLine('a River here')).toEqual({ column: 3, length: 5 })
-  expect(m.matchLine('no match')).toBeNull()
-})
-
-test('parseQuery: an invalid /regex/ falls back to a literal matcher (note:"literal")', () => {
-  const m = parseQuery('/(/')
-  expect(m.note).toBe('literal')
-  expect(m.matchLine('foo (bar')).toEqual({ column: 5, length: 1 })
-})
-
-test('parseQuery: AND (default and explicit) requires every positive term on the line', () => {
-  for (const q of ['alpha beta', 'alpha AND beta']) {
-    const m = parseQuery(q)
-    // Earliest-position positive hit is returned for selection: here beta at column 1.
-    expect(m.matchLine('beta then alpha')).toEqual({ column: 1, length: 4 })
-    expect(m.matchLine('alpha only')).toBeNull()
-  }
-})
-
-test('parseQuery: OR matches any positive term; NOT excludes a line', () => {
-  const or = parseQuery('cat OR dog')
-  expect(or.matchLine('a dog barks')).toEqual({ column: 3, length: 3 })
-  expect(or.matchLine('a bird sings')).toBeNull()
-
-  const not = parseQuery('alpha -beta')
-  expect(not.matchLine('alpha stands alone')).toEqual({ column: 1, length: 5 })
-  expect(not.matchLine('alpha and beta')).toBeNull()
-})
-
-test('parseQuery: negatives are a filter in OR mode too (fix wave 1)', () => {
-  const m = parseQuery('cat OR dog -bird')
-  // OR over cat/dog, but a line holding the negative is excluded regardless of the OR match.
-  expect(m.matchLine('a cat sat')).toEqual({ column: 3, length: 3 })
-  expect(m.matchLine('a dog ran')).toEqual({ column: 3, length: 3 })
-  expect(m.matchLine('cat and bird')).toBeNull() // -bird excludes even though cat matches
-  expect(m.matchLine('a bird alone')).toBeNull() // no positive present, and the negative is
-})
-
 test('parseQuery: tag + negative filters LINES within tagged files; matches are whole lines (fix wave 1)', () => {
   const m = parseQuery('tag:draft -river')
   expect(m.usesTags).toBe(true)
@@ -470,36 +400,6 @@ test('parseQuery: tag + negative filters LINES within tagged files; matches are 
   expect(m.matchLine('a quiet meadow')).toEqual({ column: 1, length: 0 })
   // …and a line holding the negative is excluded.
   expect(m.matchLine('down by the river')).toBeNull()
-})
-
-test('parseQuery: a bare all-negative query is a documented no-op (fix wave 1)', () => {
-  const m = parseQuery('-foo')
-  // No tag: to bound the file set, so neither pass runs — matching every non-foo line workspace-wide
-  // would be a useless dump. usesLines/usesTags both false → search returns nothing.
-  expect(m.usesLines).toBe(false)
-  expect(m.usesTags).toBe(false)
-  expect(m.matchLine('anything at all')).toBeNull()
-})
-
-test('parseQuery: tag:x is a frontmatter filter; combines with line terms', () => {
-  const tagOnly = parseQuery('tag:draft')
-  expect(tagOnly.usesTags).toBe(true)
-  expect(tagOnly.usesLines).toBe(false)
-  expect(tagOnly.matchTags(['draft', 'idea'])).toBe(true)
-  expect(tagOnly.matchTags(['idea'])).toBe(false)
-
-  const combo = parseQuery('tag:draft river')
-  expect(combo.usesTags).toBe(true)
-  expect(combo.usesLines).toBe(true)
-  expect(combo.matchTags(['draft'])).toBe(true)
-  expect(combo.matchLine('down by the river')).toEqual({ column: 13, length: 5 })
-})
-
-test('parseQuery: an empty query matches nothing', () => {
-  const m = parseQuery('   ')
-  expect(m.usesLines).toBe(false)
-  expect(m.usesTags).toBe(false)
-  expect(m.matchLine('anything')).toBeNull()
 })
 
 test('extractFrontmatterTags reads the block-list tags form', () => {

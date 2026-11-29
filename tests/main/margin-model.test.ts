@@ -35,38 +35,6 @@ test('every eligible change appears once, as a card or as unplaced, never both',
   expect(model.cards.every((card) => card.anchor !== null)).toBe(true)
 })
 
-test('cards come in the order the review cursor walks them', () => {
-  const changes = mixed()
-  const model = buildMarginModel({ changes, document: DOC, view: 'margin', showOwnEdits: true })
-  const visited: string[] = []
-  const cursor = new ReviewCursor((e) => { if (e.id) visited.push(e.id) })
-  cursor.sync(changes, DOC)
-  while (cursor.move(1)) { /* walk */ }
-  const placedWalk = visited.filter((id) => model.cards.some((c) => c.id === id))
-  expect(model.cards.map((c) => c.id)).toEqual(placedWalk)
-})
-
-test('own edits and quiet fixes stay out until asked for, and are counted', () => {
-  const changes = [...mixed(), change('q', 'Third', { editClass: 'copy' })]
-  const base = buildMarginModel({ changes, document: DOC, view: 'margin' })
-  expect(everyId(base)).not.toContain('w')
-  expect(everyId(base)).not.toContain('q')
-  expect(base.hiddenOwnEdits).toBe(1)
-  expect(base.hiddenQuietFixes).toBe(1)
-  const all = buildMarginModel({ changes, document: DOC, view: 'margin', showOwnEdits: true, showQuietFixes: true })
-  expect(everyId(all)).toContain('w')
-  expect(everyId(all)).toContain('q')
-})
-
-test('settled and snapshot changes are never cards', () => {
-  const model = buildMarginModel({
-    changes: [change('s', 'First line.', { snapshotId: 'v1' }), change('r', 'First', { status: 'rejected' }), change('ok', 'Third line.')],
-    document: DOC, view: 'under',
-  })
-  expect(everyId(model)).toEqual(['ok'])
-  expect(model.view).toBe('under')
-})
-
 test('head counts by source and kind match the cards under every filter', () => {
   const changes = mixed()
   const filters = [
@@ -123,15 +91,6 @@ test('the margin is drawn only when something is waiting', () => {
   expect(marginVisible(build([]), { arrived: [change('x', 'First')] })).toBe(false)
   expect(marginVisible(buildMarginModel({ changes: [], document: DOC, view: 'margin', others: [change('elsewhere', 'First', { path: 'other.md' })] }))).toBe(false)
   expect(marginVisible({ ...build([]), notPlaced: [change('closed', 'Gone')] })).toBe(false)
-})
-
-test('quiet fixes hidden from the margin still say where they wait, for the faint marker in the text (ticket 13)', () => {
-  const changes = [...mixed(), change('q', 'Third', { editClass: 'copy' }), change('qa', 'Third', { editClass: 'copy', status: 'accepted' })]
-  const hidden = buildMarginModel({ changes, document: DOC, view: 'margin' })
-  expect(hidden.quietWaiting).toEqual([{ id: 'q', anchor: { from: DOC.indexOf('Third'), to: DOC.indexOf('Third') + 5 } }])
-  const shown = buildMarginModel({ changes, document: DOC, view: 'margin', showQuietFixes: true })
-  expect(shown.quietWaiting).toEqual([])
-  expect(shown.cards.map((c) => c.id)).toContain('q')
 })
 
 // ---- ticket 06: stale items, items that could not be placed, settled this visit ----

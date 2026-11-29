@@ -84,6 +84,8 @@ export type PendingLoad = {
   citationBaseLink: string
   document: ReadingRoomDocument
   index: number
+  jump: string | null
+  started: boolean
   token: number
   viewState: Record<string, unknown> | null
 }

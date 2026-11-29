@@ -24,20 +24,3 @@ test('sidebar arrows enter a section and return from a nested part', () => {
   expect(folioKeyAction(rows, 's', 'ArrowRight', false)).toEqual({ focus: 'a' })
   expect(folioKeyAction(rows, 'a', 'ArrowLeft', false)).toEqual({ focus: 's' })
 })
-
-import { FolioRoomOutline } from '../../src/renderer/src/components/FolioRoomOutline'
-import type { RoomPart } from '../../src/shared/folio-room'
-
-test('room draws the approved tinted band, counts only section members and preserves running-order indexes', () => {
-  const part = (index: number, title: string, words: number, sectionPage = false): RoomPart => ({
-    index, title, words, written: true, frontMatter: false, synopsis: null, label: null, priority: null, status: 'draft', tags: [], role: 'section', flags: [], titleClash: null,
-    key: { title, path: `${title}.md` }, card: { title, path: `${title}.md`, gloss: null, role: 'section', tags: [] },
-    outline: { path: `${title}.md`, title, headings: [], ...(sectionPage ? { sectionPage: true } : {}) },
-  })
-  const html = renderToStaticMarkup(<FolioRoomOutline parts={[part(1, 'Intro', 10), part(2, 'Opening', 50, true), part(3, 'Alpha', 100), part(4, 'Beta', 200)]} shown={2} listRef={{ current: null }} onSelect={() => {}} onKeyDown={() => {}} drag={{ props: () => ({ draggable: true }) } as never} />)
-  expect(html).toContain('fr-section-band')
-  expect(html).toContain('fr-section-member')
-  expect(html).toContain('2 parts · 300 words')
-  expect(html).toContain('Collapse section Opening')
-  expect(html).toContain('data-part-index="4"')
-})

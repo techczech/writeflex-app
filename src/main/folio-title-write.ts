@@ -26,7 +26,7 @@ export const TITLE_PASSTHROUGH = new Set<PropertyKey>([
   'withWriteReceipts', 'recordingOperationWrites', 'outsideCallRecords', 'changedSinceRead', 'receiptFor', 'receiptForOwnRoute',
   'recordOwnWrite', 'forgetOwnWrites', 'wasRecentlyWrittenByApp', 'announceWriteNotice',
   'saveImage', 'prepareAreaImage', 'saveNamedImage', 'createFile', 'duplicateFile', 'removeFileOverRead', 'setAsideBackupRecord',
-  'moveToTrash', 'createFolder', 'renameFolder', 'renameFile', 'writeAppStoreFile',
+  'moveToTrash', 'createFolder', 'renameFolder', 'renameFile', 'writeAppStoreFile', 'activateFolioDeclaration',
 ])
 export const TITLE_BLOCKED = new Set<PropertyKey>(['constructor', 'session'])
 export function unclassifiedTitleWorkspaceMembers(instance?: Workspace): PropertyKey[] {

@@ -97,6 +97,10 @@ export function documentOnlyView(ws: Workspace): DocumentOnlyView {
         throw refusal
       }
     },
+    async activateFolioDeclaration(dir: string) {
+      if (dir !== '') judge(dir, 'folder')
+      return real(() => ws.activateFolioDeclaration(dir))
+    },
     async saveFile(path: string, content: string, options: SaveFileOptions = {}) {
       judge(path)
       return real(() => ws.saveFile(path, content, { ...options, documentOnly: true }))

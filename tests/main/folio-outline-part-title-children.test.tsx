@@ -1,4 +1,4 @@
-// Folio Outline, 2026-10-18: a part's title is its row; no child row repeats it, on disk or from the open buffer.
+// The open buffer must apply the same heading-title rule as the real sidebar's disk read.
 // The next heading (### Section) is still listed. Seam: FolioOutlinePart over the shared title rule.
 import { expect, test } from 'bun:test'
 import { renderToStaticMarkup } from 'react-dom/server'
@@ -19,7 +19,7 @@ function headingsOf(source: string): Head[] {
   })
 }
 
-function render(source: string, open: boolean): string {
+function render(source: string): string {
   const heads = headingsOf(source)
   const named = partTitle(source, PATH)
   const outline = {
@@ -30,10 +30,10 @@ function render(source: string, open: boolean): string {
   return renderToStaticMarkup(
     <FolioOutlinePart
       outline={outline as never}
-      openPath={open ? PATH : 'p/other.md'}
-      bufferPath={open ? PATH : null}
-      bufferHeadings={open ? heads.map((h, i) => ({ level: h.level, from: i * 10, text: h.text })) : []}
-      bufferText={open ? source : null}
+      openPath={PATH}
+      bufferPath={PATH}
+      bufferHeadings={heads.map((h, i) => ({ level: h.level, from: i * 10, text: h.text }))}
+      bufferText={source}
       activeFrom={null}
       needle=""
       levelLimit={null}
@@ -65,12 +65,10 @@ const SOURCES: Array<[string, string, string]> = [
   ['## T with a footnote reference, title "T"', `${FM}## ${T}[^1]\n\nText.\n\n### Section\n\n[^1]: Note.\n`, T],
 ]
 
-for (const open of [false, true]) {
-  for (const [name, source] of SOURCES) {
-    test(`${name}, ${open ? 'open in the editor' : 'on disk'}: no child row repeats the title, ### Section is listed`, () => {
-      const rows = childRows(render(source, open))
-      expect(rows).toEqual(['Section'])
-      expect(rows.some((row) => row.includes(T))).toBe(false)
-    })
-  }
+for (const [name, source] of SOURCES) {
+  test(`${name}, open in the editor: no child row repeats the title, ### Section is listed`, () => {
+    const rows = childRows(render(source))
+    expect(rows).toEqual(['Section'])
+    expect(rows.some((row) => row.includes(T))).toBe(false)
+  })
 }

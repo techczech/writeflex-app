@@ -14,7 +14,7 @@ import { registerFolioRoomIpc } from '../../src/main/folio-room-ipc'
 import { SettingsStore } from '../../src/main/settings'
 import { Workspace } from '../../src/main/workspace'
 import {
-  DEFAULT_ROOM_STATE, labelSlug, mergeRoomState, metaLine, readLabelVocabulary, readRoomState, resolveSelection, shownSelection, titleClashes,
+  DEFAULT_ROOM_STATE, mergeRoomState, metaLine, readRoomState, resolveSelection, shownSelection, titleClashes,
 } from '../../src/shared/folio-room'
 import {
   READ_ONLY_FIXTURES, clashFolio, formsFolio, indexOnlyFolio, labelsFolio, largeFolio, manifestOnlyFolio, mixedFolio, noRunningOrderFolio, pangramFolio,
@@ -161,15 +161,37 @@ test('F-LABELS: the duplicate slug is reported, not rewritten; a stray #label-x 
   expect(await readFile(join(root, built.indexPath!), 'utf8')).toBe(before)
 })
 
-test('label vocabulary: block and inline lists, quotes, BOM, CRLF; palette slot by position wraps at eight; slugs fold case and punctuation', () => {
-  expect(readLabelVocabulary('---\r\nlabels: ["A b", \'C\']\r\n---\r\n').labels.map((label) => label.slug)).toEqual(['a-b', 'c'])
-  expect(readLabelVocabulary('﻿---\nlabels:\n  - One\n  - "Two"\n\n  - Three\ntitle: x\n---\n').labels.map((label) => label.name)).toEqual(['One', 'Two', 'Three'])
-  const nine = Array.from({ length: 9 }, (_, at) => `  - L${at}`).join('\n')
-  expect(readLabelVocabulary(`---\nlabels:\n${nine}\n---\n`).labels.map((label) => label.colour)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 1])
-  expect(readLabelVocabulary('# no frontmatter\nlabels:\n - x\n').labels).toEqual([])
-  expect(readLabelVocabulary(null).labels).toEqual([])
-  expect(labelSlug('  Check—Fact! ')).toBe('check-fact')
-  expect(labelSlug('!!!')).toBeNull()
+test('the Folio Room uses the Index Note’s label names, slugs and palette order', async () => {
+  const cases = [
+    {
+      frontmatter: [
+        '\ufeff---', String.raw`labels: ["A b", 'C', "D \" # e", 'F''', "Check—Fact!"] # comment`, '---',
+      ].join('\r\n'),
+      names: ['A b', 'C', 'D " # e', "F'", 'Check—Fact!'],
+      slugs: ['a-b', 'c', 'd-e', 'f', 'check-fact'],
+    },
+    {
+      frontmatter: [
+        '---', 'labels: # vocabulary', '  - Frame # comment', '  - "Check # fact" # comment',
+        String.raw`  - "Quote \" # retained" # comment`, "  - 'It''s # fine' # comment", '',
+        '  - Plain', '  - Two', '  - Three', '  - Four', '  - Five', '  - "!!!"', 'title: Book', '---',
+      ].join('\n'),
+      names: ['Frame', 'Check # fact', 'Quote " # retained', "It's # fine", 'Plain', 'Two', 'Three', 'Four', 'Five'],
+      slugs: ['frame', 'check-fact', 'quote-retained', 'it-s-fine', 'plain', 'two', 'three', 'four', 'five'],
+    },
+    { frontmatter: '# No front matter\nlabels:\n - Frame\n', names: [], slugs: [] },
+  ]
+  for (const [i, { frontmatter, names, slugs }] of cases.entries()) {
+    const dir = `labels-${i}`
+    const source = `${frontmatter}\n## Running order\n\n- [[Part]] #label-${slugs[0] ?? 'frame'}\n`
+    await Bun.write(join(root, dir, `_${dir}_INDEX.md`), source)
+    const room = (await readFolioRoom(ws, dir))!
+    expect(room.labels.map(label => label.name)).toEqual(names)
+    expect(room.labels.map(label => label.slug)).toEqual(slugs)
+    expect(room.labels.map(label => label.colour)).toEqual(names.map((_, index) => index % 8 + 1))
+    expect(room.parts[0].label?.name ?? null).toBe(names[0] ?? null)
+    expect(room.parts[0].tags).toEqual(names.length ? [] : ['label-frame'])
+  }
 })
 
 test('selection identity is the Plan key, re-resolved after a change; a key that no longer names a part falls back to the first part', () => {
@@ -180,18 +202,6 @@ test('selection identity is the Plan key, re-resolved after a change; a key that
   expect(resolveSelection(parts, { title: 'B', path: 'b.md' })).toBeNull()
   expect(shownSelection(parts, { title: 'gone', path: null })).toBe(0)
   expect(shownSelection([], null)).toBeNull()
-})
-
-test('room state: an unknown stored view and malformed values, fall back to the default', () => {
-  expect(readRoomState({ view: 'unknown', selected: { title: 'A', path: null } })).toEqual({ view: 'outline', selected: { title: 'A', path: null }, surface: 'room', split: false })
-  expect(readRoomState({ surface: 'page' }).surface).toBe('page')
-  expect(readRoomState({ surface: 'nope' }).surface).toBe('room')
-  // A patch lays over the stored state; a malformed field keeps the stored value.
-  expect(mergeRoomState({ view: 'cards', selected: { title: 'A', path: null }, surface: 'room' }, { surface: 'page', view: 'bogus' })).toEqual({ view: 'cards', selected: { title: 'A', path: null }, surface: 'page' })
-  expect(mergeRoomState(DEFAULT_ROOM_STATE, 'x')).toEqual(DEFAULT_ROOM_STATE)
-  expect(readRoomState({ view: 'outline', selected: { title: 3 } })).toEqual(DEFAULT_ROOM_STATE)
-  expect(readRoomState('x')).toEqual(DEFAULT_ROOM_STATE)
-  expect(readRoomState(null)).toEqual(DEFAULT_ROOM_STATE)
 })
 
 test('T-READONLY: opening each fixture in its own workspace leaves every byte and every file as it was', async () => {
@@ -252,32 +262,6 @@ test('a Folio whose folder is the workspace itself lists its Research and Notes 
   const binder = await folioBinder(ws, '')
   expect(binder.research.map((item) => item.path)).toEqual(['research/one.md'])
   expect(binder.notes.map((item) => item.path)).toEqual(['notes/two.md'])
-})
-
-test('a patch with a malformed field keeps that field’s stored value; a well-formed field still applies', () => {
-  const stored = { view: 'cards' as const, selected: { title: 'Details', path: 'a/b.md' }, surface: 'page' as const }
-  expect(mergeRoomState(stored, { selected: 42 })).toEqual(stored)
-  expect(mergeRoomState(stored, { selected: { title: 3 } })).toEqual(stored)
-  expect(mergeRoomState(stored, { view: 'nonsense', surface: 'elsewhere' })).toEqual(stored)
-  expect(mergeRoomState(stored, { selected: null, surface: 'room' })).toEqual({ ...stored, selected: null, surface: 'room' })
-})
-
-test('label vocabulary: a YAML comment after a name is not part of the name (D-LBL-1/2), in block and inline lists', async () => {
-  const block = readLabelVocabulary('---\nlabels: # the vocabulary\n  - Frame # explanatory comment\n  - "Check # fact" # kept inside quotes\n  - Plain\n---\n')
-  expect(block.labels.map((label) => [label.name, label.slug])).toEqual([['Frame', 'frame'], ['Check # fact', 'check-fact'], ['Plain', 'plain']])
-  expect(readLabelVocabulary('---\nlabels: [Frame, Plain] # why\n---\n').labels.map((label) => label.slug)).toEqual(['frame', 'plain'])
-  await Bun.write(join(root, 'cmt/_cmt_INDEX.md'), '---\nlabels:\n  - Frame # explanatory comment\n---\n\n# Cmt\n\n## Running order\n\n- [[One]] #label-frame\n')
-  const room = (await readFolioRoom(ws, 'cmt'))!
-  expect(room.parts[0].label?.name).toBe('Frame')
-  expect(room.parts[0].tags).toEqual([])
-})
-
-test('label vocabulary: YAML quote escapes do not end the quote early (backslash in "...", doubled quote in \'...\')', () => {
-  const double = readLabelVocabulary('---\nlabels:\n  - "Check \\" # fact" # note\n---\n')
-  expect(double.labels.map((label) => [label.name, label.slug])).toEqual([['Check " # fact', 'check-fact']])
-  const single = readLabelVocabulary("---\nlabels:\n  - 'It''s # fine' # note\n---\n")
-  expect(single.labels.map((label) => [label.name, label.slug])).toEqual([["It's # fine", 'it-s-fine']])
-  expect(readLabelVocabulary('---\nlabels: ["A \\" # b", \'C\'\'\'] # why\n---\n').labels.map((label) => label.slug)).toEqual(['a-b', 'c'])
 })
 
 test('no production source reads a test switch for which face a Folio opens on', async () => {

@@ -105,7 +105,7 @@ export const FOLIO_READERS: ReadonlySet<PropertyKey> = new Set<PropertyKey>([
  *  but three asks first: refusing it is what stops a Workspace method taken from the class and run on the view. */
 export const FOLIO_BLOCKED: ReadonlySet<PropertyKey> = new Set<PropertyKey>([
   'saveFileOverRead', 'saveEditorText', 'saveImage', 'prepareAreaImage', 'saveNamedImage', 'duplicateFile', 'moveToTrash',
-  'createFolder', 'renameFolder', 'renameFile', 'receiptForOwnRoute', 'writeAppStoreFile',
+  'createFolder', 'renameFolder', 'renameFile', 'receiptForOwnRoute', 'writeAppStoreFile', 'activateFolioDeclaration',
   'constructor', 'assertWritable',
 ])
 

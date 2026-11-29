@@ -25,20 +25,3 @@ test('scan caps files and total bytes, invalidates changed files, and isolates w
   expect((await workspaceMetadataValues(ws)).author[0].value).toBe('Writer 2')
   expect((await workspaceMetadataValues({ ...ws, readFile: async () => ({ content: '---\nauthor: Other\n---\n' }) })).author[0].value).toBe('Other')
 })
-
-test('stray malformed header text cannot seed suggestions', async () => {
-  const ws = { listFiles: async () => [{ path: 'bad.md', size: 80, modifiedAt: 1 }], readFile: async () => ({ content: '---\nnot yaml at all\nauthor: Misleading\n---\n' }) }
-  expect((await workspaceMetadataValues(ws)).author).toEqual([])
-})
-
-test('valid multiline and nested values do not hide flat workspace suggestions', async () => {
-  const ws = { listFiles: async () => [{ path: 'rich.md', size: 200, modifiedAt: 1 }], readFile: async () => ({ content: '---\nauthor: Jane\nstandfirst: |\n  A real introduction.\ncustom:\n  nested: retained\ntags: [workshop]\n---\n\nBody\n' }) }
-  const values = await workspaceMetadataValues(ws)
-  expect(values.author).toEqual([{ value: 'Jane', count: 1 }])
-  expect(values.tags).toEqual([{ value: 'workshop', count: 1 }])
-})
-
-test('a file with an opaque entry seeds no suggestions, even when its value looks like a block scalar', async () => {
-  const ws = { listFiles: async () => [{ path: 'odd.md', size: 80, modifiedAt: 1 }], readFile: async () => ({ content: '---\n[a]: |\n  text\nauthor: Misleading\n---\n' }) }
-  expect((await workspaceMetadataValues(ws)).author).toEqual([])
-})

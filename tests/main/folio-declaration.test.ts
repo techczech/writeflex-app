@@ -1009,6 +1009,43 @@ test('r6 failed CLI Make does not clear the set-aside note before its manifest c
   await expect(make.run({ workspace: ws, write: { session: { create: async () => { throw new Error('Manifest commit refused') } } } } as never, { folder: 'book/ch' })).rejects.toThrow('Manifest commit refused')
   expect(folioDeclaration(new Workspace(root), 'book/ch').isFolio).toBe(false)
 })
+test('agent Make clears a set-aside declaration only after its guarded manifest save', async () => {
+  const { root, ws } = await fixture({ '_book_INDEX.md': running })
+  const dir = 'book/ch'
+  await mkdir(join(root, dir))
+  await writeFile(join(root, dir, '_ch_INDEX.md'), '# Cover\n')
+  await ws.saveEditorText('book/ch/_ch_INDEX.md', running, { kind: 'disk', text: '# Cover\n' })
+  await turnBackIntoCollection(ws, 'book')
+  const store = join(root, '.writeflex/folio-declarations-set-aside.json')
+  const before = await readFile(store)
+
+  const { documentOnlyView } = await import('../../src/main/document-only-workspace')
+  const { documentSaveSeams } = await import('../../src/main/guarded-document-write')
+  const { withFolioTitleIdentity } = await import('../../src/main/folio-title-write')
+  const { buildWriteFlexManifest } = await import('../../src/main/capabilities')
+  const create = buildWriteFlexManifest(documentOnlyView(withFolioTitleIdentity(ws)).workspace).capabilities.find(c => c.name === 'folio.create_manifest')!
+  const paths = await create.touchedPaths!({ dir })
+  expect(paths).toContain(store)
+  const ctx = { resolvedTouchedPaths: paths } as never
+  documentSaveSeams.afterStage = async (path) => {
+    if (path === 'book/ch/_report-structure.json') throw new Error('Manifest commit refused')
+  }
+  try {
+    const refused = await create.execute({ dir }, ctx)
+    expect(refused).toMatchObject({ isError: true, text: 'Manifest commit refused' })
+    expect(await readFile(store)).toEqual(before)
+    expect(folioDeclaration(ws, dir).isFolio).toBe(false)
+  } finally {
+    delete documentSaveSeams.afterStage
+  }
+
+  const created = await create.execute({ dir }, ctx)
+  expect(created.isError).toBeUndefined()
+  expect(folioDeclaration(ws, dir)).toMatchObject({ isFolio: true, manifest: true })
+  expect(JSON.parse(await readFile(store, 'utf8'))).toEqual([])
+  expect(await readFile(join(root, dir, '_ch_INDEX.md'), 'utf8')).toBe(running)
+})
+
 test('r6 moving a legacy nested Folio deeper inside the same outer Folio creates no new overlap', async () => {
   const { root, ws } = await fixture({ '_report-structure.json': manifest })
   await mkdir(join(root, 'book/ch'))
