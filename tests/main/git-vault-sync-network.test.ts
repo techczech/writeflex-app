@@ -4,8 +4,10 @@
 import { test, expect } from 'bun:test'
 import { writeFile, chmod } from 'node:fs/promises'
 import { join } from 'node:path'
-import { fixture, tree, snapshot, text } from './git-vault-sync-fixture'
+import { fixtureForFile, tree, snapshot, text } from './git-vault-sync-fixture'
 import { testWithSafeSyncGit, testWithSafeSyncGitAndGitleaks } from './git-sync-prerequisites'
+
+const fixture = fixtureForFile()
 
 const timeout = 60_000
 

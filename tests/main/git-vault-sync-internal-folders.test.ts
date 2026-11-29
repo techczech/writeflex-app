@@ -15,8 +15,10 @@ import { readSnapshotBytes } from '../../src/main/cli/history-store'
 import { completedFolioSaveIds } from '../../src/main/folio-save-commit'
 import { VaultStore } from '../../src/main/vault-store'
 import { newRequestId, idOfFileName } from '../../src/main/cli/request-format'
-import { fixture, tree, snapshot, text, seed, running, addChange, hash } from './git-vault-sync-fixture'
+import { fixtureForFile, tree, snapshot, text, seed, running, addChange, hash } from './git-vault-sync-fixture'
 import { testWithSafeSyncGitAndGitleaks } from './git-sync-prerequisites'
+
+const fixture = fixtureForFile()
 
 const limit = 120_000
 

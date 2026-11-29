@@ -9,8 +9,10 @@ import { createGitVaultSync } from '../../src/main/git-vault-sync'
 import { SettingsStore } from '../../src/main/settings'
 import { ChangeStore } from '../../src/main/changes'
 import { Workspace } from '../../src/main/workspace'
-import { fixture, tree, snapshot, text, seed, running, addChange } from './git-vault-sync-fixture'
+import { fixtureForFile, tree, snapshot, text, seed, running, addChange } from './git-vault-sync-fixture'
 import { testWithSafeSyncGitAndGitleaks } from './git-sync-prerequisites'
+
+const fixture = fixtureForFile()
 
 const timeout = 60_000
 const limit = 120_000

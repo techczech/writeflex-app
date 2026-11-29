@@ -1,4 +1,5 @@
-import { afterEach, beforeEach, expect, test } from 'bun:test'
+import { afterEach, beforeEach, expect, spyOn, test } from 'bun:test'
+import * as fs from 'node:fs/promises'
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -11,7 +12,8 @@ import {
   parseSkillProposeEditInput,
 } from '../../src/main/skills'
 import { ThreadIndex, ThreadManager } from '../../src/main/threads'
-import { Workspace } from '../../src/main/workspace'
+import { fingerprintOf } from '../../src/main/guarded-document-read'
+import { atomicWriteSeams, Workspace } from '../../src/main/workspace'
 import { resolveWorkspaceRoot } from '../../src/main/root-resolution'
 
 let workspaceRoot: string
@@ -103,7 +105,8 @@ test('proposes a complete fenced SKILL.md from the current file and request, the
 
   const result = await harness.manager.proposeSkillEdit('copy-edit', 'Never split my long sentences.')
 
-  expect(result).toEqual({ current: currentSkill, proposed })
+  const source = join(userDataDir, 'skills', 'copy-edit', 'SKILL.md')
+  expect(result).toEqual({ source, current: currentSkill, fingerprint: fingerprintOf(currentSkill), proposed })
   expect(harness.prompts).toHaveLength(1)
   expect(harness.prompts[0]).toContain(currentSkill)
   expect(harness.prompts[0]).toContain('Never split my long sentences.')
@@ -262,7 +265,8 @@ test('applyEdit snapshots once, atomically replaces SKILL.md, and reloads the ne
   const skills = await registry()
   const proposed = currentSkill.replace("Keep the writer's voice.", 'Keep long sentences intact.')
 
-  const applied = await skills.applyEdit('copy-edit', proposed)
+  const { source } = await skills.resolveOpenForEditing('copy-edit')
+  const applied = await applyFrom(skills, source, currentSkill, proposed)
 
   expect(await readFile(applied.source, 'utf8')).toBe(proposed)
   expect(await readFile(applied.backup, 'utf8')).toBe(currentSkill)
@@ -307,7 +311,9 @@ test('flat registered skill files can be applied and opened safely', async () =>
   const flatProposed = flatCurrent.replace("Keep the writer's voice.", 'Keep every deliberate pause.')
   await writeFile(flatSource, flatCurrent)
 
-  const applied = await skills.applyEdit('flat-edit', flatProposed)
+  const applied = await skills.applyEdit('flat-edit', flatProposed, {
+    source: flatSource, current: flatCurrent, fingerprint: fingerprintOf(flatCurrent),
+  })
   const target = await skills.resolveOpenForEditing('flat-edit')
 
   expect(applied.source).toBe(flatSource)
@@ -320,7 +326,7 @@ test('an empty apply payload fails before creating a backup or changing the sour
   const skills = await registry()
   const source = join(userDataDir, 'skills', 'copy-edit', 'SKILL.md')
 
-  await expect(skills.applyEdit('copy-edit', '')).rejects.toThrow(/content/i)
+  await expect(applyFrom(skills, source, currentSkill, '')).rejects.toThrow(/content/i)
 
   expect(await readFile(source, 'utf8')).toBe(currentSkill)
   expect((await readdir(dirname(source))).filter((name) => name.startsWith('SKILL.md.bak-'))).toEqual([])
@@ -331,20 +337,141 @@ test('IPC skill payload guards reject malformed objects and empty strings', () =
   expect(() => parseSkillProposeEditInput({ name: 'copy-edit', request: '   ' })).toThrow(/propose-edit payload/i)
   expect(() => parseSkillApplyEditInput({ name: '', content: currentSkill })).toThrow(/apply-edit payload/i)
   expect(() => parseSkillApplyEditInput({ name: 'copy-edit', content: '' })).toThrow(/apply-edit payload/i)
+  expect(() => parseSkillApplyEditInput({ name: 'copy-edit', content: currentSkill })).toThrow(/current file version/i)
   expect(() => parseSkillOpenForEditingInput({ name: 42 })).toThrow(/open-for-editing payload/i)
 })
 
-test('overlapping applies serialise by source so the second backup contains the first edit', async () => {
+const staleSkill = /skill file changed.*fresh diff/i
+
+function applyFrom(skills: SkillsRegistry, source: string, current: string, content: string) {
+  return skills.applyEdit('copy-edit', content, { source, current, fingerprint: fingerprintOf(current) })
+}
+
+function backupNames(source: string) {
+  return readdir(dirname(source)).then((names) => names.filter((name) => name.startsWith('SKILL.md.bak-')))
+}
+
+function atStagedSkillWrite(source: string, action: () => Promise<void>) {
+  const rename = fs.rename
+  // Reach the staging boundary on main's original writer and on the shared writer after the fix.
+  const renameSpy = spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+    if (to === source && String(from).endsWith('.tmp')) await action()
+    return rename(from, to)
+  })
+  atomicWriteSeams.afterStage = async (path) => { if (path === source) await action() }
+  return () => {
+    renameSpy.mockRestore()
+    delete atomicWriteSeams.afterStage
+  }
+}
+
+for (const when of ['before Apply', 'after staging'] as const) {
+  test(`preserves exact newer skill bytes ${when} and applies a fresh diff`, async () => {
+    const skills = await registry()
+    const { source } = await skills.resolveOpenForEditing('copy-edit')
+    const original = `\uFEFF${currentSkill.replaceAll('\n', '\r\n')}`
+    const proposed = original.replace("Keep the writer's voice.", 'Keep the proposed voice.')
+    const newer = original + 'Čerstvý ruční zápis.\r\n'
+    const oldBackup = `${source}.bak-1`
+    await writeFile(source, original)
+    await writeFile(oldBackup, 'An earlier backup.\n')
+
+    const arrived = Promise.withResolvers<void>()
+    const resume = Promise.withResolvers<void>()
+    const stopObserving = when === 'after staging'
+      ? atStagedSkillWrite(source, async () => { arrived.resolve(); await resume.promise })
+      : undefined
+    if (when === 'before Apply') await writeFile(source, newer)
+
+    const attempt = applyFrom(skills, source, original, proposed).then(
+      () => ({ kind: 'applied' }),
+      (error: Error) => ({ kind: 'refused', message: error.message }),
+    )
+    try {
+      if (when === 'after staging') {
+        await Promise.race([arrived.promise, attempt.then(() => { throw new Error('Apply settled before staging') })])
+        await writeFile(source, newer)
+      }
+    } finally {
+      resume.resolve()
+      await attempt
+      stopObserving?.()
+    }
+
+    expect(await readFile(source)).toEqual(Buffer.from(newer))
+    expect(await attempt).toEqual({ kind: 'refused', message: expect.stringMatching(staleSkill) })
+    expect(await backupNames(source)).toEqual(['SKILL.md.bak-1'])
+    expect(await readFile(oldBackup, 'utf8')).toBe('An earlier backup.\n')
+    expect((await readdir(dirname(source))).some((name) => name.endsWith('.tmp'))).toBe(false)
+
+    const fresh = newer.replace("Keep the writer's voice.", 'Keep both edits.')
+    const { manager } = await managerWithReply(`\`\`\`markdown\r\n${fresh}\`\`\`\r\n`)
+    const { proposed: replacement, ...basis } = await manager.proposeSkillEdit('copy-edit', 'Keep both edits.')
+    expect(basis.current).toBe(newer)
+    const applied = await skills.applyEdit('copy-edit', replacement, basis)
+    expect(await readFile(source)).toEqual(Buffer.from(fresh))
+    expect(await readFile(applied.backup)).toEqual(Buffer.from(newer))
+    expect(await backupNames(source)).toHaveLength(2)
+  })
+}
+
+test('a skill name that resolves to a different source refuses even when the bytes match', async () => {
   const skills = await registry()
+  const { source } = await skills.resolveOpenForEditing('copy-edit')
+  const alternate = join(userDataDir, 'skills', 'alternate', 'SKILL.md')
+  await mkdir(dirname(alternate))
+  await writeFile(alternate, currentSkill)
+  expect((await skills.get('copy-edit')).skill?.source).toBe(alternate)
+
+  const proposed = currentSkill.replace("Keep the writer's voice.", 'Keep the proposed voice.')
+  const attempt = applyFrom(skills, source, currentSkill, proposed).then(
+    () => ({ kind: 'applied' }),
+    (error: Error) => ({ kind: 'refused', message: error.message }),
+  )
+
+  expect(await attempt).toEqual({ kind: 'refused', message: expect.stringMatching(staleSkill) })
+  expect(await readFile(source)).toEqual(Buffer.from(currentSkill))
+  expect(await readFile(alternate)).toEqual(Buffer.from(currentSkill))
+  expect(await backupNames(source)).toEqual([])
+  expect(await backupNames(alternate)).toEqual([])
+})
+
+test('only one queued Apply based on the same old skill bytes wins', async () => {
+  const skills = await registry()
+  const { source } = await skills.resolveOpenForEditing('copy-edit')
   const first = currentSkill.replace("Keep the writer's voice.", 'Keep the first edit.')
   const second = currentSkill.replace("Keep the writer's voice.", 'Keep the second edit.')
 
-  const [firstResult, secondResult] = await Promise.all([
-    skills.applyEdit('copy-edit', first),
-    skills.applyEdit('copy-edit', second),
+  const [firstResult, secondResult] = await Promise.allSettled([
+    applyFrom(skills, source, currentSkill, first),
+    applyFrom(skills, source, currentSkill, second),
   ])
 
-  expect(await readFile(firstResult.backup, 'utf8')).toBe(currentSkill)
-  expect(await readFile(secondResult.backup, 'utf8')).toBe(first)
-  expect(await readFile(secondResult.source, 'utf8')).toBe(second)
+  expect(firstResult.status).toBe('fulfilled')
+  expect(secondResult).toEqual({ status: 'rejected', reason: expect.objectContaining({ message: expect.stringMatching(staleSkill) }) })
+  if (firstResult.status !== 'fulfilled') throw firstResult.reason
+  expect(await readFile(firstResult.value.backup)).toEqual(Buffer.from(currentSkill))
+  expect(await readFile(source)).toEqual(Buffer.from(first))
+  expect(await backupNames(source)).toHaveLength(1)
+})
+
+test('Apply refuses if the registered source changes while the proposal is staged', async () => {
+  const skills = await registry()
+  const { source } = await skills.resolveOpenForEditing('copy-edit')
+  const alternate = join(userDataDir, 'skills', 'alternate', 'SKILL.md')
+  const proposed = currentSkill.replace("Keep the writer's voice.", 'Keep the proposed voice.')
+  const stopObserving = atStagedSkillWrite(source, async () => {
+    await mkdir(dirname(alternate))
+    await writeFile(alternate, currentSkill)
+  })
+  try {
+    await expect(applyFrom(skills, source, currentSkill, proposed)).rejects.toThrow(staleSkill)
+  } finally {
+    stopObserving()
+  }
+  expect((await skills.get('copy-edit')).skill?.source).toBe(alternate)
+  expect(await readFile(source)).toEqual(Buffer.from(currentSkill))
+  expect(await readFile(alternate)).toEqual(Buffer.from(currentSkill))
+  expect(await backupNames(source)).toEqual([])
+  expect(await backupNames(alternate)).toEqual([])
 })

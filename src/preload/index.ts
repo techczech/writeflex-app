@@ -1,4 +1,5 @@
 import type { PaletteSkillLaunch, PaletteSkillScope, PaletteSkillTurn } from '../main/threads'
+import type { SkillEditBasis, SkillEditProposal } from '../shared/skill-edit'
 import type { EpubPrepareRequest, EpubPrepareReply, EpubSaveReply } from '../shared/publication-export'
 import type { GitSyncAppPort } from '../shared/git-sync-view'
 import type { MenuCommand, MenuFocus } from '../shared/command-menu'
@@ -800,11 +801,11 @@ export type WriteFlexApi = {
   copyToClipboard: (markdown: string, kind: ClipboardKind, path?: string | null) => Promise<ClipboardCopyResult>
   /** Export (Round B T6/T7, ADR-0029). Three steps, because the sheet must never ask for a path:
    *  `chooseExportTarget` opens the system save dialog (a null target means the writer cancelled —
-   *  nothing is written and nothing is raised), then one of the two writers runs, then
+   *  nothing is written and nothing is raised), then one of the two writers uses the choice ID, then
    *  `revealExport` shows THIS window's last export in the file manager. Rejects with
    *  human-readable copy naming a way forward; `missingImages` is reported, never silent. */
   exportTitle: (input: ExportTitleChoice) => Promise<string>
-  chooseExportTarget: (input: ExportChoice) => Promise<{ target: string | null; name: string }>
+  chooseExportTarget: (input: ExportChoice) => Promise<{ target: null; name: string } | { target: string; name: string; choiceId: string }>
   /** `keepTocDepth`: the writer chose the Contents depth in the sheet; an HTML export uses exactly
    *  `html.tocDepth` (absent: Default) and main then saves it with the exported document or the Folio's
    *  Index Note (`outcome.tocDepthSave`; a refusal never fails the export). */
@@ -816,8 +817,8 @@ export type WriteFlexApi = {
     open: () => Promise<void>
     reveal: () => Promise<void>
   }
-  exportDocument: (input: { path: string; format: ExportFormat; target: string; html?: HtmlExportOptions; keepTocDepth?: boolean }) => Promise<ExportOutcome>
-  exportBundle: (input: { dir: string; format: ExportFormat; target: string; html?: HtmlExportOptions; keepTocDepth?: boolean }) => Promise<ExportOutcome>
+  exportDocument: (input: { path: string; format: ExportFormat; target: string; choiceId: string; html?: HtmlExportOptions; keepTocDepth?: boolean }) => Promise<ExportOutcome>
+  exportBundle: (input: { dir: string; format: ExportFormat; target: string; choiceId: string; html?: HtmlExportOptions; keepTocDepth?: boolean }) => Promise<ExportOutcome>
   revealExport: () => Promise<void>
   /** Contents depth kept with the file (`toc_depth`): a document's own, or a Folio's in its Index Note.
    *  Names a SCOPE, never a file: main derives the file (a Markdown document, or the Folio's canonical
@@ -1477,8 +1478,8 @@ export type WriteFlexApi = {
   skills: {
     list: () => Promise<{ skills: SkillMeta[]; errors: SkillLoadError[] }>
     get: (name: string) => Promise<{ skill: Skill | null; errors: SkillLoadError[] }>
-    proposeEdit: (name: string, request: string) => Promise<{ current: string; proposed: string }>
-    applyEdit: (name: string, content: string) => Promise<{ source: string; backup: string }>
+    proposeEdit: (name: string, request: string) => Promise<SkillEditProposal>
+    applyEdit: (name: string, content: string, basis: SkillEditBasis) => Promise<{ source: string; backup: string }>
     openForEditing: (name: string) => Promise<{ root: string; source: string }>
   }
   threads: {
@@ -2188,7 +2189,7 @@ const api: WriteFlexApi = {
     list: () => ipcRenderer.invoke('skills:list'),
     get: (name) => ipcRenderer.invoke('skills:get', name),
     proposeEdit: (name, request) => ipcRenderer.invoke('skills:propose-edit', { name, request }),
-    applyEdit: (name, content) => ipcRenderer.invoke('skills:apply-edit', { name, content }),
+    applyEdit: (name, content, basis) => ipcRenderer.invoke('skills:apply-edit', { name, content, basis }),
     openForEditing: (name) => ipcRenderer.invoke('skills:open-for-editing', { name }),
   },
   threads: {

@@ -1,13 +1,15 @@
-import { expect } from 'bun:test'
+import { afterAll, expect } from 'bun:test'
 import { execFileSync } from 'node:child_process'
+import { constants } from 'node:fs'
 import { createHash } from 'node:crypto'
-import { mkdtemp, mkdir, writeFile, readFile, readdir, lstat, rm, realpath, open, chmod } from 'node:fs/promises'
+import { cp, mkdtemp, mkdir, writeFile, readFile, readdir, lstat, rm, realpath, open, chmod } from 'node:fs/promises'
 import { join, dirname } from 'node:path'
 import { tmpdir } from 'node:os'
 import { SnapshotStore } from '@bridle/core'
 import { ChangeStore } from '../../src/main/changes'
 import { VersionStore } from '../../src/main/versions'
 import { Workspace } from '../../src/main/workspace'
+import { systemGit } from '../../src/main/developer-tools'
 // This import fails first until the main-process module exists; no Electron or installed app is involved.
 const { createGitVaultSync } = await import('../../src/main/git-vault-sync')
 const { SettingsStore } = await import('../../src/main/settings')
@@ -17,28 +19,82 @@ type Options = Parameters<typeof createGitVaultSync>[0]
  *  override; `git-vault-sync-rename-probe.test.ts` tests the real check. */
 export const mergesWithoutRenames = async () => ({ honoured: true, version: 'not under test' })
 
-export async function fixture(subfolder = false, enabled = true) {
+export async function fixture(subfolder = false, enabled = true, template?: string) {
+  const gitPath = await systemGit()
+  if (!gitPath) throw new Error('The Git sync fixture requires real Git')
   const base = await realpath(await mkdtemp(join(tmpdir(), 'writeflex-two-macs-')))
   const remote = join(base, 'remote.git'), a = join(base, 'mac-a'), b = join(base, 'mac-b')
   const gitEnv = { HOME: base, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' }
   const env = { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_'))), ...gitEnv, GIT_TERMINAL_PROMPT: '0' }
-  const git = (root: string, ...args: string[]) => execFileSync('/usr/bin/git', args, { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'] }).toString().trimEnd()
+  const git = (root: string, ...args: string[]) => execFileSync(gitPath, args, { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'] }).toString().trimEnd()
   const put = async (root: string, path: string, text: string) => { await mkdir(dirname(join(root, path)), { recursive: true }); await writeFile(join(root, path), text) }
-  git(base, 'init', '--bare', '--initial-branch=main', remote); git(base, 'clone', remote, a)
-  git(a, 'config', 'user.name', 'Mac A'); git(a, 'config', 'user.email', 'a@example.invalid')
   const prefix = subfolder ? 'vault/' : ''
-  await put(a, prefix + 'draft.md', 'The initial draft.\n'); await put(a, prefix + 'second.md', 'The second document.\n')
-  await put(a, '.gitignore', 'ignored.md\n')
-  if (subfolder) { await put(a, 'sibling/notes.md', 'Original sibling.\n'); await put(a, 'sibling/other.md', 'Other sibling.\n') }
-  git(a, 'add', '.'); git(a, 'commit', '-m', 'Initial documents'); git(a, 'push', '-u', 'origin', 'main')
-  git(base, 'clone', remote, b); git(b, 'config', 'user.name', 'Mac B'); git(b, 'config', 'user.email', 'b@example.invalid')
-  const settingsA = new SettingsStore(join(base, 'a-settings.json')), settingsB = new SettingsStore(join(base, 'b-settings.json'))
-  const engineA = (extra: Partial<Options> = {}) => createGitVaultSync({ settings: settingsA, computerName: 'Mac A', gitEnv, renameProbe: mergesWithoutRenames, ...extra })
-  const engineB = (extra: Partial<Options> = {}) => createGitVaultSync({ settings: settingsB, computerName: 'Mac B', gitEnv, renameProbe: mergesWithoutRenames, ...extra })
-  const av = subfolder ? join(a, 'vault') : a, bv = subfolder ? join(b, 'vault') : b
-  const A = engineA(), B = engineB()
-  if (enabled) { await A.setEnabled(av, true); await B.setEnabled(bv, true) }
-  return { base, remote, a, b, av, bv, prefix, git, put, A, B, engineA, engineB, settingsA, settingsB, gitEnv, close: () => rm(base, { recursive: true, force: true }) }
+  const close = () => rm(base, { recursive: true, force: true })
+  try {
+    if (template) {
+      await copyFixture(template, base, [a, b], git)
+    } else {
+      git(base, 'init', '--bare', '--initial-branch=main', remote)
+      git(base, 'clone', remote, a)
+      git(a, 'config', 'user.name', 'Mac A'); git(a, 'config', 'user.email', 'a@example.invalid')
+      await put(a, prefix + 'draft.md', 'The initial draft.\n'); await put(a, prefix + 'second.md', 'The second document.\n')
+      await put(a, '.gitignore', 'ignored.md\n')
+      if (subfolder) { await put(a, 'sibling/notes.md', 'Original sibling.\n'); await put(a, 'sibling/other.md', 'Other sibling.\n') }
+      git(a, 'add', '.'); git(a, 'commit', '-m', 'Initial documents'); git(a, 'push', '-u', 'origin', 'main')
+      git(base, 'clone', remote, b); git(b, 'config', 'user.name', 'Mac B'); git(b, 'config', 'user.email', 'b@example.invalid')
+    }
+    const settingsA = new SettingsStore(join(base, 'a-settings.json')), settingsB = new SettingsStore(join(base, 'b-settings.json'))
+    const engineA = (extra: Partial<Options> = {}) => createGitVaultSync({ settings: settingsA, computerName: 'Mac A', gitEnv, renameProbe: mergesWithoutRenames, ...extra })
+    const engineB = (extra: Partial<Options> = {}) => createGitVaultSync({ settings: settingsB, computerName: 'Mac B', gitEnv, renameProbe: mergesWithoutRenames, ...extra })
+    const av = subfolder ? join(a, 'vault') : a, bv = subfolder ? join(b, 'vault') : b
+    const A = engineA(), B = engineB()
+    if (enabled) await Promise.all([A.setEnabled(av, true), B.setEnabled(bv, true)])
+    return { base, remote, a, b, av, bv, prefix, git, put, A, B, engineA, engineB, settingsA, settingsB, gitEnv, close }
+  } catch (error) {
+    await close()
+    throw error
+  }
+}
+
+async function copyFixture(template: string, base: string, roots: string[], git: (root: string, ...args: string[]) => string) {
+  // Independent working trees, refs, indexes, and object stores. Git LFS and recovery
+  // tests can overwrite files and remove objects without changing the template.
+  if (process.platform === 'darwin') {
+    execFileSync('/bin/cp', ['-cRp', template + '/.', base])
+  } else {
+    await cp(template, base, { recursive: true, mode: constants.COPYFILE_FICLONE })
+  }
+  await Promise.all(roots.map(async root => {
+    const config = join(root, '.git/config')
+    // Origin and the recording LFS filter both use the fixture's absolute path.
+    await writeFile(config, (await readFile(config, 'utf8')).replaceAll(template, base))
+  }))
+  // The copies have new inodes. Git must validate their bytes and update the stat
+  // cache before tests establish that automatic sync never reads large payloads.
+  for (const root of roots) git(root, 'update-index', '--refresh')
+}
+
+type Fixture = Awaited<ReturnType<typeof fixture>>
+
+/** Keep one pristine repository layout of each shape for the importing test file. */
+export function fixtureForFile() {
+  const runTemp = tmpdir()
+  const templates = new Map<boolean, Promise<Fixture>>()
+  afterAll(async () => {
+    for (const result of await Promise.allSettled(templates.values())) {
+      if (result.status === 'fulfilled') await result.value.close()
+    }
+  })
+  return async (subfolder = false, enabled = true) => {
+    // A case that changes TMPDIR owns and removes that directory early.
+    if (tmpdir() !== runTemp) return fixture(subfolder, enabled)
+    let template = templates.get(subfolder)
+    if (!template) {
+      template = fixture(subfolder, false)
+      templates.set(subfolder, template)
+    }
+    return fixture(subfolder, enabled, (await template).base)
+  }
 }
 export async function tree(root: string): Promise<Record<string, string>> {
   const out: Record<string, string> = {}
@@ -77,12 +133,56 @@ export async function seed(f: Awaited<ReturnType<typeof fixture>>) {
   return first
 }
 
+const LARGE_FIXTURE_SIZES = [151_000_000, 100_000_001]
+
 /** Real LFS/local transport and a sparse ordinary blob; all baseline work precedes observation. */
-export async function largeFiles(f: Awaited<ReturnType<typeof fixture>>, sizes = [151_000_000, 100_000_001]) {
+export async function largeFiles(f: Fixture, sizes = LARGE_FIXTURE_SIZES, template?: string) {
+  if (template) {
+    // Enable the engine on the ordinary documents first, as in the fresh fixture.
+    // The first sync operation on large files must run under the probe's observers.
+    await Promise.all([f.a, f.b, f.remote].map(path => rm(path, { recursive: true })))
+    await copyFixture(template, f.base, [f.a, f.b], f.git)
+  } else {
+    await prepareLargeFiles(f, sizes)
+  }
+  return observeLargeFiles(f, sizes)
+}
+
+export function largeFixtureForFile(sizes = LARGE_FIXTURE_SIZES) {
+  let pending: Promise<Fixture> | undefined
+  async function prepare() {
+    const template = await fixture(false, false)
+    try {
+      await prepareLargeFiles(template, sizes)
+      return template
+    } catch (error) {
+      await template.close()
+      throw error
+    }
+  }
+  afterAll(async () => {
+    const template = await pending?.catch(() => undefined)
+    await template?.close()
+  })
+  const base = async () => (await (pending ??= prepare())).base
+  return {
+    base,
+    files: async (f: Fixture) => largeFiles(f, sizes, await base()),
+  }
+}
+
+/** Run real LFS clean, smudge, and local transfer once before copying a large baseline. */
+async function prepareLargeFiles(f: Fixture, sizes: number[]) {
   const paths = ['inspection.lfs', 'large.bin']
   const log = join(f.base, 'lfs-calls.txt'), filter = join(f.base, 'lfs-filter')
   const quote = (s: string) => "'" + s.replaceAll("'", "'\\''") + "'"
-  await writeFile(filter, `#!/bin/sh\nprintf '%s\\n' "$1" >> ${quote(log)}\nexec /opt/homebrew/bin/git-lfs "$@" 2>> ${quote(log)}\n`)
+  await writeFile(filter, [
+    '#!/bin/sh',
+    'log="${0%/*}/lfs-calls.txt"',
+    `printf '%s\\n' "$1" >> "$log"`,
+    'exec /opt/homebrew/bin/git-lfs "$@" 2>> "$log"',
+    '',
+  ].join('\n'))
   await chmod(filter, 0o755)
   await writeFile(log, '')
   for (const root of [f.a, f.b]) {
@@ -104,9 +204,15 @@ export async function largeFiles(f: Awaited<ReturnType<typeof fixture>>, sizes =
   try { f.git(f.a, 'add', '.gitattributes', ...paths) } catch (error) { throw new Error('LFS fixture setup: ' + await readFile(log, 'utf8'), { cause: error }) }
   f.git(f.a, 'commit', '-m', 'Synthetic large baselines')
   f.git(f.a, 'push'); f.git(f.b, 'pull', '--ff-only')
-  const setupCalls = (await readFile(log, 'utf8')).trim().split('\n')
+  await writeFile(join(f.base, 'lfs-setup.txt'), await readFile(log))
+}
+
+async function observeLargeFiles(f: Fixture, sizes: number[]) {
+  const paths = ['inspection.lfs', 'large.bin']
+  const log = join(f.base, 'lfs-calls.txt')
+  const setupCalls = (await readFile(join(f.base, 'lfs-setup.txt'), 'utf8')).trim().split('\n')
   expect(setupCalls).toContain('standalone-file'); expect(setupCalls).toContain('smudge')
   for (const root of [f.a, f.b]) expect((await lstat(join(root, paths[0]))).size).toBe(sizes[0])
   await writeFile(log, '')
-  return { paths, sizes, log, filter, calls: async () => (await readFile(log, 'utf8')).trim().split('\n').filter(Boolean), reset: () => writeFile(log, '') }
+  return { paths, sizes, calls: async () => (await readFile(log, 'utf8')).trim().split('\n').filter(Boolean), reset: () => writeFile(log, '') }
 }

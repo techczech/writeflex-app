@@ -20,6 +20,7 @@ import { chmod, mkdir, mkdtemp, realpath, rm, utimes, writeFile } from 'node:fs/
 import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path'
 import { exportBundle, exportFileName, type ExportFormat, type ExportOutcome, type HtmlExportOptions } from './export'
+import type { ExportDestination } from './export-destination'
 import { exportCollectionTitle } from './export-title'
 import { MANIFEST_NAME } from './folio'
 import { openVersionMembers, type VersionReaderSources } from './folio-version-reader'
@@ -41,7 +42,7 @@ export type VersionForExport = {
   /** The name the save dialog opens with: the version's own title, made safe for a file system. */
   suggestedName: (format: ExportFormat) => Promise<string>
   /** Write the export of the version to `target` (the one Folio export; `exportBundle`). */
-  export: (format: ExportFormat, target: string, html?: HtmlExportOptions) => Promise<ExportOutcome>
+  export: (format: ExportFormat, target: string | ExportDestination, html?: HtmlExportOptions) => Promise<ExportOutcome>
   close: () => Promise<void>
 }
 

@@ -46,6 +46,7 @@ test('a fraction is a preset only when it matches one; anything else is Custom w
 test('the scroll margin is the fraction of the visible height, shared by both modes', () => {
   expect(fixedLineMargin(0.33, 600)).toBe(198)
   expect(fixedLineMargin(0.5, 600)).toBe(300)
+  expect(fixedLineMargin(0.67, 600)).toBe(402)
   expect(fixedLineMargin(0.67, 601)).toBe(403)
   expect(fixedLineMargin(0.5, 0)).toBe(0)
   // The same number feeds the scroll effect both modes dispatch.

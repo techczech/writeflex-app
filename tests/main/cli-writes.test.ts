@@ -99,6 +99,44 @@ test('CLI create and move refuse unsyncable new names without changing the colle
   expect(await fx.read('drafts/Old.md')).toBe('Older text.\n')
 })
 
+
+test.each([
+  [['create', 'talks/CoN'], 'talks/CoN.md', 'CoN'],
+  [['create', 'drafts/aUx.txt/inside.md'], 'drafts', 'aUx'],
+  [['create-folder', 'drafts/Com²'], 'drafts', 'Com²'],
+  [['move', 'notes.md', 'talks/NuL.tar.gz'], 'talks/NuL.tar.gz.md', 'NuL'],
+  [['move-folder', 'talks', 'drafts/lPt³'], 'drafts', 'lPt³'],
+] as const)('CLI %j refuses a reserved device name before changing the vault', async (argv, destination, name) => {
+  const before = await fx.snapshot({ journal: true })
+  const result = await fx.cli([...argv])
+  expect(result.json.error).toEqual({
+    code: 'refused',
+    message: `“${name}” is a reserved Windows device name. Choose a different name.`,
+  })
+  expect(await fx.snapshot({ journal: true })).toEqual(before)
+  expect(existsSync(join(fx.root, destination))).toBe(false)
+})
+
+test('CLI creates a near match and a document with a legitimate extension', async () => {
+  expect((await fx.cli(['create', 'Console.md'])).code).toBe(0)
+  expect((await fx.cli(['create', 'notes.CON.markdown'])).code).toBe(0)
+  expect(existsSync(join(fx.root, 'Console.md'))).toBe(true)
+  expect(existsSync(join(fx.root, 'notes.CON.markdown'))).toBe(true)
+})
+
+test('a legacy device name can be opened, saved, moved as-is and renamed for recovery', async () => {
+  await fx.write('CON.md', 'Legacy text.\n')
+  await mkdir(join(fx.root, 'NUL'))
+  const workspace = new Workspace(fx.root)
+  expect((await workspace.readFile('CON.md')).content).toBe('Legacy text.\n')
+  const saved = 'Edited legacy text.\n'
+  await workspace.saveFile('CON.md', saved)
+  expect((await fx.cli(['move', 'CON.md', 'NUL'])).code).toBe(0)
+  expect(await fx.read('NUL/CON.md')).toBe(saved)
+  expect((await fx.cli(['move', 'NUL/CON.md', 'NUL/Recovered.md'])).code).toBe(0)
+  expect(await fx.read('NUL/Recovered.md')).toBe(saved)
+})
+
 test('the lock is released on success, on a refusal and on a thrown error', async () => {
   expect((await fx.cli(['create', 'a.md'])).code).toBe(0)
   expect(await lockFree()).toBe(true)

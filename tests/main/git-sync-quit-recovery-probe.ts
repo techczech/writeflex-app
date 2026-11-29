@@ -12,6 +12,9 @@ import { chmod, mkdir, mkdtemp, readdir, realpath, rename, rm, writeFile } from 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
+import { trackProbeAuditDeadlines } from './git-sync-probe-deadlines'
+
+const finishAuditDeadlines = trackProbeAuditDeadlines()
 const root = process.cwd()
 const scratch = await realpath(await mkdtemp(join(tmpdir(), 'wf-pr298-probe-')))
 const home = join(scratch, 'home')
@@ -237,3 +240,4 @@ assert.equal(new SettingsStore(optOut.settingsPath).get(optOut.key), false)
 before.close()
 console.log('OK: turning sync off cleared the quit marker.')
 await rm(scratch, { recursive: true, force: true })
+finishAuditDeadlines()

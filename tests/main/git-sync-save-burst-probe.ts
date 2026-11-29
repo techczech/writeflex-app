@@ -8,6 +8,8 @@ import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { electronMainStandIn } from '../helpers/electron-main-stand-in'
 
+import { trackProbeAuditDeadlines } from './git-sync-probe-deadlines'
+
 const handlers = new Map<string, (...args: any[]) => any>()
 mock.module('electron', () => ({ ...electronMainStandIn, app: { getPath: () => scratch, getVersion: () => '0.0.0-test', isPackaged: false }, ipcMain: { handle: (name: string, fn: (...args: any[]) => any) => handlers.set(name, fn) } }))
 const engineModule = await import('../../src/main/git-vault-sync')
@@ -56,6 +58,8 @@ const developer = join(scratch, 'Developer'), wrapper = join(developer, 'usr/bin
 const realGit = join(execFileSync('/usr/bin/xcode-select', ['-p']).toString().trim(), 'usr/bin/git')
 const quote = (s: string) => "'" + s.replaceAll("'", "'\\''") + "'"
 let lifecycle: { start(): void; stop(): Promise<void> } | undefined
+let proof: unknown
+const finishAuditDeadlines = trackProbeAuditDeadlines()
 try {
   await mkdir(join(developer, 'usr/bin'), { recursive: true })
   await writeFile(wrapper, `#!/bin/sh\nprintf 'git\\n' >> ${quote(log)}\nGIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 exec ${quote(realGit)} "$@"\n`)
@@ -116,7 +120,7 @@ try {
     now += 175_000 - 1000; tick!(); await settle()
     const beforeDeadline = f.git(f.remote, 'rev-parse', 'HEAD')
     now += 1000; tick!(); await settle(v => v.result.lastSentAt !== undefined)
-    console.log(JSON.stringify({ ...counts, gitProcessesThroughSend: (await readFile(log, 'utf8')).trim().split('\n').filter(Boolean).length, settingsWritesThroughSend: settingsWrites, initialHead, beforeDeadline, immediateState, remoteText: f.git(f.remote, 'show', 'HEAD:draft.md') + '\n', expectedText: expected.join('\n') + '\n', pendingAfterSend: f.settingsA.get(key) }))
+    proof = { ...counts, gitProcessesThroughSend: (await readFile(log, 'utf8')).trim().split('\n').filter(Boolean).length, settingsWritesThroughSend: settingsWrites, initialHead, beforeDeadline, immediateState, remoteText: f.git(f.remote, 'show', 'HEAD:draft.md') + '\n', expectedText: expected.join('\n') + '\n', pendingAfterSend: f.settingsA.get(key) }
   } else {
     now += 500; await save(1)
     // Discard this controller without stop(): stop is a clean quit and would send, not crash.
@@ -126,10 +130,12 @@ try {
     // A real reopening fetches, then sends at the unchanged quiet deadline.
     await call('open'); await settle(v => v.ignored !== undefined)
     now += 180_000; tick!(); await settle(v => v.result.lastSentAt !== undefined)
-    console.log(JSON.stringify({ durableBeforeStatus, reopenedState: gitState(reopened), remoteText: f.git(f.remote, 'show', 'HEAD:draft.md') + '\n', expectedText: expected.join('\n') + '\n' }))
+    proof = { durableBeforeStatus, reopenedState: gitState(reopened), remoteText: f.git(f.remote, 'show', 'HEAD:draft.md') + '\n', expectedText: expected.join('\n') + '\n' }
   }
 } finally {
   globalThis.clearInterval = originalClearInterval; globalThis.setInterval = originalInterval; Date.now = originalNow
   writes.mockRestore()
   await f.close()
 }
+console.log(JSON.stringify(proof))
+finishAuditDeadlines()

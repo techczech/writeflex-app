@@ -8,23 +8,23 @@ function fakeStorage() {
 
 test('round-trips cursor per root+path', () => {
   const storage = fakeStorage()
-  saveCursor(storage, '/w1', 'a.md', { head: 42, scrollTop: 100 })
-  expect(loadCursor(storage, '/w1', 'a.md')).toEqual({ head: 42, scrollTop: 100 })
-  expect(loadCursor(storage, '/w2', 'a.md')).toBeNull()
+  saveCursor('/w1', 'a.md', { head: 42, scrollTop: 100 }, storage)
+  expect(loadCursor('/w1', 'a.md', storage)).toEqual({ head: 42, scrollTop: 100 })
+  expect(loadCursor('/w2', 'a.md', storage)).toBeNull()
 })
 
 test('corrupt entries return null', () => {
   const storage = fakeStorage()
   storage.setItem('writeflex:cursor:/w:x.md', '{nope')
-  expect(loadCursor(storage, '/w', 'x.md')).toBeNull()
+  expect(loadCursor('/w', 'x.md', storage)).toBeNull()
 })
 
 test('loadCursor rejects malformed shapes', () => {
   const storage = fakeStorage()
   storage.setItem('writeflex:cursor:/w:x.md', JSON.stringify({ head: 'nope', scrollTop: 2 }))
-  expect(loadCursor(storage, '/w', 'x.md')).toBeNull()
+  expect(loadCursor('/w', 'x.md', storage)).toBeNull()
   storage.setItem('writeflex:cursor:/w:y.md', JSON.stringify({ head: 5 }))
-  expect(loadCursor(storage, '/w', 'y.md')).toBeNull()
+  expect(loadCursor('/w', 'y.md', storage)).toBeNull()
 })
 
 function throwingStorage() {
@@ -35,9 +35,9 @@ function throwingStorage() {
 }
 
 test('saveCursor with a throwing storage does not throw', () => {
-  expect(() => saveCursor(throwingStorage(), '/w', 'a.md', { head: 1, scrollTop: 2 })).not.toThrow()
+  expect(() => saveCursor('/w', 'a.md', { head: 1, scrollTop: 2 }, throwingStorage())).not.toThrow()
 })
 
 test('loadCursor with a throwing storage returns null', () => {
-  expect(loadCursor(throwingStorage(), '/w', 'a.md')).toBeNull()
+  expect(loadCursor('/w', 'a.md', throwingStorage())).toBeNull()
 })

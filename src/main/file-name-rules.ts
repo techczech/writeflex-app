@@ -12,16 +12,21 @@ export function markdownNameProblem(name: string): string | null {
 export function newPathNameProblem(
   workspace: Workspace,
   path: string,
-  { markdown = false, keepNameOf }: { markdown?: boolean; keepNameOf?: string } = {},
+  { markdown = false, keepNameOf, finalPath = path }: { markdown?: boolean; keepNameOf?: string; finalPath?: string } = {},
 ): string | null {
-  const name = posix.basename(path)
-  if (keepNameOf === undefined || name !== posix.basename(keepNameOf)) {
-    const problem = markdown ? markdownNameProblem(name) : fileNameProblem(name)
-    if (problem) return problem
+  const keptName = keepNameOf === undefined ? undefined : posix.basename(keepNameOf)
+  const check = (candidate: string): string | null => {
+    const name = posix.basename(candidate)
+    if (name !== keptName) {
+      const problem = markdown ? markdownNameProblem(name) : fileNameProblem(name)
+      if (problem) return problem
+    }
+    for (let parent = dirname(workspace.absolute(candidate)); !existsSync(parent); parent = dirname(parent)) {
+      const problem = fileNameProblem(basename(parent))
+      if (problem) return problem
+    }
+    return null
   }
-  for (let parent = dirname(workspace.absolute(path)); !existsSync(parent); parent = dirname(parent)) {
-    const problem = fileNameProblem(basename(parent))
-    if (problem) return problem
-  }
-  return null
+  // Keep the reasons for an invalid typed name even if the writer would normalise it away.
+  return check(path) ?? (finalPath === path ? null : check(finalPath))
 }

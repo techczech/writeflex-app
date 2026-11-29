@@ -14,7 +14,7 @@ const names = new Set([
   'queuedFolderOpen', 'folderOpenRequest', 'collectionRenameFollow',
   'boardOpenRequest', 'pendingBoardOpen', 'retireOpenBoard', 'createFollowUp',
   'queuedPlanOpen', 'planOpenRequest', 'retirePlanOpen',
-  'retireBoardAndCollectionOpens', 'retireFolderOpen', 'activate', 'flushPaths',
+  'editorRef', 'retireBoardAndCollectionOpens', 'retireFolderOpen', 'activate', 'flushPaths',
   'startBoardOpen', 'openBoard', 'resumeBoardOpen',
 ])
 const callbacks = component.body!.statements

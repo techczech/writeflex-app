@@ -1071,9 +1071,11 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
   const [roomTextPath, setRoomTextPath] = useState<string | null>(null)
   const roomTextRef = useRef<string | null>(null)
   roomTextRef.current = roomTextPath
+  const editorRef = useRef<EditorHandle | null>(null)
   const pendingFolioEditorFocus = useRef<{ workspace: object; room: string; path: string; from: string | null; origin: Element | null } | null>(null)
   const retireFolioEditorFocus = useCallback(() => { pendingFolioEditorFocus.current = null }, [])
   const navigateFolioRoom = useCallback(() => {
+    editorRef.current?.retireActionsHereFocus()
     retireFolioEditorFocus()
     retireBoardAndCollectionOpens()
     retirePaletteSkill()
@@ -1116,6 +1118,7 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
   }, [root, retireScratchpadVersionOpen])
   // Retire at navigation entry points. Restoring tabs and mounting the requested room are part of arrival.
   const retireFolderOpen = useCallback(() => {
+    editorRef.current?.retireActionsHereFocus()
     retirePaletteSkill()
     folioOpenNavigation.retire()
     retireScratchpadVersionOpen()
@@ -1171,7 +1174,6 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
   const session = useSession()
 
   // --- Editor state (Task 6) ---
-  const editorRef = useRef<EditorHandle | null>(null)
   const [lastEditablePath, setLastEditablePath] = useState<string | null>(null)
   // Where the open file sits in its Folio (the line above the text, the title-bar button). Asked of
   // main when the file changes and when the Folio's files change, never per keystroke. The previous
@@ -2396,6 +2398,7 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
   const cancelPendingExport = useCallback(() => { pendingExportOpen.current = null }, [])
   const nameVersionChooser = useMemo(createNameVersionChooser, [])
   const cancelOverlayPreparation = useCallback(() => {
+    editorRef.current?.retireActionsHereFocus()
     retireFolioEditorFocus()
     cancelPendingExport()
     nameVersionChooser.cancelPreparation()
@@ -5729,8 +5732,9 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
         const request = bundling && subject.collection
           ? ({ scope: 'collection', dir: subject.collection.dir, format: choice.format } as const)
           : ({ scope: 'piece', path: subject.path, format: choice.format } as const)
-        const { target } = await window.writeflex.chooseExportTarget(request)
-        if (target === null) return { status: 'cancelled' }
+        const selection = await window.writeflex.chooseExportTarget(request)
+        if (selection.target === null) return { status: 'cancelled' }
+        const { target, choiceId } = selection
         // e2e only: the destination sheet stays open here until `releaseSlowSave`.
         if (window.writeflex.e2eWriteHooks && e2eSaveBehaviourRef.current === 'hold-export') {
           await new Promise<void>((resolve) => { e2eSlowSaveReleaseRef.current = resolve })
@@ -5751,8 +5755,8 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
         const keep = choice.keepTocDepth ? { keepTocDepth: true } : {}
         const exported = await owner.withFlushed(members, async (snapshots) => {
           const outcome = await (request.scope === 'collection'
-            ? window.writeflex.exportBundle({ dir: request.dir, format: choice.format, target, ...(choice.html ? { html: choice.html } : {}), ...keep })
-            : window.writeflex.exportDocument({ path: request.path, format: choice.format, target, ...(choice.html ? { html: choice.html } : {}), ...keep }))
+            ? window.writeflex.exportBundle({ dir: request.dir, format: choice.format, target, choiceId, ...(choice.html ? { html: choice.html } : {}), ...keep })
+            : window.writeflex.exportDocument({ path: request.path, format: choice.format, target, choiceId, ...(choice.html ? { html: choice.html } : {}), ...keep }))
           const saved = outcome.tocDepthSave
           if (!saved || 'refused' in saved || saved.written === undefined) return { outcome, written: null }
           const snapshot = snapshots.get(saved.file.path)
@@ -6725,7 +6729,10 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
   const previousEditorCommit = useRef<{ active: string | null; loaded: string | null } | null>(null)
   const alternateReader = historicalActive || compareActive || readingVersionNow !== null || sharingPageOpen || sharesListOpen
   useLayoutEffect(() => {
-    if (configureActionBarOpen || switcherOpen || tabsListOpen) retireFolioEditorFocus()
+    if (configureActionBarOpen || switcherOpen || tabsListOpen) {
+      editorRef.current?.retireActionsHereFocus()
+      retireFolioEditorFocus()
+    }
   }, [configureActionBarOpen, switcherOpen, tabsListOpen, retireFolioEditorFocus])
   useLayoutEffect(() => {
     const previous = previousEditorCommit.current
@@ -6735,6 +6742,7 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
     if (activationChanged && created && created.documentPath !== active) pendingWidgetCreate.current = null
 
     const editor = editorRef.current
+    editor?.retireActionsHereFocus()
     const view = editor?.view()
     const roomTextVisible = collectionDir !== null && roomTextPath === active
       && view?.dom.closest('.editor-wrap[data-room-text]') != null
@@ -7767,13 +7775,15 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
   const sidebarFileOps: SidebarFileOps = useMemo(
     () => ({
       createFile: async (name, directory) => {
+        const request = beginCreateFollowUp()
         try {
           const created = await window.writeflex.createFile(name, directory || undefined)
           await refresh()
-          open(created.file.path)
+          if (request) queueCreateFollowUp(request, { kind: 'document', path: created.file.path })
           flash(`Created ${created.file.name}`)
           return true
         } catch (error) {
+          if (request && isCurrentCreate(request)) createFollowUp.current = null
           return nameRefusal(error, 'file', name, 'Could not create the file.')
         }
       },
@@ -7953,7 +7963,7 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
       exportFile: (path) => void openExportSheet(path),
       copyPath: copyFilePath,
     }),
-    [tabs, active, root, refresh, open, flash, owner, cancelAutosaveFor, forgetAppTraces, withPathsSaved, withRenameScopeSaved, afterMainMoved, takeRepairWrites, e2eHoldMove, openExportSheet, documentsUnder, copyFilePath],
+    [tabs, active, root, refresh, open, flash, beginCreateFollowUp, isCurrentCreate, queueCreateFollowUp, owner, cancelAutosaveFor, forgetAppTraces, withPathsSaved, withRenameScopeSaved, afterMainMoved, takeRepairWrites, e2eHoldMove, openExportSheet, documentsUnder, copyFilePath],
   )
   runActiveFileCommand.current = (id, path, filesTarget) => {
     if (filesTarget) {

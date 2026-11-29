@@ -1,5 +1,5 @@
 import { expect } from 'bun:test'
-import { testWithSafeSyncGitAndGitleaks as test } from './git-sync-prerequisites'
+import { concurrentTestWithSafeSyncGitAndGitleaks as test } from './git-sync-prerequisites'
 for(const mode of ['history','incoming'] as const)test(`large-file refusal controller: ${mode} waits for Git movement and queues explicit checking`,async()=>{
  const child=Bun.spawn([process.execPath,'tests/main/git-sync-large-review-probe.ts',mode],{stdout:'pipe',stderr:'pipe'})
  const [out,err,code]=await Promise.all([new Response(child.stdout).text(),new Response(child.stderr).text(),child.exited])

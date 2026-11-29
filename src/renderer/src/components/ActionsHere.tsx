@@ -58,8 +58,8 @@ export type ActionsHereProps = {
   insertExtras?: ActionRow[]
   /** Rows of the surface's own, drawn as a group after the place's first group (the vault sidebar's Pin / Unpin). Run through `runHere`. */
   extraRows?: ActionRow[]
-  /** Escape or a click away is 'dismiss'; running a row that App runs is 'ran'. */
-  onClose: (reason: 'dismiss' | 'ran') => void
+  /** Keyboard dismissal, focus leaving the panels, or a row delegated to App. */
+  onClose: (reason: 'dismiss' | 'blur' | 'ran') => void
 }
 
 export function ActionsHere({ x, y, place, startView = 'here', runHere, insertExtras = [], extraRows, onClose }: ActionsHereProps): JSX.Element {
@@ -159,7 +159,7 @@ export function ActionsHere({ x, y, place, startView = 'here', runHere, insertEx
     const box = panelRefs.current[at]
     if (box) (box.querySelector<HTMLElement>('input') ?? box).focus()
   }
-  function close(reason: 'dismiss' | 'ran'): void {
+  function close(reason: Parameters<ActionsHereProps['onClose']>[0]): void {
     if (done.current) return
     done.current = true
     onClose(reason)
@@ -273,7 +273,7 @@ export function ActionsHere({ x, y, place, startView = 'here', runHere, insertEx
       data-ak-panel=""
       style={{ left: pos?.left ?? x, top: pos?.top ?? y }}
       onKeyDown={onKeyDown}
-      onBlur={(event) => { if (!within(event.relatedTarget as Node | null)) close('dismiss') }}
+      onBlur={(event) => { if (!within(event.relatedTarget as Node | null)) close('blur') }}
     >
       <div className="ak-head">
         <Command className="icon sm" aria-hidden="true" />
@@ -433,7 +433,7 @@ export function ActionsHere({ x, y, place, startView = 'here', runHere, insertEx
           data-testid={at === 0 ? 'actions-here-child' : 'actions-here-grandchild'}
           style={{ left: place?.left ?? 0, top: place?.top ?? 0, opacity: place ? 1 : 0 }}  // measured before it shows; opacity (not visibility) so it can take the focus at once
           onKeyDown={(event) => onPanelKeyDown(at, event)}
-          onBlur={(event) => { if (!within(event.relatedTarget as Node | null)) close('dismiss') }}
+          onBlur={(event) => { if (!within(event.relatedTarget as Node | null)) close('blur') }}
         >
           {withFilter && (
             <div className="ak-filter">

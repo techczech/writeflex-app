@@ -196,6 +196,7 @@ import {
   type ExportOutcome,
 } from './export'
 import { exportBundleRequest, exportDocumentRequest } from './export-ipc'
+import { captureExportDestination, CHOOSE_EXPORT_AGAIN, type ExportDestination } from './export-destination'
 import { readTocDepthSource } from './export-toc-depth'
 import { exportCollectionTitle, exportDocumentTitle } from './export-title'
 import { startScreenLists, startScreenModel, withVaults, type StartScreenModel } from './start-screen-model'
@@ -1532,6 +1533,13 @@ export function registerIpc(
   // Cancelling there writes nothing and raises nothing. The file itself is written here, in main,
   // because only main may reach a folder outside the Workspace — which is the point of an export.
   const lastExport = new Map<number, string>()
+  const exportSelections = new WeakMap<WindowState, {
+    id: string
+    generation: number
+    workspace: Workspace
+    format: ExportFormat
+    destination?: ExportDestination
+  }>()
   const exportFormat = (value: unknown): ExportFormat => {
     if (!isExportFormat(value)) throw new Error(`“${String(value)}” is not an export format. Choose HTML or Word.`)
     return value
@@ -1562,10 +1570,18 @@ export function registerIpc(
     const state = stateForSender(event.sender.id)
     const workspace = requireWorkspace(state)
     const format = exportFormat(input?.format)
+    const selection = { id: randomUUID(), workspace, format, generation: state.bindGeneration, destination: undefined as ExportDestination | undefined }
+    exportSelections.set(state, selection)
     const name = input?.scope === 'collection'
       ? await suggestedName(workspace, { scope: 'collection', dir: String(input?.dir ?? ''), format })
       : await suggestedName(workspace, { scope: 'piece', path: String(input?.path ?? ''), format })
-    return { target: await askExportTarget(state, name, format), name }
+    const destination = await chooseHtmlWordDestination(state, name, format)
+    if (exportSelections.get(state) !== selection || state.bindGeneration !== selection.generation || state.workspace !== workspace) {
+      throw new Error(`This export choice expired. ${CHOOSE_EXPORT_AGAIN}`)
+    }
+    if (!destination) return { target: null, name }
+    selection.destination = destination
+    return { target: destination.path, name, choiceId: selection.id }
   })
   // The save dialog for an export, one for the document and Folio exports and for a saved Folio version's (ticket 11).
   const askExportTarget = async (state: ReturnType<typeof stateForSender>, name: string, format: ExportFormat | 'epub'): Promise<string | null> => {
@@ -1583,17 +1599,37 @@ export function registerIpc(
       remembered: settings.get(LAST_EXPORT_FOLDER_KEY),
       documents: app.getPath('documents'),
     }))
-    const target = result.canceled || !result.filePath ? null : result.filePath
+    return result.canceled || !result.filePath ? null : result.filePath
+  }
+  const rememberExportFolder = (target: string | null): void => {
+    if (process.env.WRITEFLEX_E2E === '1') return
     const folder = exportFolderToRemember(target)
-    // Live-surface state, not a change the writer made in Settings — so no changelog entry.
-    if (folder) settings.set(LAST_EXPORT_FOLDER_KEY, folder, 'Last export folder', { log: false })
-    return target
+    if (folder) void settings.set(LAST_EXPORT_FOLDER_KEY, folder, 'Last export folder', { log: false })
+  }
+  const chooseHtmlWordDestination = async (state: WindowState, name: string, format: ExportFormat) => {
+    const generation = state.bindGeneration
+    const target = await askExportTarget(state, name, format)
+    if (target === null) return null
+    const destination = await captureExportDestination(target)
+    if (state.bindGeneration !== generation) throw new Error(`This export choice expired. ${CHOOSE_EXPORT_AGAIN}`)
+    rememberExportFolder(target)
+    return destination
+  }
+  const takeExportSelection = (state: WindowState, request: { target: string; format: ExportFormat }, input: unknown): ExportDestination => {
+    const choiceId = (input as { choiceId?: unknown } | null)?.choiceId
+    const selection = exportSelections.get(state)
+    if (!selection?.destination || selection.id !== choiceId || selection.generation !== state.bindGeneration
+      || selection.workspace !== state.workspace || selection.destination.path !== request.target || selection.format !== request.format) {
+      throw new Error(`This export needs the location selected for it in this window. ${CHOOSE_EXPORT_AGAIN}`)
+    }
+    exportSelections.delete(state)
+    return selection.destination
   }
   // A saved Folio version exported, and marked as sent (Folio versions ticket 11): the version is read from the history, never the working files.
   registerFolioVersionExportIpc(ipcMain, {
     stateForSender,
     requireWorkspace,
-    chooseTarget: (event, name, format) => askExportTarget(stateForSender(event.sender.id), name, format),
+    chooseTarget: (event, name, format) => chooseHtmlWordDestination(stateForSender(event.sender.id), name, format),
     exported: (event, target) => { lastExport.set(event.sender.id, target) },
     // The staged suggestions are ledger records: the margins and the Versions tab both read again.
     versionsChanged: (event) => { const state = stateForSender(event.sender.id); sendSafe(state, 'versions:changed', null); sendSafe(state, 'changes:changed', null) },
@@ -1606,14 +1642,18 @@ export function registerIpc(
   }
   ipcMain.handle('export:document', async (event, input: unknown) => {
     const state = stateForSender(event.sender.id)
-    const outcome = await duringRestartHold('exporting', () => exportDocument(requireWorkspace(state), exportDocumentRequest(input)))
+    const request = exportDocumentRequest(input)
+    const target = takeExportSelection(state, request, input)
+    const outcome = await duringRestartHold('exporting', () => exportDocument(requireWorkspace(state), { ...request, target }))
     lastExport.set(event.sender.id, outcome.target)
     announceTocDepthSave(state, outcome)
     return outcome
   })
   ipcMain.handle('export:bundle', async (event, input: unknown) => {
     const state = stateForSender(event.sender.id)
-    const outcome = await duringRestartHold('exporting', () => exportBundle(requireWorkspace(state), exportBundleRequest(input)))
+    const request = exportBundleRequest(input)
+    const target = takeExportSelection(state, request, input)
+    const outcome = await duringRestartHold('exporting', () => exportBundle(requireWorkspace(state), { ...request, target }))
     lastExport.set(event.sender.id, outcome.target)
     announceTocDepthSave(state, outcome)
     return outcome
@@ -1641,7 +1681,7 @@ export function registerIpc(
   })
   ipcMain.handle('skills:apply-edit', (_event, rawInput: unknown) => {
     const input = parseSkillApplyEditInput(rawInput)
-    return skills.applyEdit(input.name, input.content)
+    return skills.applyEdit(input.name, input.content, input.basis)
   })
   ipcMain.handle('skills:open-for-editing', async (event, rawInput: unknown) => {
     const input = parseSkillOpenForEditingInput(rawInput)

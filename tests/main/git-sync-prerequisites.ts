@@ -1,3 +1,4 @@
+import { test } from 'bun:test'
 import { measureSyncGitRenames, renameStopMessage } from '../../src/main/git-vault-sync-rename-probe'
 import { createGitSyncScanner } from '../../src/main/git-vault-sync'
 import { testRequiring } from '../helpers/built-output'
@@ -13,3 +14,4 @@ const missingSyncScanner = scanner && 'unavailable' in scanner
 export const missingSyncPrerequisite = unsafeSyncGit ?? missingSyncScanner
 export const testWithSafeSyncGit = testRequiring(unsafeSyncGit)
 export const testWithSafeSyncGitAndGitleaks = testRequiring(missingSyncPrerequisite)
+export const concurrentTestWithSafeSyncGitAndGitleaks = missingSyncPrerequisite ? testRequiring(missingSyncPrerequisite) : test.concurrent

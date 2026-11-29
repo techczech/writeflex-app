@@ -61,9 +61,10 @@ export async function prepareRename(workspace: Workspace, input: RenameFileInput
     throw new Error(`Cannot rename ${JSON.stringify(input.path)} because its source or destination is outside the open Workspace.`)
   }
   const requestedPath = input.newPath.includes('/') ? input.newPath : `${posix.dirname(input.path)}/${input.newPath}`
-  const nameProblem = newPathNameProblem(workspace, requestedPath, { markdown: true, keepNameOf: input.path })
+  const finalPath = workspace.relative(destinationPath)
+  const nameProblem = newPathNameProblem(workspace, requestedPath, { markdown: true, keepNameOf: input.path, finalPath })
   if (nameProblem) throw new Error(nameProblem)
-  const plan = await planRenameRepair(workspace, input.path, workspace.relative(destinationPath))
+  const plan = await planRenameRepair(workspace, input.path, finalPath)
   const touchedPaths = [...new Set([
     sourcePath,
     destinationPath,

@@ -2,8 +2,10 @@
 // Guards ADR-0055 "Repository-wide incoming changes" (parcels 1, 1c, 4): a vault inside a larger repository never sends, overwrites or stages work in folders outside the vault, and stops before any repository-wide content conversion.
 // Real `git`, a bare remote and two clones through the shared fixture; no Electron.
 import { test, expect } from 'bun:test'
-import { fixture, tree, snapshot, text } from './git-vault-sync-fixture'
+import { fixtureForFile, tree, snapshot, text } from './git-vault-sync-fixture'
 import { testWithSafeSyncGit, testWithSafeSyncGitAndGitleaks } from './git-sync-prerequisites'
+
+const fixture = fixtureForFile()
 
 const timeout = 60_000
 

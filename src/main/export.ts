@@ -57,6 +57,7 @@ import { frontmatterBlock } from '../shared/markdown/frontmatter'
 import { coverWithDetails, folioHeaderDetails } from '../shared/folio-cover-details'
 import { folioCoverDetails } from './folio-details'
 import type { Workspace } from './workspace'
+import { exportWriteFailure, writeExportDestination, type ExportDestination } from './export-destination'
 import { assertCollectionWritable } from './collection-write-gate'
 
 // `imageSize` lives with the pictures now (both a copy and an export need it); re-exported here so
@@ -176,27 +177,15 @@ export function exportSaveDialogOptions(input: {
 
 // ---- Writing -------------------------------------------------------------------------------------
 
-/** A failed write, said as the writer should read it: what happened, and the way forward. Never an
- *  errno, never an exception string (ADR-0029's error state). */
-function writeFailure(error: unknown, target: string): Error {
-  const code = (error as { code?: string } | null)?.code
-  const folder = target.split('/').slice(0, -1).join('/') || target
-  if (code === 'EACCES' || code === 'EPERM' || code === 'EROFS') {
-    return new Error('WriteFlex could not write to that folder — it is read-only. Choose somewhere else, or check the folder’s permissions.')
-  }
-  if (code === 'ENOENT') return new Error(`That folder is no longer there (${folder}). Choose somewhere else.`)
-  if (code === 'ENOSPC') return new Error('The disk is full, so nothing was written. Free some space, or choose another disk.')
-  if (code === 'EISDIR') return new Error('That name belongs to a folder. Choose a file name instead.')
-  return new Error(`WriteFlex could not write the file (${(error as Error)?.message ?? 'unknown reason'}). Choose somewhere else, or try again.`)
-}
-
-async function write(target: string, content: string | Uint8Array): Promise<void> {
+async function write(target: string | ExportDestination, content: string | Uint8Array): Promise<void> {
+  if (typeof target !== 'string') return writeExportDestination(target, content)
+  // The CLI passes its own private staging path and places it under its destination claim.
   try {
     // An export into a Collection is a write to it; anywhere else is never gated.
     assertCollectionWritable(target)
     await writeFile(target, content)
   } catch (error) {
-    throw writeFailure(error, target)
+    throw exportWriteFailure(error, target)
   }
 }
 
@@ -285,8 +274,9 @@ function rowMetadata(
  */
 export async function exportDocument(
   workspace: Workspace,
-  input: { path: string; format: ExportFormat; target: string; html?: HtmlExportOptions } & KeepTocDepth,
+  input: { path: string; format: ExportFormat; target: string | ExportDestination; html?: HtmlExportOptions } & KeepTocDepth,
 ): Promise<ExportOutcome> {
+  const target = typeof input.target === 'string' ? input.target : input.target.path
   const { content, file } = await workspace.readFile(input.path)
   const document = readDocument(content)
   const title = exportDocumentTitle(content)
@@ -344,12 +334,12 @@ export async function exportDocument(
     const tocDepthSave = input.keepTocDepth
       ? await saveExportTocDepth(workspace, { kind: 'document', path: input.path }, options.tocDepth ?? null, content)
       : undefined
-    return { target: input.target, format: 'html', ...pictureReport(missingImages, pictures), pieces: 1, listed: 1, ...(tocDepthSave ? { tocDepthSave } : {}) }
+    return { target, format: 'html', ...pictureReport(missingImages, pictures), pieces: 1, listed: 1, ...(tocDepthSave ? { tocDepthSave } : {}) }
   }
   const fences = await loadSvgFences(document)
   const { children, missingImages } = docxContent(externalLinksOnly(document), { images: docxImages(pictures), svgFences: docxSvgFences(fences) })
   await write(input.target, await docxFile(children, title))
-  return { target: input.target, format: 'docx', ...pictureReport(missingImages, pictures), pieces: 1, listed: 1 }
+  return { target, format: 'docx', ...pictureReport(missingImages, pictures), pieces: 1, listed: 1 }
 }
 
 // ---- A whole Collection ------------------------------------------------------------------------------
@@ -406,8 +396,9 @@ function placePrefix(place: BundlePlace, index: number): string {
  */
 export async function exportBundle(
   workspace: Workspace,
-  input: { dir: string; format: ExportFormat; target: string; html?: HtmlExportOptions } & KeepTocDepth,
+  input: { dir: string; format: ExportFormat; target: string | ExportDestination; html?: HtmlExportOptions } & KeepTocDepth,
 ): Promise<ExportOutcome> {
+  const target = typeof input.target === 'string' ? input.target : input.target.path
   const collection = await listCollection(workspace, input.dir)
   const options = input.html ?? {}
   const title = await exportCollectionTitle(workspace, input.dir)
@@ -492,7 +483,7 @@ export async function exportBundle(
       { images: docxImages(pictures), svgFences: docxSvgFences(fences) },
     )
     await write(input.target, await docxFile(children, title))
-    return { target: input.target, format: 'docx', ...pictureReport(missed, pictures), pieces: pieces.length, listed }
+    return { target, format: 'docx', ...pictureReport(missed, pictures), pieces: pieces.length, listed }
   }
 
   // The link law. Targets are matched by the app's OWN rule (title → file name → alias), so a
@@ -583,7 +574,7 @@ export async function exportBundle(
   const tocDepthSave = input.keepTocDepth
     ? await saveExportTocDepth(workspace, { kind: 'folio', dir: input.dir }, options.tocDepth ?? null)
     : undefined
-  return { target: input.target, format: 'html', ...pictureReport(missingImages, pictures), pieces: pieces.length, listed, ...(tocDepthSave ? { tocDepthSave } : {}) }
+  return { target, format: 'html', ...pictureReport(missingImages, pictures), pieces: pieces.length, listed, ...(tocDepthSave ? { tocDepthSave } : {}) }
 }
 
 /** The name to open the save dialog with, for either scope. */

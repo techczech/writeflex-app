@@ -5,6 +5,7 @@
  * with `documentSaveSeams.betweenCheckAndWrite` standing where another program would act.
  */
 import { test, expect, beforeEach, afterEach, spyOn } from 'bun:test'
+import { execFileSync } from 'node:child_process'
 import { chmod, mkdir, mkdtemp, open, readFile, readdir, rename, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -108,6 +109,29 @@ test('with expect, a document rewritten after its bytes were read but before its
   expect(await readFile(join(root, 'notes/draft.md'), 'utf8')).toBe('EXTERNAL NEWER VERSION\n')
   expect((await readdir(join(root, 'notes'))).sort()).toEqual(['draft.md'])
 })
+
+for (const [seam, moment] of [
+  ['afterFingerprintRead', 'after the read'],
+  ['afterFingerprint', 'just before placement'],
+] as const) {
+  test.skipIf(process.platform !== 'darwin')(`a guarded save accepts an extended attribute change ${moment}`, async () => {
+    const file = join(root, 'notes/draft.md')
+    documentSaveSeams[seam] = async () => {
+      const before = await stat(file, { bigint: true })
+      execFileSync('/usr/bin/xattr', ['-w', 'com.example.test', '1', file])
+      const after = await stat(file, { bigint: true })
+      expect(after.ctimeNs).not.toBe(before.ctimeNs)
+      expect(after.mtimeNs).toBe(before.mtimeNs)
+      expect(await readFile(file)).toEqual(Buffer.from(DOC))
+    }
+
+    const next = 'Saved after a metadata change.\n'
+    const saved = await ws.saveFile('notes/draft.md', next, { documentOnly: true, expect: { fingerprint: fingerprintOf(DOC) } })
+    expect(saved.content).toBe(next)
+    expect(await readFile(file)).toEqual(Buffer.from(next))
+    expect(await readdir(join(root, 'notes'))).toEqual(['draft.md'])
+  })
+}
 
 test('with expect, a document rewritten while its bytes were being read (the read returns the old bytes) is refused: the newer version stays, no temporary file is left', async () => {
   const probe = await open(join(root, 'notes/draft.md'), 'r')
