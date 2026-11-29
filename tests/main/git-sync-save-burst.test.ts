@@ -1,9 +1,9 @@
 import { expect } from 'bun:test'
-import { testWithSafeSyncGitAndGitleaks } from './git-sync-prerequisites'
+import { concurrentTestWithSafeSyncGitAndGitleaks } from './git-sync-prerequisites'
 
 // Electron and timer stand-ins stay in a separate process, as in the quit regressions.
 for (const mode of ['burst', 'crash'] as const) {
-  testWithSafeSyncGitAndGitleaks(`save bookkeeping: ${mode === 'burst' ? '20 saves share a status pass and send every edit at the deadline' : 'the first save survives a controller crash'}`, async () => {
+  concurrentTestWithSafeSyncGitAndGitleaks(`save bookkeeping: ${mode === 'burst' ? '20 saves share a status pass and send every edit at the deadline' : 'the first save survives a controller crash'}`, async () => {
     const child = Bun.spawn([process.execPath, 'tests/main/git-sync-save-burst-probe.ts', mode], { stdout: 'pipe', stderr: 'pipe' })
     const [out, err, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited])
     console.info(out.trim())

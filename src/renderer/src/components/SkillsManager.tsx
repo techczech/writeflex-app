@@ -10,6 +10,7 @@ import {
   X,
 } from 'lucide-react'
 import type { SkillMeta } from '../../../preload'
+import { STALE_SKILL_EDIT, type SkillEditProposal as SkillEditProposalData } from '../../../shared/skill-edit'
 import {
   ScopeIcon,
   orderSkills,
@@ -30,7 +31,7 @@ type SkillsManagerProps = {
 }
 
 type Selection = { kind: 'skill'; name: string } | { kind: 'error'; source: string }
-type Proposal = { current: string; proposed: string }
+type RequestedProposal = { skill: SkillMeta; edit: SkillEditProposalData }
 type DiffLine = { kind: 'equal' | 'added' | 'removed'; text: string }
 
 export function filterSkills(skills: readonly SkillMeta[], query: string): SkillMeta[] {
@@ -174,10 +175,11 @@ export function SkillsManager({
   const [detailLoading, setDetailLoading] = useState(detail === null && selection?.kind === 'skill')
   const [mode, setMode] = useState<'view' | 'ask'>('view')
   const [request, setRequest] = useState('')
-  const [proposal, setProposal] = useState<Proposal | null>(null)
+  const [proposal, setProposal] = useState<RequestedProposal | null>(null)
   const [proposing, setProposing] = useState(false)
   const [applying, setApplying] = useState(false)
   const [actionError, setActionError] = useState('')
+  const pendingEdit = useRef<symbol | null>(null)
   const dialogRef = useRef<HTMLDivElement | null>(null)
   const filterRef = useRef<HTMLInputElement | null>(null)
 
@@ -188,6 +190,11 @@ export function SkillsManager({
     ? errors.find((error) => error.source === selection.source) ?? null
     : null
   const visibleSkills = useMemo(() => filterSkills(skills, query), [query, skills])
+
+  const attachDialog = useCallback((element: HTMLDivElement | null) => {
+    dialogRef.current = element
+    if (!element) pendingEdit.current = null
+  }, [])
 
   useEffect(() => { filterRef.current?.focus() }, [])
 
@@ -213,66 +220,100 @@ export function SkillsManager({
     return () => { cancelled = true }
   }, [detail?.name, selection])
 
-  const selectSkill = useCallback((name: string) => {
-    setSelection({ kind: 'skill', name })
-    setDetail((current) => current?.name === name ? current : null)
+  const resetEdit = useCallback(() => {
+    pendingEdit.current = null
     setMode('view')
     setProposal(null)
     setRequest('')
+    setProposing(false)
+    setApplying(false)
     setActionError('')
   }, [])
 
+  const close = useCallback(() => {
+    pendingEdit.current = null
+    onClose()
+  }, [onClose])
+
+  const selectSkill = useCallback((name: string) => {
+    resetEdit()
+    setSelection({ kind: 'skill', name })
+    setDetail((current) => current?.name === name ? current : null)
+  }, [resetEdit])
+
   const submitRequest = useCallback(async () => {
     if (!selectedMeta || !request.trim() || proposing) return
+    const operation = Symbol()
+    pendingEdit.current = operation
     setProposing(true)
+    setApplying(false)
     setProposal(null)
     setActionError('')
     try {
-      setProposal(await window.writeflex.skills.proposeEdit(selectedMeta.name, request.trim()))
+      const edit = await window.writeflex.skills.proposeEdit(selectedMeta.name, request.trim())
+      if (pendingEdit.current === operation) setProposal({ skill: selectedMeta, edit })
     } catch (error) {
-      setActionError(`${skillDisplayName(selectedMeta)}'s editor could not run — ${humanSkillEditReason(error)}`)
+      if (pendingEdit.current === operation) {
+        setActionError(`${skillDisplayName(selectedMeta)}'s editor could not run — ${humanSkillEditReason(error)}`)
+      }
     } finally {
-      setProposing(false)
+      if (pendingEdit.current === operation) {
+        pendingEdit.current = null
+        setProposing(false)
+      }
     }
   }, [proposing, request, selectedMeta])
 
   const applyProposal = useCallback(async () => {
-    if (!selectedMeta || !proposal || applying) return
+    if (!proposal || applying) return
+    const operation = Symbol()
+    pendingEdit.current = operation
+    const { skill, edit: { proposed, ...basis } } = proposal
     setApplying(true)
     setActionError('')
     try {
-      await window.writeflex.skills.applyEdit(selectedMeta.name, proposal.proposed)
+      await window.writeflex.skills.applyEdit(skill.name, proposed, basis)
       const [nextDetail, nextRegistry] = await Promise.all([
-        window.writeflex.skills.get(selectedMeta.name),
+        window.writeflex.skills.get(skill.name),
         window.writeflex.skills.list(),
       ])
-      setDetail(nextDetail.skill)
+      // A completed write still refreshes the shared registry after the writer moves.
       onRegistryChanged(nextRegistry)
-      setMode('view')
-      setProposal(null)
-      setRequest('')
+      if (pendingEdit.current !== operation) return
+      setDetail(nextDetail.skill)
+      resetEdit()
     } catch (error) {
-      setActionError(`${skillDisplayName(selectedMeta)} could not be updated — ${humanSkillEditReason(error)}`)
+      if (pendingEdit.current !== operation) return
+      const message = error instanceof Error ? error.message : String(error)
+      if (message.includes(STALE_SKILL_EDIT)) {
+        setProposal(null)
+        setActionError(STALE_SKILL_EDIT)
+      } else {
+        setActionError(`${skillDisplayName(skill)} could not be updated — ${humanSkillEditReason(error)}`)
+      }
     } finally {
-      setApplying(false)
+      if (pendingEdit.current === operation) {
+        pendingEdit.current = null
+        setApplying(false)
+      }
     }
-  }, [applying, onRegistryChanged, proposal, selectedMeta])
+  }, [applying, onRegistryChanged, proposal, resetEdit])
 
   const editByHand = useCallback(async () => {
     if (!selectedMeta) return
     setActionError('')
     try {
       await window.writeflex.skills.openForEditing(selectedMeta.name)
-      onClose()
+      close()
     } catch (error) {
       setActionError(`${skillDisplayName(selectedMeta)} could not be opened — ${humanSkillEditReason(error)}`)
     }
-  }, [onClose, selectedMeta])
+  }, [close, selectedMeta])
 
   function onDialogKeyDown(event: React.KeyboardEvent<HTMLDivElement>): void {
     if (event.key === 'Escape') {
       event.preventDefault()
-      onClose()
+      close()
       return
     }
     if (event.key !== 'Tab') return
@@ -299,14 +340,14 @@ export function SkillsManager({
 
   return (
     <div
-      ref={dialogRef}
+      ref={attachDialog}
       className="overlay open"
       role="dialog"
       aria-modal="true"
       aria-label="Manage skills"
       tabIndex={-1}
       onKeyDown={onDialogKeyDown}
-      onMouseDown={(event) => { if (event.target === event.currentTarget) onClose() }}
+      onMouseDown={(event) => { if (event.target === event.currentTarget) close() }}
     >
       <div className="sheet skills-manager-sheet">
         <header className="skills-manager-head">
@@ -314,7 +355,7 @@ export function SkillsManager({
           <strong>{title}</strong>
           {source && <span className="skill-source-chip" title={source}>{skillSourceTail(source, selectedMeta?.name)}</span>}
           <span className="gap" />
-          <button type="button" className="icon-button" onClick={onClose} title="Close skills manager (Esc)" aria-label="Close skills manager">
+          <button type="button" className="icon-button" onClick={close} title="Close skills manager (Esc)" aria-label="Close skills manager">
             <X className="icon sm" aria-hidden="true" />
           </button>
         </header>
@@ -361,7 +402,10 @@ export function SkillsManager({
                     aria-selected={selection?.kind === 'error' && selection.source === error.source}
                     role="option"
                     key={`${error.source}:${error.message}`}
-                    onClick={() => { setSelection({ kind: 'error', source: error.source }); setMode('view'); setActionError('') }}
+                    onClick={() => {
+                      resetEdit()
+                      setSelection({ kind: 'error', source: error.source })
+                    }}
                     title={`${error.source}: ${error.message}`}
                   >
                     <AlertTriangle className="icon sm" aria-hidden="true" />
@@ -426,11 +470,11 @@ export function SkillsManager({
                     </form>
                     {proposal && (
                       <SkillEditProposal
-                        current={proposal.current}
-                        proposed={proposal.proposed}
+                        current={proposal.edit.current}
+                        proposed={proposal.edit.proposed}
                         applying={applying}
                         onApply={() => void applyProposal()}
-                        onDiscard={() => { setMode('view'); setProposal(null); setRequest(''); setActionError('') }}
+                        onDiscard={resetEdit}
                       />
                     )}
                     {!proposal && !proposing && <p className="skill-edit-hint">Press ↵ to ask for a visible change to this file.</p>}

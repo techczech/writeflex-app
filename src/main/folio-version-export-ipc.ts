@@ -9,6 +9,7 @@
  * `folio-versions:mark-sent` is the standalone Mark as sent… (nothing is exported).
  */
 import { isExportFormat, type ExportFormat } from './export'
+import type { ExportDestination } from './export-destination'
 import { htmlOptions } from './export-ipc'
 import { FolioVersionExportRefused, openVersionForExport } from './folio-version-export'
 import { FolioMarkRefused, markFolioVersionSent } from './folio-version-mark-sent'
@@ -28,7 +29,7 @@ export type FolioVersionExportIpcDependencies<State> = {
   stateForSender: (id: number) => State
   requireWorkspace: (state: State) => Workspace
   /** Ask where the file goes (the system save dialog); null when the writer cancelled. `name` is the suggested file name. */
-  chooseTarget: (event: ExportIpcEvent, name: string, format: ExportFormat) => Promise<string | null>
+  chooseTarget: (event: ExportIpcEvent, name: string, format: ExportFormat) => Promise<ExportDestination | null>
   /** Told the file that was written, so "Show in Finder" can reveal it. */
   exported: (event: ExportIpcEvent, target: string) => void
   /** Told the Folio journal changed (a mark was written), so the lists read again. */
@@ -78,7 +79,7 @@ export function registerFolioVersionExportIpc<State>(ipc: FolioVersionExportIpcR
       if (target === null) return { status: 'cancelled' }
       // An update's restart waits while the file is written (ADR-0054).
       const outcome = await duringRestartHold('exporting', () => opened.export(request.format, target, request.html))
-      dependencies.exported(event, target)
+      dependencies.exported(event, outcome.target)
       // The mark comes after the file: a failed export writes none. A mark that cannot be written never undoes the file.
       let sentTo: string | undefined
       let markRefused: string | undefined

@@ -225,7 +225,12 @@ export function useWriterMode(deps: WriterModeDeps): WriterMode {
     currentSessionId(path)
     const memo = writerModes.current.get(path)
     if (memo) return memo
-    const stored = typeof root === 'string' ? localStorage.getItem(writerModeKey(root, path)) : null
+    let stored: string | null = null
+    try {
+      if (typeof root === 'string') stored = localStorage.getItem(writerModeKey(root, path))
+    } catch {
+      // The content default still lets the writer open the document.
+    }
     const mode = stored === 'drafting' || stored === 'reviewing'
       ? stored
       : writerReviewModeForContent(content)
@@ -292,7 +297,11 @@ export function useWriterMode(deps: WriterModeDeps): WriterMode {
   const changeWriterMode = useCallback((mode: WriterReviewMode) => {
     if (!active) return
     writerModes.current.set(active, mode)
-    if (typeof root === 'string') localStorage.setItem(writerModeKey(root, active), mode)
+    try {
+      if (typeof root === 'string') localStorage.setItem(writerModeKey(root, active), mode)
+    } catch {
+      // The live mode and session memo still apply when storage is unavailable.
+    }
     setWriterMode(mode)
     if (mode === 'drafting') void foldWriterEdits(active)
     else editorRef.current?.revealDraftingSession(active)

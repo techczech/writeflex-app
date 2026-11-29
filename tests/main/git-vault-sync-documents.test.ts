@@ -8,8 +8,10 @@ import { join } from 'node:path'
 import { createGitVaultSync } from '../../src/main/git-vault-sync'
 import { SettingsStore } from '../../src/main/settings'
 import { Workspace } from '../../src/main/workspace'
-import { fixture, tree, snapshot, text, mergesWithoutRenames } from './git-vault-sync-fixture'
+import { fixtureForFile, tree, snapshot, text, mergesWithoutRenames } from './git-vault-sync-fixture'
 import { testWithSafeSyncGit, testWithSafeSyncGitAndGitleaks, missingSyncPrerequisite } from './git-sync-prerequisites'
+
+const fixture = fixtureForFile()
 
 const timeout = 60_000
 
@@ -172,14 +174,24 @@ testWithSafeSyncGitAndGitleaks('M1 apply waits for the actual Workspace save tur
  const f=await fixture();try{
   const {Workspace}=await import('../../src/main/workspace'),ws=new Workspace(f.a)
   await f.put(f.b,'draft.md','Incoming B.\n');await f.B.send(f.bv)
-  let release!:()=>void,locked!:()=>void,prepared!:()=>void
-  const lockReady=new Promise<void>(r=>locked=r),prepareReady=new Promise<void>(r=>prepared=r),gate=new Promise<void>(r=>release=r)
-  const writer=ws.exclusiveAll(async()=>{locked();await gate;await ws.saveFile('draft.md','Newest real Workspace save.\n')})
-  await lockReady
-  const receiving=f.engineA({withFileLock:(_p,work)=>ws.exclusiveAll(work),checkpoint:async phase=>{if(phase==='before-apply')prepared()}}).fetchAndIntegrate(f.av)
-  await prepareReady
-  for(let i=0;i<300&&ws.writersWaiting===0;i++)await new Promise(r=>setTimeout(r,10))
-  const waiting=ws.writersWaiting;release();await writer
+  const lockReady = Promise.withResolvers<void>()
+  const queued = Promise.withResolvers<number>()
+  const gate = Promise.withResolvers<void>()
+  const writer = ws.exclusiveAll(async () => {
+    lockReady.resolve()
+    await gate.promise
+    await ws.saveFile('draft.md', 'Newest real Workspace save.\n')
+  })
+  await lockReady.promise
+  const receiving = f.engineA({ withFileLock: (_paths, work) => {
+    const turn = ws.exclusiveAll(work)
+    queued.resolve(ws.writersWaiting)
+    return turn
+  } }).fetchAndIntegrate(f.av)
+  // If a regression bypasses the lock, the receive itself finishes this wait with zero queued writers.
+  let waiting: number
+  try { waiting = await Promise.race([queued.promise, receiving.then(() => ws.writersWaiting)]) }
+  finally { gate.resolve(); await writer }
   const result=await receiving;expect(waiting).toBeGreaterThan(0)
   expect(await text(f.a,'draft.md')).toBe('Newest real Workspace save.\n');expect(result.pairs.some(p=>p.local==='draft.md')).toBe(true)
  }finally{await f.close()}

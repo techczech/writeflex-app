@@ -10,26 +10,26 @@ function storageKey(root: string, path: string): string {
 }
 
 export function saveCursor(
-  storage: Pick<Storage, 'getItem' | 'setItem'>,
   root: string,
   path: string,
-  pos: CursorPos
+  pos: CursorPos,
+  storage?: Pick<Storage, 'setItem'>,
 ): void {
   try {
-    storage.setItem(storageKey(root, path), JSON.stringify(pos))
+    const store = storage ?? localStorage
+    store.setItem(storageKey(root, path), JSON.stringify(pos))
   } catch {
-    // setItem can throw (quota exceeded, storage disabled); losing one cursor save is harmless,
-    // crashing the editor over it is not.
+    // Cursor persistence is best effort if storage is blocked or full.
   }
 }
 
 export function loadCursor(
-  storage: Pick<Storage, 'getItem' | 'setItem'>,
   root: string,
-  path: string
+  path: string,
+  storage?: Pick<Storage, 'getItem'>,
 ): CursorPos | null {
   try {
-    const raw = storage.getItem(storageKey(root, path))
+    const raw = (storage ?? localStorage).getItem(storageKey(root, path))
     if (raw === null) return null
     const parsed: unknown = JSON.parse(raw)
     if (

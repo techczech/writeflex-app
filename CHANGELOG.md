@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.29.0-alpha.12] — 2026-11-29
+
+An alpha: early, and it can break.
+
+### Fixed
+- The check that keeps secrets out of WriteFlex's public source now refuses unless every file was scanned.
+- An HTML or Word export no longer overwrites a file another program saved at that place meanwhile.
+- Applying an older suggested change to a skill no longer overwrites newer edits.
+- A failed backup helper build keeps the last verified one.
+- WriteFlex opens normally when it cannot read view settings.
+- Commands that finish late stay where you are: creating a file from the Files sidebar, and skill suggestions stay with the skill that asked.
+- New files and folders cannot take Windows device names such as CON, NUL or COM1.
+- After closing Actions Here, focus stays where you moved it.
+
 ## [0.29.0-alpha.11] — 2026-11-29
 
 An alpha: early, and it can break.

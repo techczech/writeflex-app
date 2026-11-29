@@ -1,15 +1,18 @@
 import { expect } from 'bun:test'
 import { readFile, writeFile, lstat, utimes, open } from 'node:fs/promises'
 import { join } from 'node:path'
-import { fixture, largeFiles } from './git-vault-sync-fixture'
+import { fixtureForFile, largeFixtureForFile } from './git-vault-sync-fixture'
 import { testWithSafeSyncGitAndGitleaks as test } from './git-sync-prerequisites'
 import { readLargeEvidence } from '../../src/main/git-vault-sync-large-evidence'
 import { syncGit } from '../../src/main/git-vault-sync-git'
 
+const fixture = fixtureForFile()
+const largeFiles = largeFixtureForFile([32, 100_000_001]).files
+
 for(const operation of ['send','fetchAndIntegrate'] as const)test(`incoming LFS difference refuses ${operation} without moving HEAD, index or payload; plain Git unblocks it`,async()=>{
  const f=await fixture()
  try{
-  const large=await largeFiles(f,[32,100_000_001])
+  const large=await largeFiles(f)
   await f.put(f.b,'inspection.lfs','Other Mac payload.\n');f.git(f.b,'add','inspection.lfs');f.git(f.b,'commit','-m','Manual LFS change');f.git(f.b,'push')
   await f.put(f.a,'draft.md','Local writing still waiting.\n')
   const head=f.git(f.a,'rev-parse','HEAD'),index=await readFile(join(f.a,'.git/index')),bytes=await readFile(join(f.a,'inspection.lfs'))
@@ -32,7 +35,7 @@ for(const operation of ['send','fetchAndIntegrate'] as const)test(`incoming LFS 
 test('ordinary incoming writing is received while local LFS payload stays held',async()=>{
  const f=await fixture()
  try{
-  const large=await largeFiles(f,[32,100_000_001]);await f.put(f.a,'inspection.lfs','Held here.\n')
+  const large=await largeFiles(f);await f.put(f.a,'inspection.lfs','Held here.\n')
   await f.put(f.b,'second.md','Incoming prose.\n');expect((await f.B.send(f.bv)).reason).toBeUndefined()
   await large.reset();const bytes=await readFile(join(f.a,'inspection.lfs')),result=await f.A.fetchAndIntegrate(f.av)
   expect(result.reason).toBeUndefined();expect(result.held?.map(p=>p.path)).toContain('inspection.lfs')
@@ -43,7 +46,7 @@ test('ordinary incoming writing is received while local LFS payload stays held',
 test('a merge that inherits its LFS entry from a parent is not a new held-file change',async()=>{
  const f=await fixture()
  try{
-  await largeFiles(f,[32,100_000_001])
+  await largeFiles(f)
   await f.put(f.a,'draft.md','Local committed prose.\n');f.git(f.a,'commit','-am','Local prose')
   await f.put(f.b,'inspection.lfs','Remote LFS committed explicitly.\n');f.git(f.b,'add','inspection.lfs');f.git(f.b,'commit','-m','Remote LFS');f.git(f.b,'push')
   f.git(f.a,'fetch','origin');f.git(f.a,'-c','user.name=WriteFlex on Mac A','-c','user.email=writeflex@localhost','merge','--no-ff','origin/main','-m','WriteFlex: inherited remote LFS')
@@ -59,7 +62,7 @@ test('a merge that inherits its LFS entry from a parent is not a new held-file c
 test('old hold causes disappear when the path or its own cause is gone, including after reopening',async()=>{
  const f=await fixture()
  try{
-  await largeFiles(f,[32,100_000_001]);await f.put(f.a,'inspection.lfs','Changed.\n');expect((await f.A.status(f.av)).held?.map(p=>p.path)).toContain('inspection.lfs')
+  await largeFiles(f);await f.put(f.a,'inspection.lfs','Changed.\n');expect((await f.A.status(f.av)).held?.map(p=>p.path)).toContain('inspection.lfs')
   f.git(f.a,'rm','-f','inspection.lfs');f.git(f.a,'commit','-m','Remove held file with Git');f.git(f.a,'push');f.git(f.b,'pull','--ff-only')
   expect((await f.engineA().status(f.av)).held?.map(p=>p.path)).not.toContain('inspection.lfs')
   await f.put(f.a,'small.lfs','Now ordinary.\n');expect((await f.A.status(f.av)).held?.map(p=>p.path)).toContain('small.lfs')
@@ -72,7 +75,7 @@ test('old hold causes disappear when the path or its own cause is gone, includin
 test('pointer-only LFS checks write local evidence without touching the index; stale file or object identities discard it',async()=>{
  const f=await fixture()
  try{
-  await largeFiles(f,[32,100_000_001])
+  await largeFiles(f)
   const pointer=f.git(f.a,'show','HEAD:inspection.lfs')+'\n',path=join(f.a,'inspection.lfs'),git=syncGit(f.a,f.gitEnv)
   await writeFile(path,pointer);const original=await readFile(join(f.a,'.git/index'))
   expect((await f.A.status(f.av)).held?.map(p=>p.path)).toContain('inspection.lfs')

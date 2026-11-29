@@ -408,7 +408,10 @@ export function buildVerbTable(
           // Agent notes about a document never land beside it under a model-chosen name (2026-09-12).
           const refusal = createFileNoteRefusal(input.path)
           if (refusal) return fail(refusal)
-          const nameProblem = newPathNameProblem(workspace, input.path, { markdown: true })
+          const nameProblem = newPathNameProblem(workspace, input.path, {
+            markdown: true,
+            finalPath: normaliseMarkdownPath(input.path),
+          })
           if (nameProblem) return fail(nameProblem)
           const created = await workspace.createFile(input.path, input.content)
           return ok(`Created ${created.file.path}.`, created)

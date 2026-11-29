@@ -9,19 +9,24 @@ import { execFileSync, spawnSync } from 'node:child_process'
 import { join } from 'node:path'
 import { EventEmitter } from 'node:events'
 import { electronMainStandIn } from '../helpers/electron-main-stand-in'
+import { trackProbeAuditDeadlines } from './git-sync-probe-deadlines'
+
 const handlers = new Map<string, (...args: any[]) => any>()
 let scratch = ''
 mock.module('electron', () => ({ ...electronMainStandIn, app: { getPath: () => scratch, getVersion: () => 'test', isPackaged: false }, ipcMain: { handle: (name: string, fn: (...args: any[]) => any) => handlers.set(name, fn) } }))
 const { fixture, largeFiles } = await import('./git-vault-sync-fixture')
 const { pendingFingerprint } = await import('../../src/main/git-sync-progress')
 const mode = process.argv[2]
+const template = process.argv[3]
 const f = await fixture()
 scratch = f.base
 const originalInterval = globalThis.setInterval, originalClear = globalThis.clearInterval, originalNow = Date.now
 const originalEnv = Object.fromEntries(['HOME', 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM', 'GIT_TERMINAL_PROMPT'].map(k => [k, process.env[k]]))
 const observers: Array<{ mockRestore(): void }> = []
+let proof: unknown
+const finishAuditDeadlines = trackProbeAuditDeadlines()
 try {
-  const large = await largeFiles(f), payloads = [f.a, f.b].flatMap(root => large.paths.map(p => join(root, p)))
+  const large = await largeFiles(f, undefined, template), payloads = [f.a, f.b].flatMap(root => large.paths.map(p => join(root, p)))
   if (mode === 'held' || mode === 'held-controller') {
     await f.put(f.a,'inspection.lfs','Staged changed LFS.\n');f.git(f.a,'add','inspection.lfs');await f.put(f.a,'inspection.lfs','Unstaged changed LFS.\n')
     const fd=await fs.open(join(f.a,'large.bin'),'r+');try{await fd.write(Buffer.from('edit'),0,4,0)}finally{await fd.close()}
@@ -176,7 +181,7 @@ try {
     expect([f.a, f.b].map(root => f.git(root, 'ls-files', '-s', '--', ...large.paths))).toEqual(objects)
   }
   const filterCalls = await large.calls()
-  console.log(JSON.stringify({ mode, controlDenied, nodePayloadReads, filterCalls, gitPayloadReads: 0, proof: 'OS denies worktree payload reads and non-metadata access to the large Git blob; actual LFS transfer adapter records invocations', sizes: large.sizes }))
+  proof = { mode, controlDenied, nodePayloadReads, filterCalls, gitPayloadReads: 0, proof: 'OS denies worktree payload reads and non-metadata access to the large Git blob; actual LFS transfer adapter records invocations', sizes: large.sizes }
   expect(nodePayloadReads).toBe(0); expect(filterCalls).toEqual([])
 } finally {
   setSystemTime()
@@ -184,3 +189,5 @@ try {
   for (const [k, v] of Object.entries(originalEnv)) if (v === undefined) delete process.env[k]; else process.env[k] = v
   await f.close()
 }
+console.log(JSON.stringify(proof))
+finishAuditDeadlines()

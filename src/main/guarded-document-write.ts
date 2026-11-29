@@ -32,9 +32,9 @@
  */
 import { guardFolioWrite, finishFolioWrite, type FolioWriteOptions } from './folio-declaration'
 import { settleVersionMoves } from './version-moves'
-import { constants, lstatSync, realpathSync } from 'node:fs'
+import { constants, lstatSync, realpathSync, renameSync, type BigIntStats } from 'node:fs'
 import { createHash, randomUUID } from 'node:crypto'
-import { link, lstat, open, realpath, rename, unlink, type FileHandle } from 'node:fs/promises'
+import { link, lstat, open, realpath, unlink, type FileHandle } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path'
 import { assertCollectionWritable } from './collection-write-gate'
 import { isHiddenFolderName } from './document-path'
@@ -121,13 +121,15 @@ export class GuardedWriteRefused extends Error {
   }
 }
 
-type GuardedWriteOptions = {
-  folioOptions?: FolioWriteOptions
+type GuardedPlacementOptions = {
   seams?: WriteSeams
-  expect?: { fingerprint: string }
+  expect?: { fingerprint: string; stamp?: FileIdentity }
   beforeCommit?: (target: CommitTarget) => void
   inFolder?: FolderIdentity
+  stagePrefix?: string
 }
+
+type GuardedWriteOptions = GuardedPlacementOptions & { folioOptions?: FolioWriteOptions }
 
 type GuardedWorkspace = Pick<Workspace, 'root' | 'classifyPath' | 'absolute'> & Partial<Pick<Workspace, 'exclusiveAll'>>
 
@@ -202,12 +204,15 @@ async function cleanUpStaged(error: unknown, at: string, id: StagedId): Promise<
   return reported
 }
 
-/** Refuses unless the ordinary file standing at `final` is `standing` and its bytes have `fingerprint`. Returns the
- *  file's state (device, inode, size, modification time) from the same handle, taken BEFORE its bytes were read and
- *  found the same after: the state of the bytes that were hashed, which the commit looks for at the name. A file
- *  changed while it was read, or after, before its state was looked at again, is refused: a state taken only after
- *  the read could describe newer bytes than the ones that matched. */
-async function assertUnchanged(final: string, standing: { ino: number; dev: number }, fingerprint: string, path: string, seams: WriteSeams): Promise<FileIdentity> {
+// File providers can update extended attributes without touching the file's contents.
+function sameStamp(a: FileIdentity, b: FileIdentity): boolean {
+  return a.dev === b.dev && a.ino === b.ino && a.size === b.size && a.mtimeNs === b.mtimeNs
+}
+
+export type GuardedFileBasis = { fingerprint: string; stamp: FileIdentity }
+
+/** Snapshot an ordinary file's identity and exact bytes through a no-follow handle. */
+export async function readGuardedFileBasis(final: string, standing: BigIntStats, path: string, afterRead?: () => void | Promise<void>): Promise<GuardedFileBasis> {
   let handle: FileHandle
   try {
     handle = await open(final, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
@@ -216,31 +221,25 @@ async function assertUnchanged(final: string, standing: { ino: number; dev: numb
   }
   try {
     const opened = await handle.stat({ bigint: true })
-    if (!opened.isFile() || Number(opened.ino) !== standing.ino || Number(opened.dev) !== standing.dev) throw new GuardedWriteRefused('changed', path)
     const before = fileIdentityOf(opened)
+    if (!opened.isFile() || !sameStamp(before, standing)) throw new GuardedWriteRefused('changed', path)
     const bytes = await handle.readFile()
-    await seams.afterFingerprintRead?.(path)
-    const after = fileIdentityOf(await handle.stat({ bigint: true }))
-    if (after.dev !== before.dev || after.ino !== before.ino || after.size !== before.size || after.mtimeNs !== before.mtimeNs) throw new GuardedWriteRefused('changed', path)
-    if (createHash('sha256').update(bytes).digest('hex') !== fingerprint) throw new GuardedWriteRefused('changed', path)
-    return before
+    await afterRead?.()
+    if (!sameStamp(before, await handle.stat({ bigint: true }))) throw new GuardedWriteRefused('changed', path)
+    return { fingerprint: createHash('sha256').update(bytes).digest('hex'), stamp: before }
   } finally {
     await handle.close()
   }
 }
 
-/** Whether the name `final`, looked at now without following a link, holds the state `read` (a file read and
- *  matched), or, `read` null, nothing at all. Synchronous: it runs in the tick of the commit. */
+/** Look again at the same name in the tick of the placement, without following a final link. */
 function stillStanding(final: string, read: FileIdentity | null): boolean {
-  let now: FileIdentity
   try {
     const there = lstatSync(final, { bigint: true })
-    if (!there.isFile()) return false
-    now = fileIdentityOf(there)
+    return read !== null && there.isFile() && sameStamp(there, read)
   } catch (error) {
     return read === null && errorCode(error) === 'ENOENT'
   }
-  return read !== null && now.dev === read.dev && now.ino === read.ino && now.size === read.size && now.mtimeNs === read.mtimeNs
 }
 
 /**
@@ -275,17 +274,6 @@ async function writeDocumentGuardedHeld(
   mode: 'create' | 'replace',
   options: GuardedWriteOptions = {},
 ): Promise<GuardedWriteResult> {
-  const seams = options.seams ?? {}
-  const pinned = options.inFolder
-  // Runs with the caller's `beforeCommit`, in the same tick as the commit: the folder is still the pinned one, the
-  // name still holds what was checked there (`at.read`: the state of the file read and matched, or null for no
-  // file; no `at`, no state was checked), and the caller is told the real folder the file takes its name in. The
-  // name is looked at before the caller is told, so a refusal here leaves no record of a write that did not happen.
-  const commitCheck = (at?: { final: string; read: FileIdentity | null }): void => {
-    if (pinned && !isPinnedFolder(folder, pinned)) throw new GuardedWriteRefused('swapped', path)
-    if (at && !stillStanding(at.final, at.read)) throw new GuardedWriteRefused(at.read ? 'changed' : 'exists', path)
-    options.beforeCommit?.({ folder, staged: written })
-  }
   assertCollectionWritable(ws.root)
   settleVersionMoves(ws.root)
   const verdict = ws.classifyPath(path, 'file')
@@ -295,22 +283,45 @@ async function writeDocumentGuardedHeld(
   if (existing?.isSymbolicLink()) throw new GuardedWriteRefused('is-a-link', path)
   if (mode === 'create' && existing) throw new GuardedWriteRefused('exists', path)
   if (mode === 'replace' && !existing?.isFile()) throw new GuardedWriteRefused('not-a-file', path)
-  // Bytes worked out from a document that is not there now are not written as a new one.
-  if (mode === 'create' && options.expect) throw new GuardedWriteRefused('changed', path)
   const parent = await realDocumentParent(ws, absolute)
   if ('refused' in parent) throw new GuardedWriteRefused(parent.refused, path)
-  const folder = parent.real
-  if (pinned && !isPinnedFolder(folder, pinned)) throw new GuardedWriteRefused('swapped', path)
+  if (options.inFolder && !isPinnedFolder(parent.real, options.inFolder)) throw new GuardedWriteRefused('swapped', path)
   const folioCommit = await guardFolioWrite(ws, path, content, options.folioOptions)
+  return placeGuardedFile(path, absolute, parent.real, content, mode, existing?.mode, options,
+    () => finishFolioWrite(ws, path, content, options.folioOptions, folioCommit))
+}
+
+/** Stage and commit a file in a caller-authorised folder. The caller owns path policy and write receipts. */
+export async function placeGuardedFile(
+  path: string,
+  absolute: string,
+  folder: string,
+  content: string | Uint8Array,
+  mode: 'create' | 'replace',
+  permissions: number | undefined,
+  options: GuardedPlacementOptions,
+  afterCommit?: () => Promise<void>,
+): Promise<GuardedWriteResult> {
+  const seams = options.seams ?? {}
+  const pinned = options.inFolder
+  // A first pin check prevents even staging if the selected folder was already replaced.
+  if (pinned && !isPinnedFolder(folder, pinned)) throw new GuardedWriteRefused('swapped', path)
+  if (mode === 'create' && options.expect) throw new GuardedWriteRefused('changed', path)
+  const committed = async () => {
+    await seams.afterCommit?.(path)
+    await afterCommit?.()
+  }
+
   await seams.betweenCheckAndWrite?.(path)
 
-  const staged = `${absolute}.${randomUUID().slice(0, 8)}.tmp`
-  const handle = await open(staged, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, existing ? existing.mode & 0o777 : 0o644)
+  const stagePrefix = options.stagePrefix ? join(folder, options.stagePrefix) : absolute
+  const staged = `${stagePrefix}.${randomUUID().slice(0, 8)}.tmp`
+  const handle = await open(staged, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, permissions === undefined ? 0o644 : permissions & 0o777)
   let realStaged: string | null = null
   // The staged file's own identity, from its open handle: cleanup removes a file at its name only if it is this one.
   let stagedId: StagedId | null = null
   // The staged file as its bytes left it, from the same handle: the state the commit puts at the name.
-  let written: FileIdentity = { dev: 0n, ino: 0n, size: 0n, mtimeNs: 0n }
+  let stagedStamp: FileIdentity
   try {
     // Where did the file that was just opened really land? Trust nothing but the open handle.
     const opened = await handle.stat()
@@ -322,40 +333,45 @@ async function writeDocumentGuardedHeld(
     if (dirname(landed) !== folder) throw new GuardedWriteRefused('swapped', path)
     await handle.writeFile(content)
     await handle.sync().catch(() => {})
-    written = fileIdentityOf(await handle.stat({ bigint: true }))
+    stagedStamp = fileIdentityOf(await handle.stat({ bigint: true }))
   } catch (error) {
     await handle.close().catch(() => {})
-    throw realStaged && stagedId ? await cleanUpStaged(error, realStaged, stagedId) : error
+    throw stagedId ? await cleanUpStaged(error, realStaged ?? staged, stagedId) : error
   }
-  await handle.close()
+  try { await handle.close() } catch (error) { throw await cleanUpStaged(error, realStaged, stagedId) }
   const id: StagedId = stagedId
   try { await seams.afterStage?.(path) } catch (error) { throw await cleanUpStaged(error, realStaged, id) }
 
+  const commitCheck = (at?: { final: string; read: FileIdentity | null }): void => {
+    if (pinned && !isPinnedFolder(folder, pinned)) throw new GuardedWriteRefused('swapped', path)
+    if (!stillStanding(realStaged, stagedStamp)) throw new GuardedWriteRefused('swapped', path)
+    if (at && !stillStanding(at.final, at.read)) throw new GuardedWriteRefused(at.read ? 'changed' : 'exists', path)
+    options.beforeCommit?.({ folder, staged: stagedStamp })
+  }
   const final = join(folder, basename(absolute))
   try {
     if (mode === 'replace') {
-      const standing = await lstat(final)
+      const standing = await lstat(final, { bigint: true }).catch((error: unknown) => {
+        if (options.expect) throw new GuardedWriteRefused('changed', path)
+        throw error
+      })
       if (!standing.isFile()) throw new GuardedWriteRefused('swapped', path)
       if (options.expect) {
-        const read = await assertUnchanged(final, standing, options.expect.fingerprint, path, seams)
+        const { fingerprint, stamp } = await readGuardedFileBasis(final, standing, path, () => seams.afterFingerprintRead?.(path))
+        if (fingerprint !== options.expect.fingerprint || (options.expect.stamp && !sameStamp(stamp, options.expect.stamp))) {
+          throw new GuardedWriteRefused('changed', path)
+        }
         await seams.afterFingerprint?.(path)
-        // Nothing is awaited from here to the rename: the file read and matched must still be the one at the name.
-        commitCheck({ final, read })
+        // Like saveFileOver: the last check and the rename run in one synchronous turn.
+        commitCheck({ final, read: stamp })
       } else commitCheck()
-      await rename(realStaged, final)
-      if (seams.afterCommit) await seams.afterCommit(path)
-      await finishFolioWrite(ws, path, content, options.folioOptions, folioCommit)
+      renameSync(realStaged, final)
+      await committed()
       return {}
     }
     commitCheck()
     try {
       await (seams.link ?? link)(realStaged, final)
-      if (seams.afterCommit) await seams.afterCommit(path)
-      await finishFolioWrite(ws, path, content, options.folioOptions, folioCommit)
-      // The document has its name: the staged name is a second link to it, removed only while it is still that file.
-      // If it cannot be removed the write still succeeded, and the leftover name is reported.
-      if (await removeStaged(realStaged, id)) return {}
-      return { leftover: `${path} was saved, but its temporary file ${basename(realStaged)} could not be removed from ${folder}. It is a second name for the same document, so changing it changes the document: delete it.` }
     } catch (error) {
       if (!NO_HARD_LINKS.has(errorCode(error) ?? '')) throw error
       // No hard links on this disk (the link wrote nothing): the name is checked free, and then
@@ -363,11 +379,14 @@ async function writeDocumentGuardedHeld(
       if (await lstat(final).catch(() => null)) throw new GuardedWriteRefused('exists', path)
       // Looked at again in the tick of the rename, which would replace a file put at the name since.
       commitCheck({ final, read: null })
-      await rename(realStaged, final)
-      if (seams.afterCommit) await seams.afterCommit(path)
-      await finishFolioWrite(ws, path, content, options.folioOptions, folioCommit)
+      renameSync(realStaged, final)
+      await committed()
       return {}
     }
+    await committed()
+    // A linked file has a second name. Remove it only while it still names our staged file.
+    if (await removeStaged(realStaged, id)) return {}
+    return { leftover: `${path} was saved, but its temporary file ${basename(realStaged)} could not be removed from ${folder}. It is a second name for the same document, so changing it changes the document: delete it.` }
   } catch (error) {
     throw await cleanUpStaged(errorCode(error) === 'EEXIST' ? new GuardedWriteRefused('exists', path) : error, realStaged, id)
   }

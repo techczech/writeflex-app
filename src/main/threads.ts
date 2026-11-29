@@ -15,6 +15,8 @@ import {
 import type { ModelDefaults } from './settings'
 import { parseSkillProposeEditInput, type SkillsRegistry } from './skills'
 import { recordMainProcessDiagnostic } from './shutdown'
+import { fingerprintOf } from './guarded-document-read'
+import type { SkillEditProposal } from '../shared/skill-edit'
 import { skillDisplayName } from '../shared/skill-display'
 import { chooseRunnableModel, modelChoiceNotice, modelReplacedNotice, type ModelRef, type ModelResolution } from '../shared/model-fallback'
 
@@ -890,7 +892,7 @@ export class ThreadManager {
    * target is prompt material, never the active skill layer: letting a skill rewrite itself under
    * its own scoped composition would make the proposal less independent and structurally narrower.
    */
-  async proposeSkillEdit(skillName: string, request: string): Promise<{ current: string; proposed: string }> {
+  async proposeSkillEdit(skillName: string, request: string): Promise<SkillEditProposal> {
     this.assertLive()
     const threadId = `skill-edit-${randomUUID()}`
     let resolveReady!: (agent: WorkspaceAgent) => void
@@ -911,7 +913,8 @@ export class ThreadManager {
         const detail = errors.find((error) => error.source.includes(input.name))?.message
         throw new Error(detail ? `${input.name}: ${detail}` : `No skill named "${input.name}" is available.`)
       }
-      const current = await readFile(skill.source, 'utf8')
+      const original = await readFile(skill.source)
+      const current = original.toString('utf8')
       this.assertLive()
       const composition = await this.baseComposition()
       this.assertLive()
@@ -948,7 +951,7 @@ export class ThreadManager {
         ? fencedFile(reply.content)
         : null
       if (proposed === null) throw new Error('The agent could not propose a change — try rephrasing.')
-      return { current, proposed }
+      return { source: skill.source, current, fingerprint: fingerprintOf(original), proposed }
     } catch (error) {
       rejectReady(error)
       throw error

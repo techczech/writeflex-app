@@ -85,9 +85,9 @@ export async function previewRename(
   input: { path: string; newName: string; directory?: string | null },
 ): Promise<{ newPath: string; repairPaths: string[] }> {
   const keepsName = input.directory !== undefined && input.newName === posix.basename(input.path)
-  const nameProblem = keepsName ? null : markdownNameProblem(input.newName)
-  if (nameProblem) throw new Error(nameProblem)
   const name = sanitiseFileName(input.newName)
+  const nameProblem = keepsName ? null : markdownNameProblem(input.newName) ?? markdownNameProblem(name)
+  if (nameProblem) throw new Error(nameProblem)
   const requestedPath = input.directory === null ? `./${name}` : input.directory ? `${input.directory}/${name}` : name
   const newPath = workspace.relative(workspace.renameTarget(input.path, requestedPath))
   const previous = previewMarkdown.get(workspace)
@@ -131,7 +131,8 @@ async function renameWithRepair(
   const { workspace, follow, checkpointer, notify } = deps
   const { collection, guardedSource, keepNameOf } = options
   const requestedPath = newPath.includes('/') ? newPath : `${posix.dirname(path)}/${newPath}`
-  const nameProblem = newPathNameProblem(workspace, requestedPath, { markdown: true, keepNameOf })
+  const targetPath = workspace.relative(workspace.renameTarget(path, newPath))
+  const nameProblem = newPathNameProblem(workspace, requestedPath, { markdown: true, keepNameOf, finalPath: targetPath })
   if (nameProblem) throw new Error(nameProblem)
   let discovered: Promise<ReadonlySet<string>> | undefined
   const folderPieces = (dir: string) => () => {
@@ -143,7 +144,6 @@ async function renameWithRepair(
     if (collection) await assertCollectionMove(workspace, collection.dir, path, newPath, folderPieces(collection.dir))
   }
   await checkCollectionMove()
-  const targetPath = workspace.relative(workspace.renameTarget(path, newPath))
   // Documents moved earlier in the same batch keep their links to this one, and its links to them (ticket 02's
   // own-folder fix, for the Collection's multi-select move).
   const batchMoves = collection?.batch?.moves
@@ -197,14 +197,15 @@ async function renameWithRepair(
  * repair write.
  */
 export async function renameFolder(deps: RenameDoorDeps, path: string, newName: string): Promise<FolderRenameResult> {
-  const nameProblem = fileNameProblem(newName)
+  const cleaned = sanitiseFileName(newName)
+  const nameProblem = fileNameProblem(newName) ?? fileNameProblem(cleaned)
   if (nameProblem) throw new Error(nameProblem)
   const { workspace, follow, checkpointer, notify } = deps
   type Held = { agent: RenameCheckpointAgent } | { error: unknown } | null
   const attempt = (given: Held | undefined) => workspace.exclusiveAll(async () => {
     const from = workspace.relative(workspace.absolute(path))
     const parent = posix.dirname(from)
-    const predicted = parent === '.' ? sanitiseFileName(newName) : `${parent}/${sanitiseFileName(newName)}`
+    const predicted = parent === '.' ? cleaned : `${parent}/${cleaned}`
     const planned = await planFolderRenameRepair(workspace, from, predicted)
     let held: Held = given ?? null
     if (given === undefined && planned.writes.length) {

@@ -2,9 +2,10 @@
  * The guarded write and the guarded move on a disk without hard links (`link` fails with ENOTSUP, as
  * on some network and FAT volumes). `beforeCommit` is the check made in the tick of the commit: on this
  * path as on the others, nothing may be awaited between it and the system call that commits. Seam:
- * `link`, `lstat` and `rename` of `node:fs/promises`, spied on and recorded in call order.
+ * record the link, lstat and each writer's real rename primitive in call order.
  */
 import { test, expect, beforeEach, afterEach, spyOn } from 'bun:test'
+import * as fs from 'node:fs'
 import * as fsp from 'node:fs/promises'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { existsSync, readdirSync, realpathSync, writeFileSync } from 'node:fs'
@@ -28,10 +29,12 @@ beforeEach(async () => {
   const name = (path: unknown): string => String(path).slice(root.length + 1)
   const realLstat = fsp.lstat
   const realRename = fsp.rename
+  const realRenameSync = fs.renameSync
   const spies = [
     spyOn(fsp, 'link').mockImplementation(async (_from, to) => { calls.push(`link ${name(to)}`); throw Object.assign(new Error('not supported'), { code: 'ENOTSUP' }) }),
     spyOn(fsp, 'lstat').mockImplementation(((path: Parameters<typeof realLstat>[0], ...rest: unknown[]) => { calls.push(`lstat ${name(path)}`); return (realLstat as (...args: unknown[]) => unknown)(path, ...rest) }) as typeof realLstat),
     spyOn(fsp, 'rename').mockImplementation(async (from, to) => { calls.push(`rename ${name(to)}`); return realRename(from, to) }),
+    spyOn(fs, 'renameSync').mockImplementation((from, to) => { calls.push(`rename ${name(to)}`); realRenameSync(from, to) }),
   ]
   restore = spies.map((spy) => () => spy.mockRestore())
 })

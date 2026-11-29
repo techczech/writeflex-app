@@ -120,6 +120,8 @@ export type SaveFileOptions = {
    * (`target`); any other save tells it nothing.
    */
   beforeCommit?: (target?: CommitTarget) => void
+  /** Main-process only: finish an async check after staging, before the synchronous commit checks. */
+  afterStage?: () => Promise<void>
   /** Main-process only: create the file, never replace one (link(2) of the staged file; EEXIST → NameTaken). */
   exclusive?: boolean
   /** Main-process only (file:save): this save's editor receipt. It decides an exclusive create's non-atomic
@@ -885,7 +887,7 @@ export class Workspace {
    *  writeFile truncates BEFORE it writes, so an app quit (or kill) racing a save could leave the
    *  document 0 bytes on disk — which is exactly how walk-sample.md was wiped on 2026-07-11. Rename
    *  is atomic on one filesystem: the file is always either the old text or the new, never empty. */
-  async #writeAtomic(absolute: string, content: string | Uint8Array, beforeCommit?: (target?: CommitTarget) => void, exclusive = false, saveReceipt?: SaveReceiptHandle, folioOptions = this.#folioWriteOptions()): Promise<{ seq: number }> {
+  async #writeAtomic(absolute: string, content: string | Uint8Array, beforeCommit?: (target?: CommitTarget) => void, exclusive = false, saveReceipt?: SaveReceiptHandle, folioOptions = this.#folioWriteOptions(), afterStage?: SaveFileOptions['afterStage']): Promise<{ seq: number }> {
     this.assertWritable()
     const folioCommit = await guardFolioWrite(this, this.relative(absolute), content, folioOptions)
     const tmp = `${absolute}.${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}.tmp`
@@ -902,8 +904,11 @@ export class Workspace {
     } finally {
       await handle.close()
     }
-    if (atomicWriteSeams.afterStage) {
-      try { await atomicWriteSeams.afterStage(absolute) } catch (error) {
+    if (atomicWriteSeams.afterStage || afterStage) {
+      try {
+        await atomicWriteSeams.afterStage?.(absolute)
+        await afterStage?.()
+      } catch (error) {
         try { unlinkSync(tmp) } catch { /* a stray temp file is not a changed document */ }
         throw error
       }
@@ -1099,16 +1104,22 @@ export class Workspace {
    *  (R7). `nameTaken`: a create over a taken name throws `NameTaken` (an exclusive save), not the create's sentence. */
   async #writeDocument(
     path: string, content: string | Uint8Array, mode: 'create' | 'replace',
-    options: Pick<SaveFileOptions, 'expect' | 'beforeCommit' | 'exclusive' | 'inFolder'> = {},
+    options: Pick<SaveFileOptions, 'expect' | 'beforeCommit' | 'afterStage' | 'exclusive' | 'inFolder'> = {},
     folioOptions = this.#folioWriteOptions(),
   ): Promise<{ seq: number }> {
-    const { expect, beforeCommit, exclusive, inFolder } = options
+    const { expect, beforeCommit, afterStage, exclusive, inFolder } = options
     const absolute = this.absolute(path)
     let before: string | null | undefined
     let leftover: string | undefined
     try {
       ;({ leftover } = await writeDocumentGuarded(this, path, content, mode, {
-        seams: documentSaveSeams,
+        seams: afterStage ? {
+          ...documentSaveSeams,
+          afterStage: async (path) => {
+            await documentSaveSeams.afterStage?.(path)
+            await afterStage()
+          },
+        } : documentSaveSeams,
         folioOptions,
         ...(expect ? { expect } : {}),
         ...(inFolder ? { inFolder } : {}),
@@ -1269,7 +1280,7 @@ export class Workspace {
       const standing = options.exclusive ? null : await lstat(absolute).catch(() => null)
       ;({ seq } = await this.#writeDocument(path, content, standing ? 'replace' : 'create', { ...options, beforeCommit }, folioOptions))
     } else {
-      ;({ seq } = await this.#writeAtomic(absolute, content, beforeCommit, options.exclusive, options.receipt, folioOptions))
+      ;({ seq } = await this.#writeAtomic(absolute, content, beforeCommit, options.exclusive, options.receipt, folioOptions, options.afterStage))
     }
     finishLineage?.(content)
     restoringOperation.getStore()?.set(path, content)

@@ -3,9 +3,12 @@ import * as fs from 'node:fs/promises'
 import { open, readFile, rename, utimes, writeFile, lstat } from 'node:fs/promises'
 import { execFileSync } from 'node:child_process'
 import { join } from 'node:path'
-import { fixture, largeFiles } from './git-vault-sync-fixture'
+import { fixtureForFile, largeFixtureForFile } from './git-vault-sync-fixture'
 import { testWithSafeSyncGitAndGitleaks as test } from './git-sync-prerequisites'
 import { gitState } from '../../src/shared/git-sync-view'
+
+const fixture = fixtureForFile()
+const largeFiles = largeFixtureForFile().files
 
 test('automatic sends omit changed large/LFS files, preserve staged bytes and survive reopening', async () => {
  const f=await fixture()

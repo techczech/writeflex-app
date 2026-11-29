@@ -1684,7 +1684,7 @@ function SidebarView({
             : { id: 'vault.pin', label: 'Pin to the top', chords: [], keywords: 'pin pinned top', icon: Pin }] as ActionRow[] : undefined}
           onClose={(reason) => {
             setMenu(null)
-            if (reason === 'dismiss' && focusKey) focusRow(focusKey)
+            if (reason !== 'ran' && focusKey) focusRow(focusKey)
           }}
         />
       )}

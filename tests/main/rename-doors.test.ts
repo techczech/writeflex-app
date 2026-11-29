@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { CapabilityContext } from '@bridle/core'
 import { buildWriteFlexManifest } from '../../src/main/capabilities'
-import { moveFile, previewRename, renameFile, RenameBatch, type MoveDestination } from '../../src/main/rename-doors'
+import { moveFile, previewRename, renameFile, renameFolder, RenameBatch, type MoveDestination } from '../../src/main/rename-doors'
 import { Workspace } from '../../src/main/workspace'
 import { formatRenameRepairMessage } from '../../src/shared/rename-repair-message'
 import { renameDoorWorld, type RenameDoorWorld } from '../helpers/rename-door-world'
@@ -594,6 +594,43 @@ test('agent create and rename refuse unsyncable new names before writing', async
   expect(await world.read('keep.md')).toBe('Keep this text.\n')
   expect(await world.exists('bad?.md')).toBe(false)
   expect(await world.exists('keep .md')).toBe(false)
+})
+
+
+test.each([
+  ['rename preview', (world: RenameDoorWorld) => previewRename(world.workspace, { path: 'old.md', newName: ' CON' }), 'CON', 'CON.md'],
+  ['document rename', (world: RenameDoorWorld) => renameFile(world.deps, 'old.md', ' CON.md'), 'CON', 'CON.md'],
+  ['move with a new name', (world: RenameDoorWorld) => moveFile(world.deps, 'old.md', { to: 'folder', path: 'safe/NuL.md' }), 'NuL', 'safe/NuL.md'],
+  ['folder rename', (world: RenameDoorWorld) => renameFolder(world.deps, 'safe', ' PRN'), 'PRN', 'PRN/part.md'],
+] as const)('%s refuses the final reserved name', async (_door, write, device, destination) => {
+  const world = await renameDoorWorld()
+  await world.write('old.md', 'Original document.\n')
+  await world.write('safe/part.md', 'Original folder content.\n')
+  await expect(write(world)).rejects.toThrow(`“${device}” is a reserved Windows device name. Choose a different name.`)
+  expect(await world.exists(destination)).toBe(false)
+  expect(await world.read('old.md')).toBe('Original document.\n')
+  expect(await world.read('safe/part.md')).toBe('Original folder content.\n')
+})
+
+test.each([
+  ['housekeeping.create_file', { path: ' AUX/part.md', content: 'New text.\n' }, 'AUX', 'AUX/part.md'],
+  ['housekeeping.rename_file', { path: 'old.md', newPath: ' COM¹.md' }, 'COM¹', 'COM¹.md'],
+] as const)('%s refuses the final reserved name', async (operation, input, device, destination) => {
+  const world = await renameDoorWorld()
+  await world.write('old.md', 'Original document.\n')
+  const capability = buildWriteFlexManifest(world.workspace).capabilities
+    .find(candidate => candidate.name === operation)!
+  const resolvedTouchedPaths = Object.freeze(await capability.touchedPaths!(input))
+  const context: CapabilityContext = {
+    trigger: { id: 't', source: 'user', trust: 'interactive' },
+    sessionId: 's', attemptId: 'attempt', idempotencyKey: 'attempt', audit: () => {}, resolvedTouchedPaths,
+  }
+  expect(await capability.execute(input, context)).toMatchObject({
+    isError: true,
+    text: `“${device}” is a reserved Windows device name. Choose a different name.`,
+  })
+  expect(await world.exists(destination)).toBe(false)
+  expect(await world.read('old.md')).toBe('Original document.\n')
 })
 
 test('the move door reports a completed move with a repair warning', async () => {

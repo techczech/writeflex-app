@@ -186,6 +186,7 @@ const DETACHED = [EditorState.readOnly.of(true), EditorView.editable.of(false)]
  */
 export type EditorHandle = {
   openActionsHere(): void
+  retireActionsHereFocus(): void
   view(): EditorView | null
   /** The file the live view holds right now (null when none); read together with `view()` so a snapshot knows whose text it is. */
   path(): string | null
@@ -503,10 +504,43 @@ export const EditorPane = forwardRef<EditorHandle, EditorPaneProps>(function Edi
   const menuTargetAvailable = useRef(canRunMenuTarget)
   menuTargetAvailable.current = canRunMenuTarget
 
-  const closeObjectMenu = useCallback(() => {
+  const actionsHereReturn = useRef<(() => void) | null>(null)
+  const retireActionsHereFocus = useCallback(() => { actionsHereReturn.current?.() }, [])
+  const openObjectMenu = useCallback((menu: NonNullable<typeof objectMenu>) => {
+    retireActionsHereFocus()
+    setObjectMenu(menu)
+  }, [retireActionsHereFocus])
+
+  const closeObjectMenu = useCallback((reason: 'dismiss' | 'blur' | 'ran') => {
+    retireActionsHereFocus()
+    const view = viewRef.current
+    if (reason === 'dismiss' && view && activePathRef.current !== null) {
+      const path = activePathRef.current
+      const overlayWasOpen = overlayOpenRef.current
+      // Removing the filter drops focus to the page. Hold that fallback only until
+      // the next frame, and give up even if another control briefly took focus.
+      const retire = (): void => {
+        actionsHereReturn.current = null
+        cancelAnimationFrame(frame)
+        document.removeEventListener('focusin', retire, true)
+        document.removeEventListener('pointerdown', retire, true)
+        window.removeEventListener('blur', retire)
+      }
+      const frame = requestAnimationFrame(() => {
+        if (actionsHereReturn.current !== retire) return
+        retire()
+        const active = document.activeElement
+        if (viewRef.current !== view || activePathRef.current !== path || !view.dom.isConnected
+          || (!overlayWasOpen && overlayOpenRef.current)) return
+        if (active === null || active === document.body || active === document.documentElement) view.focus()
+      })
+      actionsHereReturn.current = retire
+      document.addEventListener('focusin', retire, true)
+      document.addEventListener('pointerdown', retire, true)
+      window.addEventListener('blur', retire)
+    }
     setObjectMenu(null)
-    requestAnimationFrame(() => viewRef.current?.focus())
-  }, [])
+  }, [overlayOpenRef, retireActionsHereFocus])
 
   // The insertion itself lives in editor/insert-block-object.ts, so the Insert menu and the
   // registered `insert.table` command (ADR-0040 ticket A1b) share one implementation.
@@ -607,7 +641,7 @@ export const EditorPane = forwardRef<EditorHandle, EditorPaneProps>(function Edi
     if (cursorSaveTimerRef.current) clearTimeout(cursorSaveTimerRef.current)
     cursorSaveTimerRef.current = null
     const root = workspaceRootRef.current
-    if (root) saveCursor(localStorage, root, path, {
+    if (root) saveCursor(root, path, {
       head,
       scrollTop: view.scrollDOM.scrollTop,
     })
@@ -990,13 +1024,13 @@ export const EditorPane = forwardRef<EditorHandle, EditorPaneProps>(function Edi
             assetBaseUrl: () => assetBaseUrlRef.current,
             documentPath: () => activePathRef.current,
             overlayOpen: () => overlayOpenRef.current || objectMenuRef.current !== null,
-            onCommandK: (command) => { const state = viewRef.current?.state; if (state) setObjectMenu({ ...command, place: placeAt(state) }) },
+            onCommandK: (command) => { const state = viewRef.current?.state; if (state) openObjectMenu({ ...command, place: placeAt(state) }) },
             onPendingMetadataEdit: () => onStatusRef.current('Pending agent suggestion on this block — review it in the panel'),
           }),
           suggestionResolutionHistory((effect) => onSuggestionResolutionReplayRef.current(effect)),
         ],
       }),
-    [notifyPendingMetadata, overlayOpenRef, saveDroppedImages],
+    [notifyPendingMetadata, openObjectMenu, overlayOpenRef, saveDroppedImages],
   )
 
   useEffect(() => {
@@ -1035,6 +1069,7 @@ export const EditorPane = forwardRef<EditorHandle, EditorPaneProps>(function Edi
     view.scrollDOM.addEventListener('pointerdown', noteUserScrollIntent, { capture: true })
     view.scrollDOM.addEventListener('keydown', onPotentialScrollKey, { capture: true })
     return () => {
+      retireActionsHereFocus()
       view.scrollDOM.removeEventListener('scroll', onScroll)
       view.scrollDOM.removeEventListener('wheel', noteUserScrollIntent)
       view.scrollDOM.removeEventListener('pointerdown', noteUserScrollIntent, { capture: true })
@@ -1049,7 +1084,7 @@ export const EditorPane = forwardRef<EditorHandle, EditorPaneProps>(function Edi
       view.destroy()
       viewRef.current = null
     }
-  }, [buildState, reportReadAloudPositionVisibility])
+  }, [buildState, reportReadAloudPositionVisibility, retireActionsHereFocus])
 
   useEffect(() => {
     const content = viewRef.current?.contentDOM
@@ -1209,8 +1244,9 @@ export const EditorPane = forwardRef<EditorHandle, EditorPaneProps>(function Edi
         if (!view) return
         const block = activeBlock(view) ?? null
         const coords = view.coordsAtPos(block?.from ?? view.state.selection.main.head)
-        if (coords) setObjectMenu({ x: coords.left, y: coords.bottom + 4, block, place: placeAt(view.state) })
+        if (coords) openObjectMenu({ x: coords.left, y: coords.bottom + 4, block, place: placeAt(view.state) })
       },
+      retireActionsHereFocus,
       view: () => viewRef.current,
       path: () => activePathRef.current,
       insertionPoint: () => {
@@ -1348,6 +1384,7 @@ export const EditorPane = forwardRef<EditorHandle, EditorPaneProps>(function Edi
         const view = viewRef.current
         if (!view) return
         const historical = historicalRef.current
+        if (historical || activePathRef.current !== path) retireActionsHereFocus()
         if (historical) {
           if (historical.path === path) view.setState(historical.liveState)
           else statesRef.current.set(historical.path, historical.liveState)
@@ -1391,7 +1428,7 @@ export const EditorPane = forwardRef<EditorHandle, EditorPaneProps>(function Edi
           cancelAnimationFrame(scrollRestoreFrameRef.current)
           scrollRestoreFrameRef.current = null
         }
-        const saved = root ? loadCursor(localStorage, root, path) : null
+        const saved = root ? loadCursor(root, path) : null
         if (saved) {
           const head = Math.min(Math.max(saved.head, 0), view.state.doc.length)
           view.dispatch({ selection: { anchor: head } })
@@ -1709,7 +1746,7 @@ export const EditorPane = forwardRef<EditorHandle, EditorPaneProps>(function Edi
         return true
       },
     }),
-    [buildState, saveActiveCursor, scrollReadAloudPositionIntoView],
+    [buildState, openObjectMenu, retireActionsHereFocus, saveActiveCursor, scrollReadAloudPositionIntoView],
   )
 
   const classes = [
@@ -1853,7 +1890,7 @@ export const EditorPane = forwardRef<EditorHandle, EditorPaneProps>(function Edi
     const block = activeBlock(view) ?? null
     const coords = view.coordsAtPos(view.state.selection.main.head)
     const target = { x: coords?.left ?? 0, y: coords?.bottom ?? 0, block, place: placeAt(view.state) }
-    if (id === 'insert.mermaid') { setObjectMenu({ ...target, objects: true, diagram: true }); return }
+    if (id === 'insert.mermaid') { openObjectMenu({ ...target, objects: true, diagram: true }); return }
     runEditorRow(id, target)
   }
 
@@ -1923,7 +1960,7 @@ export const EditorPane = forwardRef<EditorHandle, EditorPaneProps>(function Edi
           startView={objectMenu.diagram ? 'diagram' : objectMenu.objects ? 'insert' : 'here'}
           insertExtras={insertExtras(objectMenu)}
           runHere={runEditorRow}
-          onClose={(reason) => { if (reason === 'dismiss') closeObjectMenu(); else setObjectMenu(null) }}
+          onClose={closeObjectMenu}
         />
       )}
     </div>

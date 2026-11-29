@@ -12,8 +12,10 @@ import { gatedSnapshots } from '../../src/main/gated-snapshots'
 import { setSyncAppendProtection } from '../../src/main/git-vault-sync-private-history'
 // These vaults model vault sync switched on at launch, where history appends protect forked journals.
 setSyncAppendProtection(true)
-import { fixture, tree, snapshot, text, seed, running, hash } from './git-vault-sync-fixture'
+import { fixtureForFile, tree, snapshot, text, seed, running, hash } from './git-vault-sync-fixture'
 import { testWithSafeSyncGitAndGitleaks, missingSyncPrerequisite } from './git-sync-prerequisites'
+
+const fixture = fixtureForFile()
 
 const limit = 120_000
 const J='.bridle/journal.jsonl'

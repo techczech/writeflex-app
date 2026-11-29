@@ -6,9 +6,11 @@ import { randomBytes } from 'node:crypto'
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { fixture, tree, snapshot, text, seed, hash } from './git-vault-sync-fixture'
+import { fixtureForFile, tree, snapshot, text, seed, hash } from './git-vault-sync-fixture'
 import { testWithSafeSyncGitAndGitleaks } from './git-sync-prerequisites'
 import { createGitSyncScanner } from '../../src/main/git-vault-sync'
+
+const fixture = fixtureForFile()
 
 const timeout = 60_000
 const limit = 120_000

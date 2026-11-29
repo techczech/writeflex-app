@@ -213,3 +213,59 @@ test('opening and restarting a per-document writer session stamps its opened-at 
   expect(sessionMode.openedAtForFile('notes/draft.md')).toBeGreaterThanOrEqual(firstOpenedAt!)
   expect(sessionMode.currentSessionIdForFile('notes/draft.md')).not.toBe(firstSessionId)
 })
+
+function mountWriterModeForStorage(revealDraftingSession: () => void): WriterMode {
+  let mode: WriterMode | undefined
+  const path = 'draft.md'
+  function Harness(): null {
+    mode = useWriterMode({
+      ledger: {
+        addChange: async () => { throw new Error('No edits to record') },
+        updateWriterChange: async () => { throw new Error('No edits to record') },
+        setChangeStatus: async () => undefined,
+      },
+      active: path,
+      activeRef: { current: path },
+      root: '/writer-mode-fixture',
+      editorRef: { current: { revealDraftingSession } as EditorHandle },
+      reloadChanges: async () => undefined,
+      flash: () => undefined,
+    })
+    return null
+  }
+
+  renderToString(createElement(Harness))
+  return mode!
+}
+
+function withWriterModeStorage(descriptor: PropertyDescriptor, run: () => void): void {
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, ...descriptor })
+  try {
+    run()
+  } finally {
+    if (original) Object.defineProperty(globalThis, 'localStorage', original)
+    else Reflect.deleteProperty(globalThis, 'localStorage')
+  }
+}
+
+test('opening a document starts in Drafting when the writer-mode storage getter throws', () => {
+  withWriterModeStorage({
+    get() { throw new DOMException('Writer mode storage is unavailable', 'SecurityError') },
+  }, () => {
+    const mode = mountWriterModeForStorage(() => {})
+    expect(mode.modeForFile('draft.md', 'A draft')).toBe('drafting')
+  })
+})
+
+test('changing writer mode reveals and remembers Reviewing when persistence rejects the write', () => {
+  withWriterModeStorage({
+    value: { setItem() { throw new DOMException('Writer mode storage is full', 'QuotaExceededError') } },
+  }, () => {
+    let revealed = false
+    const mode = mountWriterModeForStorage(() => { revealed = true })
+    mode.changeWriterMode('reviewing')
+    expect(revealed).toBe(true)
+    expect(mode.modeForFile('draft.md', 'A draft')).toBe('reviewing')
+  })
+})

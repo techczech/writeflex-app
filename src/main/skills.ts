@@ -1,9 +1,12 @@
 import { loadSkills, type Skill, type SkillInput, type SkillLoadError } from '@bridle/core'
-import { createHash, randomUUID } from 'node:crypto'
-import { copyFile, cp, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
-import { existsSync } from 'node:fs'
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { createHash } from 'node:crypto'
+import { copyFile, cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { existsSync, lstatSync, readFileSync, writeFileSync } from 'node:fs'
+import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { parseFrontmatter } from './frontmatter'
+import { fingerprintOf } from './guarded-document-read'
+import { DiskChangedUnderBuffer, SavedButNotReadBack, Workspace } from './workspace'
+import { STALE_SKILL_EDIT, type SkillEditBasis } from '../shared/skill-edit'
 
 export type SkillMeta = {
   name: string
@@ -36,7 +39,7 @@ async function withTitle(skill: Skill): Promise<RegisteredSkill> {
 }
 
 export type SkillProposeEditInput = { name: string; request: string }
-export type SkillApplyEditInput = { name: string; content: string }
+export type SkillApplyEditInput = { name: string; content: string; basis: SkillEditBasis }
 export type SkillOpenForEditingInput = { name: string }
 
 function nonEmptyString(value: unknown): value is string {
@@ -70,7 +73,12 @@ export function parseSkillApplyEditInput(input: unknown): SkillApplyEditInput {
   if (!record || !plainSkillName(record.name) || !nonEmptyString(record.content)) {
     throw new Error('Invalid skills:apply-edit payload: name must be a plain skill name and content a non-empty string.')
   }
-  return { name: record.name, content: record.content }
+  const basis = inputRecord(record.basis)
+  if (!basis || typeof basis.source !== 'string' || !isAbsolute(basis.source)
+    || typeof basis.current !== 'string' || typeof basis.fingerprint !== 'string' || !/^[a-f0-9]{64}$/.test(basis.fingerprint)) {
+    throw new Error('Invalid skills:apply-edit payload: the proposal source and current file version are required.')
+  }
+  return { name: record.name, content: record.content, basis: { source: basis.source, current: basis.current, fingerprint: basis.fingerprint } }
 }
 
 export function parseSkillOpenForEditingInput(input: unknown): SkillOpenForEditingInput {
@@ -79,6 +87,10 @@ export function parseSkillOpenForEditingInput(input: unknown): SkillOpenForEditi
     throw new Error('Invalid skills:open-for-editing payload: name must be a plain skill name.')
   }
   return { name: record.name }
+}
+
+class StaleSkillEdit extends Error {
+  constructor() { super(STALE_SKILL_EDIT) }
 }
 
 export class SkillsRegistry {
@@ -189,16 +201,16 @@ export class SkillsRegistry {
     return candidate
   }
 
-  /** Snapshot the current file once, then replace it with a sibling-temp rename. */
-  async applyEdit(name: string, content: string): Promise<{ source: string; backup: string }> {
-    const input = parseSkillApplyEditInput({ name, content })
+  /** Replace the registered source only over the file version shown in the proposal. */
+  async applyEdit(name: string, content: string, basis: SkillEditBasis): Promise<{ source: string; backup: string }> {
+    const input = parseSkillApplyEditInput({ name, content, basis })
     let source!: string
     let operation!: Promise<{ source: string; backup: string }>
     let tail!: Promise<void>
     const admitted = this.applyAdmission.then(async () => {
-      source = await this.registeredSource(input.name)
+      source = await this.proposalSource(input.name, input.basis.source)
       const previous = this.applyTails.get(source) ?? Promise.resolve()
-      operation = previous.catch(() => {}).then(() => this.applyResolvedEdit(source, input.content))
+      operation = previous.then(() => this.applyResolvedEdit(input))
       tail = operation.then(() => {}, () => {})
       this.applyTails.set(source, tail)
     })
@@ -211,20 +223,53 @@ export class SkillsRegistry {
     }
   }
 
-  private async applyResolvedEdit(source: string, content: string): Promise<{ source: string; backup: string }> {
-    const current = await readFile(source, 'utf8')
-    let timestamp = Date.now()
-    let backup = `${source}.bak-${timestamp}`
-    while (existsSync(backup)) backup = `${source}.bak-${++timestamp}`
-    await writeFile(backup, current, { encoding: 'utf8', flag: 'wx' })
-    const temp = join(dirname(source), `.${basename(source)}.${randomUUID()}.tmp`)
-    try {
-      await writeFile(temp, content, 'utf8')
-      await rename(temp, source)
-    } catch (error) {
-      await rm(temp, { force: true }).catch(() => {})
-      throw error
+  private async proposalSource(name: string, expected: string): Promise<string> {
+    const current = await this.registeredSource(name).catch(() => null)
+    if (current !== expected) throw new StaleSkillEdit()
+    return current
+  }
+
+  private async applyResolvedEdit({ name, content, basis }: SkillApplyEditInput): Promise<{ source: string; backup: string }> {
+    const { source } = basis
+    const workspace = new Workspace(this.skillsDir)
+    const path = relative(this.skillsDir, source)
+    const standing = lstatSync(workspace.absolute(path), { throwIfNoEntry: false })
+    if (!standing?.isFile()) throw new StaleSkillEdit()
+    const original = readFileSync(source)
+    if (fingerprintOf(original) !== basis.fingerprint || original.toString('utf8') !== basis.current) {
+      throw new StaleSkillEdit()
     }
+
+    let backup: string | undefined
+    const assertSameFile = () => {
+      const now = lstatSync(workspace.absolute(path), { throwIfNoEntry: false })
+      if (!now?.isFile() || now.dev !== standing.dev || now.ino !== standing.ino || !readFileSync(source).equals(original)) {
+        throw new StaleSkillEdit()
+      }
+    }
+    try {
+      await workspace.saveFileOverRead(path, content, basis.current, {
+        afterStage: async () => { await this.proposalSource(name, source) },
+        beforeCommit: () => {
+          assertSameFile()
+          let timestamp = Date.now()
+          let candidate = `${source}.bak-${timestamp}`
+          while (existsSync(candidate)) candidate = `${source}.bak-${++timestamp}`
+          writeFileSync(candidate, original, { flag: 'wx' })
+          backup = candidate
+          // Check the raw bytes again after creating the backup. The shared guard checks the text
+          // in this same tick, before the staged file takes the source name.
+          assertSameFile()
+        },
+      })
+    } catch (error) {
+      if (error instanceof DiskChangedUnderBuffer || error instanceof StaleSkillEdit) {
+        if (backup) await rm(backup, { force: true })
+        throw new StaleSkillEdit()
+      }
+      if (!(error instanceof SavedButNotReadBack)) throw error
+    }
+    if (!backup) throw new Error('The skill backup was not created.')
     return { source, backup }
   }
 

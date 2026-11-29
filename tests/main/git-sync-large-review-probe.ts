@@ -4,6 +4,8 @@ import { execFileSync } from 'node:child_process'
 import { mkdir, writeFile, chmod } from 'node:fs/promises'
 import { join } from 'node:path'
 import { electronMainStandIn } from '../helpers/electron-main-stand-in'
+import { trackProbeAuditDeadlines } from './git-sync-probe-deadlines'
+
 const handlers=new Map<string, (...args:any[])=>any>();let scratch=''
 mock.module('electron',()=>({...electronMainStandIn,app:{getPath:()=>scratch,getVersion:()=> 'test',isPackaged:false},ipcMain:{handle:(name:string,fn:(...args:any[])=>any)=>handlers.set(name,fn)}}))
 const module=await import('../../src/main/git-vault-sync'),create=module.createGitVaultSync
@@ -16,6 +18,8 @@ const {fixture}=await import('./git-vault-sync-fixture'),f=await fixture();scrat
 const mode=process.argv[2],oldInterval=globalThis.setInterval,oldClear=globalThis.clearInterval
 const priorEnv=Object.fromEntries(['HOME','GIT_CONFIG_GLOBAL','GIT_CONFIG_NOSYSTEM','GIT_TERMINAL_PROMPT'].map(k=>[k,process.env[k]]))
 let tick:()=>void=()=>{},now=1_800_000_000_000,lifecycle:{start():void;stop():Promise<void>}|undefined
+let proof: unknown
+const finishAuditDeadlines = trackProbeAuditDeadlines()
 try{
  await f.put(f.a,'.gitattributes','*.lfs filter=lfs -text\n');await f.put(f.a,'small.lfs','Baseline payload.\n');f.git(f.a,'add','.');f.git(f.a,'commit','-m','Fixture LFS baseline');f.git(f.a,'push');f.git(f.b,'pull','--ff-only')
  if(mode==='history'){await f.put(f.a,'small.lfs','Committed held edit.\n');f.git(f.a,'commit','-am','Unsent LFS');f.git(f.a,'revert','--no-edit','HEAD')}
@@ -46,9 +50,11 @@ try{
  count=sends+fetches;f.git(f.a,'add','draft.md');now+=600_001;setSystemTime(now);tick();await settle();const indexMoveRetries=sends+fetches-count
  count=sends+fetches;f.git(f.a,'commit','--allow-empty','-m','Move local HEAD');now+=600_001;setSystemTime(now);tick();await settle();const headMoveRetries=sends+fetches-count
  await lifecycle.stop();count=sends+fetches;lifecycle=registerGitSync(f.settingsA,()=>{});lifecycle.start();await call('open');await settle();const resumedRetries=sends+fetches-count
- console.log(JSON.stringify({mode,unchangedRetries,queuedChecks,remoteMoveRetries,indexMoveRetries,headMoveRetries,resumedRetries}))
+ proof = {mode,unchangedRetries,queuedChecks,remoteMoveRetries,indexMoveRetries,headMoveRetries,resumedRetries}
 }finally{
  release();await lifecycle?.stop();setSystemTime();globalThis.setInterval=oldInterval;globalThis.clearInterval=oldClear
  for(const[k,v]of Object.entries(priorEnv))if(v===undefined)delete process.env[k];else process.env[k]=v
  await f.close()
 }
+console.log(JSON.stringify(proof))
+finishAuditDeadlines()
