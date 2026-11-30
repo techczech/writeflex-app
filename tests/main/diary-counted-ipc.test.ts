@@ -3,7 +3,7 @@ import { expect, test } from 'bun:test'
 // Isolate the Electron module stand-in from other Bun tests while exercising the actual IPC handlers.
 const probe = String.raw`
   import { mock } from 'bun:test'
-  import { electronMainStandIn, settingsForIpcTest } from './tests/helpers/electron-main-stand-in.ts'
+  import { electronMainStandIn, registerIpcForTest, settingsForIpcTest } from './tests/helpers/electron-main-stand-in.ts'
   import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
   import { join } from 'node:path'
   import { tmpdir } from 'node:os'
@@ -26,7 +26,7 @@ const probe = String.raw`
     const state = registerWindow({ webContents: sender, on: () => {}, isDestroyed: () => false })
     state.workspace = new Workspace(root)
     const settings = await settingsForIpcTest(root)
-    registerIpc({ openFolder: async () => {}, openFile: async () => {}, recents: () => [], openRecent: async () => {} }, settings, {}, {
+    await registerIpcForTest(registerIpc, { openFolder: async () => {}, openFile: async () => {}, recents: () => [], openRecent: async () => {} }, settings, {}, {
       isSettingsSender: event => event.sender === settingsSender,
     })
     const changes = () => sent.filter(([channel]) => channel === 'collection:changed').length

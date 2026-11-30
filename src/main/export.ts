@@ -15,7 +15,7 @@ import { indexNotePath } from './folio'
  * and writes exactly one file to the place the writer chose in the system save dialog.
  */
 import { posix } from 'node:path'
-import { folioPieces } from './folio'
+import { folioPiecesForExport } from './folio'
 import { folioTocDepth, saveExportTocDepth, type TocDepthWriteResult } from './export-toc-depth'
 import { tocDepthOf } from '../shared/toc-depth'
 import { isRoomSupportName } from '../shared/folio-part-name'
@@ -399,6 +399,7 @@ export async function exportBundle(
   input: { dir: string; format: ExportFormat; target: string | ExportDestination; html?: HtmlExportOptions } & KeepTocDepth,
 ): Promise<ExportOutcome> {
   const target = typeof input.target === 'string' ? input.target : input.target.path
+  const folio = await folioPiecesForExport(workspace, input.dir)
   const collection = await listCollection(workspace, input.dir)
   const options = input.html ?? {}
   const title = await exportCollectionTitle(workspace, input.dir)
@@ -406,7 +407,6 @@ export async function exportBundle(
   const pieces: BundlePiece[] = []
   // A Folio's export (HTML and Word alike) follows its manifest: the listed pieces inside its folder, in order. Entries that
   // are missing or point outside the folder are left out by folio.ts and never read here.
-  const folio = await folioPieces(workspace, input.dir)
   // The last boundary before reading: a Folio room support file is never exported, from either branch (I-9).
   const listedPaths = (folio ? folio.pieces : collection.rows.map(row => row.path)).filter((path) => !isRoomSupportName(path))
   const listed = folio ? folio.pieces.length + folio.leftOut.length : listedPaths.length

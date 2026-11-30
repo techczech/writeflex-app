@@ -34,6 +34,7 @@ import { lstat, open, realpath, rename, unlink } from 'node:fs/promises'
 import { basename, dirname, extname, join, relative, resolve, sep, isAbsolute } from 'node:path'
 import { assertCollectionWritable } from '../collection-write-gate'
 import type { ExportFormat, ExportOutcome } from '../export'
+import { readManifestForExport } from '../folio'
 import { FolioVersionExportRefused, openVersionForExport } from '../folio-version-export'
 import { FolioMarkRefused, markFolioVersionSent } from '../folio-version-mark-sent'
 import { FolioVersionStore } from '../folio-versions'
@@ -141,6 +142,11 @@ export const EXPORT_OPERATIONS: Operation[] = [
         assertCollectionWritable(ws.root)
       }
 
+      if (folder && versionId === null) {
+        try { await readManifestForExport(ws, path) } catch (error) {
+          throw new CliError(error instanceof Error ? error.message : String(error), 'refused')
+        }
+      }
       const staged = join(targetFolder, `.${basename(target)}.${randomBytes(4).toString('hex')}.tmp`)
       // The name is taken before the (possibly long) render, so nothing else can be given it meanwhile.
       await exportSeams.beforeClaim?.(target)

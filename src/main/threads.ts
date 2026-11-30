@@ -65,7 +65,7 @@ export type ThreadRecord = {
 export type ThreadIndexResult = { records: ThreadRecord[]; error: string | null }
 
 const THINKING_LEVELS = new Set<ThinkingLevel>(['minimal', 'low', 'medium', 'high'])
-const isThinkingLevel = (value: unknown): value is ThinkingLevel =>
+export const isThinkingLevel = (value: unknown): value is ThinkingLevel =>
   typeof value === 'string' && THINKING_LEVELS.has(value as ThinkingLevel)
 const isModel = (value: unknown): value is { provider: string; id: string } => {
   const model = value as { provider?: unknown; id?: unknown } | null

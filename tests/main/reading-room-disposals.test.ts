@@ -23,6 +23,7 @@ function registerLifetime(embeds:any,pending:any){
  const a=room.indexOf('    registerLifetime(async () => {'),b=room.indexOf('\n    return () => registerLifetime(null)',a)
  run(room.slice(retire,start)+room.slice(a,b),{
   registerLifetime:(fn:any)=>{lifetime=fn},embeds,pending,disposals,useCallback:(fn:Function)=>fn,
+  bookmarkNavigation:{current:0},
   paperOpen:{current:null},authorisedDocument:{current:null},closingRoom:{current:false},readerStarts:{current:[null,null]},
   discardReader:(_index:number,client:ReadingRoomClient)=>disposals.current.dispose(client),
  },'undefined')

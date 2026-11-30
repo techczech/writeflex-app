@@ -102,12 +102,18 @@ function inSupportFolder(dir: string, path: string): boolean {
 
 /**
  * The files of the Folio at `dir`. Throws `FolioGatherRefused` when `dir` is not a Folio, has no Index
- * Note file yet (a Folio's identity is its Index Note's history), or its running order has a link that
- * names two files (the version would not say which it holds).
+ * Note file yet (a Folio's identity is its Index Note's history), its running order has a link that
+ * names two files, or a member's text cannot be read to find its attachments.
  */
 export async function gatherFolio(ws: Workspace, dir: string, options: { /** Default true. False leaves the files not in the outline out (and any file only their text inserts); the save sheet's tick box. */ includeUnlisted?: boolean } = {}): Promise<GatheredFolio> {
   if (!folioDeclaration(ws, dir).isFolio) throw new FolioGatherRefused(`${dir === '' ? 'The Collection folder' : dir} is not a Folio, so there is no Folio version to save.`)
-  const plan = await readFolioPlan(ws, dir)
+  const unreadableMember = (path: string): FolioGatherRefused =>
+    new FolioGatherRefused(`WriteFlex could not read ${path} to check its attachments. Make sure the file is available, then try again.`)
+  const includeUnlistedMember = (path: string): boolean =>
+    MARKDOWN.test(path) && !isHiddenWorkspacePath(path) && !inSupportFolder(dir, path)
+  const plan = await readFolioPlan(ws, dir, (path, role) => {
+    if (role === 'part' || (options.includeUnlisted !== false && includeUnlistedMember(path))) throw unreadableMember(path)
+  })
   if (!plan) throw new FolioGatherRefused(`${dir === '' ? 'The Collection folder' : dir} is not a Folio, so there is no Folio version to save.`)
   const indexPath = indexNotePath(ws, dir)
   if (plan.indexNoteAbsent) throw new FolioGatherRefused(`This Folio has no Index Note file yet, and a Folio version is kept under its Index Note. Open the Folio's outline in WriteFlex to create it, then save the version.`)
@@ -125,7 +131,7 @@ export async function gatherFolio(ws: Workspace, dir: string, options: { /** Def
   })
   for (const part of options.includeUnlisted === false ? [] : plan.unlisted) {
     const path = part.path
-    if (path === null || seen.has(path) || !MARKDOWN.test(path) || isHiddenWorkspacePath(path) || inSupportFolder(dir, path)) continue
+    if (path === null || seen.has(path) || !includeUnlistedMember(path)) continue
     seen.add(path)
     files.push({ role: 'unlisted', path, title: part.title })
   }
@@ -136,7 +142,11 @@ export async function gatherFolio(ws: Workspace, dir: string, options: { /** Def
   const insertedBy: Record<string, string[]> = {}
   for (const member of [...files]) {
     let content: string
-    try { content = (await ws.readFile(member.path)).content } catch { continue }
+    try {
+      content = (await ws.readFile(member.path)).content
+    } catch {
+      throw unreadableMember(member.path)
+    }
     const found = insertedAndLinked(content)
     for (const raw of found.embedded) {
       const path = localTarget(member.path, raw)

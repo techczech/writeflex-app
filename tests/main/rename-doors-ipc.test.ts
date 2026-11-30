@@ -8,7 +8,7 @@ import { expect, test } from 'bun:test'
 
 const probe = String.raw`
   import { mock } from 'bun:test'
-  import { electronMainStandIn, settingsForIpcTest } from './tests/helpers/electron-main-stand-in.ts'
+  import { electronMainStandIn, registerIpcForTest, settingsForIpcTest } from './tests/helpers/electron-main-stand-in.ts'
   import { EventEmitter } from 'node:events'
   import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
   import { tmpdir } from 'node:os'
@@ -35,7 +35,8 @@ const probe = String.raw`
     checkpoints.push(path)
     if (failCheckpoint) throw new Error('injected repair checkpoint failure')
   } })
-  registerIpc(
+  await registerIpcForTest(
+    registerIpc,
     { openFolder: async () => {}, openFile: async () => {}, recents: () => [], openRecent: async () => {} },
     await settingsForIpcTest(root),
     {},

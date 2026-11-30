@@ -125,6 +125,7 @@ export function ReadingRoom({
   const [markState, setMarkState] = useState<ReadingRoomMarkState>(initialReadingRoomMarkState)
   const markStateRef = useRef(markState)
   const [colourPopoverOpen, setColourPopoverOpen] = useState(false)
+  const bookmarkNavigation = useRef(0)
   const [bookmarkIndexOpen, setBookmarkIndexOpen] = useState(false)
   const [bookmarks, setBookmarks] = useState<ReadingBookmarkRow[]>([])
   const [shelfFocus, setShelfFocus] = useState(0)
@@ -155,6 +156,7 @@ export function ReadingRoom({
   }, [])
 
   const retirePaperOpen = useCallback((): void => {
+    bookmarkNavigation.current += 1
     const load = pending.current
     if (paperOpen.current || load) authorisedDocument.current = null
     paperOpen.current = null
@@ -371,24 +373,24 @@ export function ReadingRoom({
   }, [activateMarkState])
 
   const dropBookmark = useCallback((): void => {
-    void (async () => {
     const embed = embeds.current[activeIndexRef.current]
-    const viewState = await embed?.saveViewState()
-    if (!embed || !viewState) {
-      onError('The current reading position is not ready to bookmark yet.')
-      return
-    }
-    const label = liveness?.page ? `p. ${liveness.page}` : 'Current reading position'
-    void window.writeflex.readingRoom
-      .addBookmark({ lease: embed.lease.id, label, position: viewState })
-      .then((bookmark) => {
-        setBookmarks((current) => current.some((row) => row.id === bookmark.id)
-          ? current
-          : [...current, bookmark])
-        setBookmarkIndexOpen(true)
-      })
-      .catch((error: unknown) => onError(readingRoomError(error)))
-    })().catch(error => onError(readingRoomError(error)))
+    const navigation = bookmarkNavigation.current
+    const isCurrent = (): boolean => mounted.current && !closingRoom.current
+      && bookmarkNavigation.current === navigation && embeds.current[activeIndexRef.current] === embed
+    void (async () => {
+      const viewState = await embed?.saveViewState()
+      if (!embed || !viewState) {
+        if (isCurrent()) onError('The current reading position is not ready to bookmark yet.')
+        return
+      }
+      const label = liveness?.page ? `p. ${liveness.page}` : 'Current reading position'
+      const bookmark = await window.writeflex.readingRoom.addBookmark({ lease: embed.lease.id, label, position: viewState })
+      if (!isCurrent()) return
+      setBookmarks((current) => current.some((row) => row.id === bookmark.id)
+        ? current
+        : [...current, bookmark])
+      setBookmarkIndexOpen(true)
+    })().catch(error => { if (isCurrent()) onError(readingRoomError(error)) })
   }, [liveness?.page, onError])
 
   const goToBookmark = useCallback((bookmark: ReadingBookmarkRow): void => {
@@ -496,6 +498,8 @@ export function ReadingRoom({
     authorisedDocument.current = load.document
     setActiveIndex(index)
     setDocument(load.document)
+    setBookmarks([])
+    setBookmarkIndexOpen(false)
     setEvidenceBase(load.citationBaseLink)
     setLiveness(null)
     const active = (): boolean => mounted.current && !closingRoom.current && embeds.current[activeIndexRef.current] === embed

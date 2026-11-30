@@ -627,3 +627,20 @@ test('a large connected picture previews as a bounded thumbnail, collects pointe
   expect(await readFile(join(root, 'part/assets/img-ab12cd3.png'))).toEqual(large)
   expect(await readFile(vaultPic('vault-a'))).toEqual(large)
 })
+
+test('a malformed TalkWeaver vault filter cannot broaden the Scratchpad search', async () => {
+  enableTalkweaver()
+  type Handler = (event: { sender: { id: number } }, input: unknown) => unknown
+  const handlers = new Map<string, Handler>()
+  registerScratchpadIpc({ handle: (channel, handler) => { handlers.set(channel, handler) } }, {
+    stateForSender: () => ({ workspace: ws, scratchpad: store }),
+    announce: () => {},
+    external: service,
+  })
+  const invoke = (input: unknown) => handlers.get('scratchpad:external-search')!({ sender: { id: 1 } }, input)
+  const result = await invoke({ root, source: 'talkweaver', query: 'loop', vault: 42 })
+  expect({ result, discoverCalls }).toEqual({
+    result: { ok: false, error: expect.stringContaining('Check the TalkWeaver vault') }, discoverCalls: 0,
+  })
+  expect(await invoke({ root, source: 'talkweaver', query: 42, vault: 'vault-a', mode: 'other' })).toMatchObject({ ok: true })
+})

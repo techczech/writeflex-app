@@ -26,7 +26,7 @@ import {
 } from './folio'
 import { indexNoteStarterText } from './collection'
 import { indexNoteCreationRefusal, pathIsTaken } from './folio-index-note'
-import { candidateTitle, collectionCandidates, buildWikilinkCandidateIndex, createCollectionStub, isPathLink, pathLinkNewFile, resolveWikilinkTargetFromIndex, type Candidate, type CandidateIndex } from './wikilinks'
+import { candidateFromMarkdown, candidateTitle, collectionCandidates, buildWikilinkCandidateIndex, createCollectionStub, isPathLink, pathLinkNewFile, resolveWikilinkTargetFromIndex, type Candidate, type CandidateIndex } from './wikilinks'
 import { NameTaken, slugifyFileName, type Workspace } from './workspace'
 import { subFolderOf } from '../shared/folio-outline'
 import { PLAN_ROLES, escapePlanLink, parsePlanLine, serialisePlanLine, type PlanLine, type PlanLineMarker } from '../shared/plan-line'
@@ -1440,7 +1440,9 @@ async function withManifestOrder(ws: PlanReadWorkspace, state: LoadedPlan, candi
  * `'as-new'` (`readFolioPlan`): for a folder with a manifest, the Plan its first Index Note would give
  * (`indexNoteStarterText`), flagged `indexNoteAbsent`; never written by the read.
  */
-async function loadPlan(ws: PlanReadWorkspace, dir: string, absent: 'none' | 'as-new' = 'none'): Promise<LoadedPlan | null> {
+type UnreadablePlanMember = (path: string, role: 'part' | 'unlisted') => void
+
+async function loadPlan(ws: PlanReadWorkspace, dir: string, absent: 'none' | 'as-new' = 'none', onUnreadableMember?: UnreadablePlanMember): Promise<LoadedPlan | null> {
   const path = indexNotePath(ws, dir)
   const listing = await ws.listFiles()
   const listedIndex = listing.some((file) => file.path === path)
@@ -1493,6 +1495,33 @@ async function loadPlan(ws: PlanReadWorkspace, dir: string, absent: 'none' | 'as
         return candidate ? [{ authoredPath: file.path, file, fullPath, candidate }] : []
       })
     : []
+  if (onUnreadableMember && candidates.unreadable.size > 0) {
+    // A failed candidate read can hide an explicit path from resolution, or a title or alias
+    // that a running-order line would have used. Preserve those failures for Folio version saves.
+    const unreadablePaths = [...candidates.unreadable].filter(file =>
+      !isAgentInstructionsName(file) && !resolvesToRoomSupportFile(ws.root, file))
+    const pathIndex = buildWikilinkCandidateIndex([], [
+      ...candidates.folder.filter(file => !candidates.unreadable.has(file.path)),
+      ...unreadablePaths.map(file => candidateFromMarkdown(file, '')),
+    ])
+    const orderedPaths = new Set(state.plan.parts.map(part => part.path))
+    let hasTitleLink = false
+    for (const { parsed } of state.entries) {
+      const target = parsed.target ?? parsed.title
+      if (isPathLink(target)) {
+        const resolved = resolvePlanLink(path, target, pathIndex)
+        for (const bound of resolved.ambiguous ?? [resolved.to]) orderedPaths.add(bound)
+      } else hasTitleLink = true
+    }
+    const manifestPaths = new Set(manifestCandidates.map(item => item.fullPath))
+    for (const unreadable of unreadablePaths) {
+      const manifestListed = manifestPaths.has(unreadable)
+      const underRoot = pathUnderFolioRoot(root, unreadable)
+      const inTitlePool = underRoot && (manifestListed || posix.dirname(unreadable) === (root || '.'))
+      if (orderedPaths.has(unreadable) || (hasTitleLink && inTitlePool)) onUnreadableMember(unreadable, 'part')
+      else if ((manifestListed || underRoot) && isNotInOutlineName(posix.basename(unreadable))) onUnreadableMember(unreadable, 'unlisted')
+    }
+  }
   const planned = new Set<string>()
   for (const part of state.plan.parts) {
     const exact = manifestCandidates.find((item) => !planned.has(item.authoredPath) && item.fullPath === part.path)
@@ -1842,8 +1871,8 @@ export async function readPlan(ws: PlanReadWorkspace, dir: string): Promise<Plan
  * the page offer "Start a Folio outline". Anything else at the Index Note's name that the workspace does not list (a
  * link, a folder, a hidden file), or a manifest file that cannot be read, throws a plain sentence the page shows.
  */
-export async function readFolioPlan(ws: Workspace, dir: string): Promise<Plan | null> {
-  return (await loadPlan(ws, dir, 'as-new'))?.plan ?? null
+export async function readFolioPlan(ws: Workspace, dir: string, onUnreadableMember?: UnreadablePlanMember): Promise<Plan | null> {
+  return (await loadPlan(ws, dir, 'as-new', onUnreadableMember))?.plan ?? null
 }
 
 /**

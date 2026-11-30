@@ -22,12 +22,14 @@ const git = (cwd: string, ...args: string[]) => execFileSync('/usr/bin/git', arg
 const realGit = () => join(execFileSync('/usr/bin/xcode-select', ['-p']).toString().trim(), 'usr', 'bin', 'git')
 
 const probe = String.raw`
+  import assert from 'node:assert/strict'
   import { mock } from 'bun:test'
   import { EventEmitter } from 'node:events'
   import { createHash } from 'node:crypto'
   import { writeFile } from 'node:fs/promises'
   import { join } from 'node:path'
   import { electronMainStandIn } from './tests/helpers/electron-main-stand-in.ts'
+  import { trackGitSyncAttempts } from './tests/main/git-sync-attempts.ts'
   const { scratch, vault, xcodeSelect, mode, text } = JSON.parse(process.env.WF_PROBE)
   const handlers = new Map()
   mock.module('electron', () => ({ ...electronMainStandIn, app: { getPath: () => scratch, getVersion: () => '0.0.0-test', isPackaged: false }, ipcMain: { handle: (name, fn) => handlers.set(name, fn), removeHandler: (name) => handlers.delete(name) } }))
@@ -39,7 +41,7 @@ const probe = String.raw`
   const { registerGitSync, gitSyncSaved } = await import('./src/main/git-sync-app.ts')
   const settings = new SettingsStore(join(scratch, 'settings.json'))
   await settings.set('experimental.gitVaultSync', true, 'test', { log: false })
-  const id = createHash('sha256').update(vault).digest('hex')
+  const resumeKey = 'git-sync.wait.' + createHash('sha256').update(vault).digest('hex') + '.resume'
   // The window's renderer answers the unsaved-buffer handshake with nothing unsaved, until the window has closed.
   let closed = false
   const sender = Object.assign(new EventEmitter(), { id: 7, send: (channel, input) => {
@@ -47,16 +49,19 @@ const probe = String.raw`
   } })
   const state = registerWindow({ webContents: sender, on: () => {}, isDestroyed: () => closed, isFocused: () => true })
   state.workspace = { root: vault, recordOwnWrite: () => {}, exclusiveAll: (work) => work() }
-  const lifecycle = registerGitSync(settings, () => {})
+  const attempts = trackGitSyncAttempts()
+  const lifecycle = registerGitSync(settings, () => {}, attempts.observe)
   const call = (action, value) => handlers.get('git-sync:call')({ sender }, { action, value })
-  const settle = async (until) => { for (let i = 0; i < 600; i++) { const v = await call('status'); if (until(v)) return v; await new Promise(r => setTimeout(r, 50)) } throw new Error('Sync did not settle: ' + JSON.stringify({ ...(await call('status')), progress: undefined })) }
   const out = {}
   const opened = await call('open')
   out.openedLeftAtQuit = opened.leftAtQuit ?? null
-  // First launch: the writer turns sync on in the Sync tab.
-  if (mode !== 'reopen') await call('enable')
-  // The opening's own check has run (it records when it last checked) and finished.
-  if (mode !== 'reopen') await settle(v => !v.busy && v.result.checkedAt !== undefined)
+  if (mode !== 'reopen') {
+    // The writer turns sync on and waits for the first check to finish.
+    await call('enable')
+    await attempts.finished('enable')
+    const ready = await call('status')
+    assert.ok(!ready.busy && ready.result.checkedAt !== undefined)
+  }
   if (mode === 'nested') {
     // A second window shows a Collection inside the vault; the writer saves there last, then quits.
     let nestedClosed = false
@@ -68,33 +73,39 @@ const probe = String.raw`
     await handlers.get('git-sync:call')({ sender: nestedSender }, { action: 'open' })
     await writeFile(join(vault, 'chapter', 'note.md'), text)
     gitSyncSaved(join(vault, 'chapter'), 'note.md')
-    for (let i = 0; i < 40 && (await call('status')).editedAt === undefined; i++) await new Promise(r => setTimeout(r, 50))
-    out.parentEditedAt = (await call('status')).editedAt ?? null
+    const parent = await call('status')
+    assert.ok(parent.editedAt !== undefined && parent.result.pending.some(d => d.path === 'chapter/note.md'))
     closed = true; nestedClosed = true
     await lifecycle.stop()
-  } else if (mode === 'quit') {
+    await attempts.finished('quit')
+    out.resume = settings.get(resumeKey)
+  } else if (mode === 'quit' || mode === 'quit-complete') {
     // The writer's last save before quitting.
     await writeFile(join(vault, 'draft.md'), text)
     gitSyncSaved(vault, 'draft.md')
-    await settle(v => !v.busy && v.editedAt !== undefined && v.result.pending.length === 1)
-    // Quit: the window has closed, then the network stalls for longer than the quit attempt may wait.
+    const saved = await call('status')
+    assert.ok(!saved.busy && saved.editedAt !== undefined && saved.result.pending.length === 1)
     closed = true
-    await writeFile(join(scratch, 'hang-push'), '')
+    // The bounded-Quit test keeps the network stalled until the process exits.
+    if (mode === 'quit') await writeFile(join(scratch, 'hang-push'), '')
     const started = performance.now()
     await lifecycle.stop()
     out.stopMs = performance.now() - started
-    out.resume = settings.get('git-sync.wait.' + createHash('sha256').update(vault).digest('hex') + '.resume')
+    if (mode === 'quit-complete') await attempts.finished('quit')
+    out.resume = settings.get(resumeKey)
   } else {
-    const sent = await settle(v => !v.busy && v.leftAtQuit === 'sent')
+    await attempts.finished('open')
+    const sent = await call('status')
+    assert.equal(sent.busy, false)
     out.sent = { leftAtQuit: sent.leftAtQuit, pending: sent.result.pending.length, state: sent.result.state }
-    out.resume = settings.get('git-sync.wait.' + createHash('sha256').update(vault).digest('hex') + '.resume')
+    out.resume = settings.get(resumeKey)
     await lifecycle.stop()
   }
   console.log(JSON.stringify(out))
   process.exit(0)
 `
 
-async function launch(scratch: string, vault: string, xcodeSelect: string, mode: 'quit' | 'reopen' | 'nested', text = '') {
+async function launch(scratch: string, vault: string, xcodeSelect: string, mode: 'quit' | 'quit-complete' | 'reopen' | 'nested', text = '') {
   const child = Bun.spawn([process.execPath, '-e', probe], {
     cwd: new URL('../..', import.meta.url).pathname, stdout: 'pipe', stderr: 'pipe',
     env: { ...gitEnv, HOME: join(scratch, 'home'), TMPDIR: scratch, WF_PROBE: JSON.stringify({ scratch, vault, xcodeSelect, mode, text }) },
@@ -149,8 +160,8 @@ testWithSafeSyncGitAndGitleaks('a quit mark whose writing did reach the other co
     await mkdir(join(developer, 'usr', 'bin'), { recursive: true })
     await writeFile(wrapper, `#!/bin/sh\nexec "${realGit()}" "$@"\n`); await chmod(wrapper, 0o755)
     await writeFile(xcodeSelect, `#!/bin/sh\n[ "$1" = "-p" ] || exit 0\necho "${developer}"\n`); await chmod(xcodeSelect, 0o755)
-    // The quit's send outlived the quit and finished: its mark remains, but nothing is waiting.
-    const quit = await launch(scratch, vault, xcodeSelect, 'quit', '# Draft\n\nSent at quit.\n')
+    // Complete the quit send, then seed the stale intent to simulate exiting after delivery.
+    const quit = await launch(scratch, vault, xcodeSelect, 'quit-complete', '# Draft\n\nSent at quit.\n')
     expect(quit.resume).toBe(false)
     expect(git(remote, 'show', 'main:draft.md')).toBe('# Draft\n\nSent at quit.')
     const { SettingsStore } = await import('../../src/main/settings')
@@ -162,6 +173,7 @@ testWithSafeSyncGitAndGitleaks('a quit mark whose writing did reach the other co
       import { EventEmitter } from 'node:events'
       import { join } from 'node:path'
       import { electronMainStandIn } from './tests/helpers/electron-main-stand-in.ts'
+      import { trackGitSyncAttempts } from './tests/main/git-sync-attempts.ts'
       const { scratch, vault, xcodeSelect } = JSON.parse(process.env.WF_PROBE)
       const handlers = new Map()
       mock.module('electron', () => ({ ...electronMainStandIn, app: { getPath: () => scratch, getVersion: () => '0.0.0-test', isPackaged: false }, ipcMain: { handle: (name, fn) => handlers.set(name, fn), removeHandler: () => {} } }))
@@ -171,11 +183,12 @@ testWithSafeSyncGitAndGitleaks('a quit mark whose writing did reach the other co
       const sender = Object.assign(new EventEmitter(), { id: 8, send: (channel, input) => { if (channel === 'git-sync:prepare') setTimeout(() => handlers.get('git-sync:buffers')({ sender }, { ...input, paths: [] }), 5) } })
       const state = registerWindow({ webContents: sender, on: () => {}, isDestroyed: () => false, isFocused: () => true })
       state.workspace = { root: vault, recordOwnWrite: () => {}, exclusiveAll: (work) => work() }
-      registerGitSync(settings, () => {})
+      const attempts = trackGitSyncAttempts()
+      registerGitSync(settings, () => {}, attempts.observe)
       const view = await handlers.get('git-sync:call')({ sender }, { action: 'open' })
-      // The intent is cleared once the opening's own send has confirmed nothing is left; the writer is told nothing.
-      let later = view
-      for (let i = 0; i < 200 && (later.busy || settings.get(process.env.WF_KEY) !== false); i++) { await new Promise(r => setTimeout(r, 50)); later = await handlers.get('git-sync:call')({ sender }, { action: 'status' }) }
+      // The opening send must confirm that nothing is left before clearing the intent.
+      await attempts.finished('open')
+      const later = await handlers.get('git-sync:call')({ sender }, { action: 'status' })
       console.log(JSON.stringify({ leftAtQuit: view.leftAtQuit ?? later.leftAtQuit ?? null, resume: settings.get(process.env.WF_KEY) }))
       process.exit(0)
     `], { cwd: new URL('../..', import.meta.url).pathname, stdout: 'pipe', stderr: 'pipe',
@@ -214,7 +227,8 @@ testWithSafeSyncGitAndGitleaks('the last save in a nested Collection window befo
     await mkdir(join(developer, 'usr', 'bin'), { recursive: true })
     await writeFile(wrapper, `#!/bin/sh\nexec "${realGit()}" "$@"\n`); await chmod(wrapper, 0o755)
     await writeFile(xcodeSelect, `#!/bin/sh\n[ "$1" = "-p" ] || exit 0\necho "${developer}"\n`); await chmod(xcodeSelect, 0o755)
-    await launch(scratch, vault, xcodeSelect, 'nested', 'Note saved in the Collection window just before quitting.\n')
+    const quit = await launch(scratch, vault, xcodeSelect, 'nested', 'Note saved in the Collection window just before quitting.\n')
+    expect(quit.resume).toBe(false)
     expect(git(remote, 'show', 'main:chapter/note.md')).toBe('Note saved in the Collection window just before quitting.')
   } finally { await rm(scratch, { recursive: true, force: true }) }
 }, 120000)

@@ -11,7 +11,7 @@ import { createGitSyncScanner, createGitVaultSync } from './git-vault-sync'
 import { setSyncAppendProtection } from './git-vault-sync-private-history'
 import { machineState, syncGit } from './git-vault-sync-git'
 import { inspectGitVault } from './git-vault-discovery'
-import { stopSentences } from '../shared/git-sync-view'
+import { stopSentences, type GitSyncAction } from '../shared/git-sync-view'
 import { developerToolsPresent, installDeveloperTools, recheckDeveloperTools, MISSING_TOOLS_MESSAGE } from './developer-tools'
 import { allStates, stateForSender } from './state'
 import type { SettingsStore } from './settings'
@@ -81,15 +81,50 @@ function syncMarker(settings: SettingsStore, root: string): boolean {
     if (dirname(folder) === folder) return false
   }
 }
+type GitSyncRequest =
+  | { action: 'wait'; value: 1 | 3 | 10 }
+  | { action: 'done'; value: string }
+  | { action: 'e2e-idle'; value?: 'offline' }
+  | { action: Exclude<GitSyncAction, 'wait' | 'done' | 'e2e-idle'> }
+
+function parseGitSyncRequest(raw: unknown): GitSyncRequest {
+  const input = raw !== null && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, unknown> : {}
+  const { action, value } = input
+  switch (action) {
+    case 'wait':
+      if (value !== 1 && value !== 3 && value !== 10) throw new Error('Choose 1, 3 or 10 minutes.')
+      return { action, value }
+    case 'done':
+      if (typeof value !== 'string' || !value.trim() || value.includes('\0')) throw new Error('Check which Git sync pair is done.')
+      return { action, value }
+    case 'e2e-idle':
+      if (value !== undefined && value !== 'offline') throw new Error('Check the Git sync test mode.')
+      return { action, value }
+    case 'open':
+    case 'status':
+    case 'enable':
+    case 'disable':
+    case 'send':
+    case 'fetch':
+    case 'install-tools':
+    case 'check-tools':
+    case 'check-large-files':
+      return { action }
+    default:
+      throw new Error('Check the Git sync action.')
+  }
+}
+
 /** Vault sync with Git switched off at launch (the default): none of its code is wired. No engine, save hook,
  *  periodic check, quit send or recovery. The Sync tab gets the remote-copy status (issue 257) and whether the
  *  vault carries a sync marker; nothing here writes to a vault. */
 function registerSyncOff(settings: SettingsStore): GitSyncLifecycle {
   const { refreshProtection, currentProtection, tool } = createRemoteCopy(settings)
   const holders = new Map<string, ProtectionHolder & { discovery: Awaited<ReturnType<typeof inspectGitVault>> }>()
-  ipcMain.handle('git-sync:call', async (event, input: { action: string; value?: unknown }) => {
+  ipcMain.handle('git-sync:call', async (event, raw: unknown) => {
     const displayRoot = stateForSender(event.sender.id).workspace?.root
     if (!displayRoot) return null
+    const input = parseGitSyncRequest(raw)
     const root = canonicalSyncRoot(displayRoot)
     if (input.action === 'install-tools') installDeveloperTools()
     if (input.action === 'check-tools') { await recheckDeveloperTools(); holders.delete(root) }
@@ -108,7 +143,11 @@ function registerSyncOff(settings: SettingsStore): GitSyncLifecycle {
   }
   return { start: () => {}, stop: async () => {} }
 }
-export function registerGitSync(settings: SettingsStore, changed: (state: ReturnType<typeof stateForSender>, paths: string[]) => void): GitSyncLifecycle {
+export function registerGitSync(
+  settings: SettingsStore,
+  changed: (state: ReturnType<typeof stateForSender>, paths: string[]) => void,
+  observeAttempt?: (phase: 'enable' | 'open' | 'quit', completion: Promise<unknown>) => void,
+): GitSyncLifecycle {
   // Read once per launch: switching vault sync on or off takes effect the next time WriteFlex starts.
   const on = experimentalGitSyncOn(settings.get(EXPERIMENTAL_GIT_SYNC_KEY))
   // History appends protect forked journals only while sync runs (git-vault-sync-private-history).
@@ -289,9 +328,10 @@ export function registerGitSync(settings: SettingsStore, changed: (state: Return
       slot.next = Date.now() + 60_000
     } finally { finished(root, slot) }
   }
-  ipcMain.handle('git-sync:call', async (event, input: { action: string; value?: unknown }) => {
+  ipcMain.handle('git-sync:call', async (event, raw: unknown) => {
     const displayRoot = stateForSender(event.sender.id).workspace?.root
     if (!displayRoot) return null
+    const input = parseGitSyncRequest(raw)
     const root=canonicalSyncRoot(displayRoot)
     if (input.action === 'install-tools') installDeveloperTools()
     if (input.action === 'check-tools') await recheckGitTools()
@@ -314,12 +354,23 @@ export function registerGitSync(settings: SettingsStore, changed: (state: Return
       slot.result = await engine.setEnabled(root, input.action === 'enable')
       const preferences = syncVaultPreferences(settings.get(SYNC_VAULTS_KEY)), id = createHash('sha256').update(root).digest('hex')
       if (preferences[id]) await settings.updateSyncVault(id,{path:root})
-      if (slot.result.enabled) { slot.checked = Date.now(); void operate(root, false) }
+      if (slot.result.enabled) {
+        slot.checked = Date.now()
+        const enabling = operate(root, false)
+        observeAttempt?.('enable', enabling)
+      }
     } else if (input.action === 'send' || input.action === 'fetch') await operate(root, input.action === 'send', true)
     else if (input.action === 'check-large-files') await checkLarge(root,slot)
-    else if (input.action === 'done' && typeof input.value === 'string') slot.result = await engine.dismissPair(root, input.value)
-    else if (input.action === 'wait' && [1, 3, 10].includes(Number(input.value))) { slot.wait = Number(input.value); await settings.set(waitKey(root), slot.wait, 'Automatic sync wait', { log: false }) }
-    else if (input.action === 'open' && slot.result.enabled) { slot.checked = Date.now(); void operate(root, slot.quitMark === true) }
+    else if (input.action === 'done') slot.result = await engine.dismissPair(root, input.value)
+    else if (input.action === 'wait') {
+      slot.wait = input.value
+      await settings.set(waitKey(root), slot.wait, 'Automatic sync wait', { log: false })
+    }
+    else if (input.action === 'open' && slot.result.enabled) {
+      slot.checked = Date.now()
+      const opening = operate(root, slot.quitMark === true)
+      observeAttempt?.('open', opening)
+    }
     if (input.action === 'e2e-idle' && e2eWriteHooksAllowed(process.env, app.isPackaged)) { if (input.value === 'offline' && slot.result.reason?.code === 'network-unavailable') slot.failedAt = Date.now() - 900001; else { slot.editedAt = Date.now() - slot.wait * 60000; slot.next = 0; tick() } }
     refreshProtection(root, slot, ['open', 'enable', 'disable'].includes(input.action))
     return { ...slot, protection: currentProtection(slot), backupTool: tool, root:displayRoot }
@@ -397,7 +448,7 @@ export function registerGitSync(settings: SettingsStore, changed: (state: Return
     const short = createGitVaultSync({ settings, ownWrite, withFileLock, scanner, networkTimeoutMs: 2000, gitTimeoutMs: 2000, lockWaitMs: 500 })
     const pending = [...slots].filter(([, s]) => s.result.enabled && s.discovery.state !== 'tools-missing' && (s.editedAt || s.result.pending.length || s.result.internalPending.length))
     let bound: ReturnType<typeof setTimeout> | undefined
-    await Promise.race([Promise.all(pending.map(async ([root]) => {
+    const sends = Promise.all(pending.map(async ([root]) => {
       // On disk before sending: a send cut short by the quit is finished on the next opening, and the writer told.
       const slot = slots.get(root)!
       slot.quitMark = true
@@ -407,7 +458,10 @@ export function registerGitSync(settings: SettingsStore, changed: (state: Return
       const result = await short.send(root, { unsavedPaths: members(root).length ? await buffers(root) : [] })
       if (!result.reason && !result.pending.length && !result.internalPending.length) { slot.quitMark = false; await markQuit(root, false) }
       else if (!recorded && !(recorded = await markQuit(root, true))) console.warn('Git sync could not record unsent writing for the next opening. It stays waiting here and goes with the next automatic send.')
-    })), new Promise(resolve => { bound = setTimeout(resolve, 3000) })])
+    }))
+    // A probe can keep its process alive to observe the send after bounded Quit returns.
+    observeAttempt?.('quit', sends)
+    await Promise.race([sends, new Promise(resolve => { bound = setTimeout(resolve, 3000) })])
       .finally(() => clearTimeout(bound))
   }
   return {

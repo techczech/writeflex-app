@@ -526,3 +526,19 @@ test('Agent notes are not listed from a hidden folder', async () => {
   expect(await live.agentNotes('.writeflex')).toEqual([])
   expect(await live.agentNotes('')).toEqual([])
 })
+
+test('accepting a recorded change stops before writing when the review journal is incomplete', async () => {
+  const draft = '# A\n\nThe draft is too wordy.\n'
+  await writeFile(join(root, 'a.md'), draft)
+  const change = await changes.add(agentEdit())
+  const live = await makeAgent()
+  const journal = join(root, changeJournalPath())
+  const partial = await readFile(journal, 'utf8') + '{"id":"c_damaged"'
+  await writeFile(journal, partial)
+
+  const result = await live.resolveChange(change.id, 'accept')
+
+  expect(await readFile(join(root, 'a.md'), 'utf8')).toBe(draft)
+  expect(await readFile(journal, 'utf8')).toBe(partial)
+  expect(result).toMatchObject({ applied: false, message: expect.stringMatching(/review journal/i) })
+})

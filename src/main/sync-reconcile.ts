@@ -193,7 +193,17 @@ export async function reconcileSyncCopies(input: ReconcileInput): Promise<Reconc
   const devices = await store.devices()
   // Only the named folders are listed (a watcher burst names a few); a copy is always beside its original.
   const listed = input.folders
-    ? (await Promise.all([...new Set(input.folders)].map((folder) => workspace.listFilesIn(folder, { recursive: false }).catch(() => [])))).flat()
+    ? (await Promise.all([...new Set(input.folders)].map(async (folder) => {
+        try {
+          return await workspace.listFilesIn(folder, { recursive: false })
+        } catch (error) {
+          // A folder that is gone has no copies to reconcile.
+          if ((error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') return []
+          // Keep the session's retry active while a folder cannot be listed.
+          report.deferred.push({ path: folder, reason: error instanceof Error ? error.message : String(error) })
+          return []
+        }
+      }))).flat()
     : await workspace.listFiles()
   if (input.alive && !input.alive()) return report
   const files = listed.map((file) => file.path)

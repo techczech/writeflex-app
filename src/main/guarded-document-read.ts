@@ -18,10 +18,11 @@
  *  4. the opened file's REAL location is found (links in the folders above it resolved), it must be
  *     the very file that was opened (same device and file number), and that location must itself be
  *     a document of this Collection: inside it, under no dot-folder or ignored folder;
- *  5. the text is read from that open handle, never from the name again.
+ *  5. the text is read from that open handle, never from the name again. A short read or a change
+ *     to the opened file while reading invalidates the bytes.
  *
  * A document that is itself a link is refused, with a reason: its text is whatever the link points at
- * when it is read. A swap after step 2 changes nothing: the handle is the file that was opened, and
+ * when it is read. A swap after step 2 cannot redirect the read: the handle is the file that was opened, and
  * step 4 says where that file really is. A swap before step 2 is a link (refused at 2) or, for a
  * folder above the file, a file somewhere else (refused at 4).
  */
@@ -85,21 +86,23 @@ export async function readDocumentBytesGuarded(ws: GuardedWorkspace, path: strin
     throw new DocumentReadRefused('unreadable', `${rel} could not be read (${code ?? 'unknown error'}).`)
   }
   try {
-    const opened = await handle.stat()
+    const changed = () => new DocumentReadRefused('moved', `${rel} changed while it was being read. Try again.`)
+    const opened = await handle.stat({ bigint: true })
     if (opened.isDirectory()) throw new DocumentReadRefused('is-a-folder', `${rel} is a folder, not a document.`)
     if (!opened.isFile()) throw new DocumentReadRefused('not-a-file', `${rel} is not an ordinary file.`)
     // Where the opened file really is, and that it is the opened file that is there.
     const real = await realpath(absolute).catch(() => null)
-    const there = real === null ? null : await lstat(real).catch(() => null)
+    const there = real === null ? null : await lstat(real, { bigint: true }).catch(() => null)
     if (real === null || !there?.isFile() || there.ino !== opened.ino || there.dev !== opened.dev) {
-      throw new DocumentReadRefused('moved', `${rel} changed while it was being read. Try again.`)
+      throw changed()
     }
     const realRel = relative(realpathSync(ws.root), real)
     if (realRel === '' || realRel === '..' || realRel.startsWith(`..${sep}`) || isAbsolute(realRel) || ws.classifyPath(realRel) !== 'document') {
       throw new DocumentReadRefused('not-a-document', `${rel} does not lie inside the Collection as a document (a link stands in its path), so it was not read.`)
     }
     if (options.maxBytes !== undefined && opened.size > options.maxBytes) throw new DocumentReadRefused('too-large', `${rel} is too large to be changed through review (${opened.size} bytes).`)
-    const buffer = Buffer.alloc(opened.size)
+    const size = Number(opened.size)
+    const buffer = Buffer.alloc(size)
     let read = 0
     while (read < buffer.length) {
       let bytesRead: number
@@ -108,10 +111,13 @@ export async function readDocumentBytesGuarded(ws: GuardedWorkspace, path: strin
       } catch (error) {
         throw new DocumentReadRefused('unreadable', `${rel} could not be read (${(error as NodeJS.ErrnoException).code ?? 'unknown error'}).`)
       }
-      if (bytesRead === 0) break
+      if (bytesRead === 0) throw changed()
       read += bytesRead
     }
-    return { path: rel, bytes: buffer.subarray(0, read), size: opened.size, modifiedAt: opened.mtimeMs }
+    const finished = await handle.stat({ bigint: true })
+    if (finished.size !== opened.size || finished.mtimeNs !== opened.mtimeNs) throw changed()
+    const modifiedAt = Number(opened.mtimeMs) + Number(opened.mtimeNs % 1_000_000n) / 1_000_000
+    return { path: rel, bytes: buffer, size, modifiedAt }
   } finally {
     await handle.close()
   }

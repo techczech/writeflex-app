@@ -68,7 +68,7 @@ export type PreviewInserted = {
   present: boolean
   bytes: number
   handling: InsertedHandling
-  /** The sha256 of the bytes as they stand; null for a file over the cap (not read in full here) or one that is not there. */
+  /** The sha256 of the bytes as they stand. Null when the file is absent, unreadable or over the cap. */
   hash: string | null
   /** The per-file version that already holds these bytes, if there is one. */
   version: { id: string; number: number; name: string } | null
@@ -97,10 +97,14 @@ export async function previewFolio(stores: PreviewStores, gathered: GatheredFoli
       let hash: string | null = null
       let version: PreviewInserted['version'] = null
       if (handling === 'kept') {
-        hash = sha256(await stores.readBytes(file.path).catch(() => Buffer.alloc(0)))
-        const versions = (await stores.versions.list({ path: file.path })).filter((entry: Version) => entry.snapshotId !== undefined)
-        const latest = versions[0]
-        if (latest && (await stores.snapshotHash(latest.snapshotId!)) === hash) version = { id: latest.id, number: versions.length, name: latest.name }
+        let bytes: Buffer | null = null
+        try { bytes = await stores.readBytes(file.path) } catch { /* the preview cannot identify these bytes */ }
+        if (bytes !== null) {
+          hash = sha256(bytes)
+          const versions = (await stores.versions.list({ path: file.path })).filter((entry: Version) => entry.snapshotId !== undefined)
+          const latest = versions[0]
+          if (latest && (await stores.snapshotHash(latest.snapshotId!)) === hash) version = { id: latest.id, number: versions.length, name: latest.name }
+        }
       }
       entries.push({ kind: 'inserted', path: file.path, present: true, bytes: info.size, handling, hash, version })
       continue

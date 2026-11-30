@@ -13,7 +13,7 @@ const names = new Set([
   'pendingPaletteSkill', 'retirePaletteSkill',
   'queuedFolderOpen', 'folderOpenRequest', 'collectionRenameFollow',
   'boardOpenRequest', 'pendingBoardOpen', 'retireOpenBoard', 'createFollowUp',
-  'queuedPlanOpen', 'planOpenRequest', 'retirePlanOpen',
+  'queuedPlanOpen', 'planOpenRequest', 'retirePlanOpen', 'navigationGeneration',
   'editorRef', 'retireBoardAndCollectionOpens', 'retireFolderOpen', 'activate', 'flushPaths',
   'startBoardOpen', 'openBoard', 'resumeBoardOpen',
 ])

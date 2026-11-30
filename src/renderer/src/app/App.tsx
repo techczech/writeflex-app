@@ -986,7 +986,7 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
   const queuedFolderOpen = useRef<{ target: FolderOpenTarget; workspace: object | null } | null>(null)
   const folderOpenRequest = useRef<{ tab: string | null; followRestoredRoom: boolean } | null>(null)
   const collectionRenameFollow = useRef<object | null>(null)
-  const collectionTabsInTransit = useRef(new Set<(path: string) => boolean>())
+  const tabsInTransit = useRef(new Set<(path: string) => boolean>())
   const boardOpenRequest = useRef<object | null>(null)
   const pendingBoardOpen = useRef<{ workspace: object | null } | null>(null)
   const createFollowUp = useRef<CreateFollowUp | null>(null)
@@ -1000,7 +1000,9 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
     queuedPlanOpen.current = null
     planOpenRequest.current = null
   }, [])
+  const navigationGeneration = useRef(0)
   const retireBoardAndCollectionOpens = useCallback(() => {
+    navigationGeneration.current += 1
     retireOpenBoard()
     retirePlanOpen()
     queuedFolderOpen.current = null
@@ -1009,18 +1011,19 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
     createFollowUp.current = null
   }, [retireOpenBoard, retirePlanOpen])
   const { tabs, active: activeTab, hydrated: tabsHydrated, pinned: pinnedTabs, recent: recentTabs, strip: stripTabs, groups: openTabGroups, open: openTab, replaceActive: replaceActiveTab, renamed: renameTab, close: closeTabInStrip, activate: activateTab, cycle: cycleTab, pin: pinTab, reorderPin: reorderPinnedTab } = useTabs(root, files, listingReady, canRestoreTabsEarly, boardDir, (path) => namingInFlight.current.has(path) || unsaved.textOf(path) !== undefined || externalDiskNoticesRef.current.get(path)?.kind === 'unavailable'
-    || [...collectionTabsInTransit.current].some(keep => keep(path)), path => {
+    || [...tabsInTransit.current].some(keep => keep(path)), path => {
     if (path.includes('://')) return
     const restoredRoot = root
     void window.writeflex.readFolioPlace(path).then(place => {
       if (place && restoredIdentityRoot.current === restoredRoot) void requestIdentityLinks.current(place.dir)
     }).catch(error => console.warn('Could not check the restored Folio’s chapter links.', error))
   })
+  // A fresh listing with the same paths (such as after a save) does not restart Search.
+  const searchFilePaths = useMemo(() => JSON.stringify(files.map(file => file.path)), [files])
   const [visibleTabStripPaths, setVisibleTabStripPaths] = useState<string[]>([])
   const [modeDrawerOpen, setModeDrawerOpen] = useState(false)
   const [tabParents, setTabParents] = useState<Record<string, string>>({})
-  const [linkTrail, setLinkTrail] = useState<string[]>([])
-  const [linkTrailIndex, setLinkTrailIndex] = useState(-1)
+  const [{ paths: linkTrail, index: linkTrailIndex }, setLinkTrail] = useState<{ paths: string[]; index: number }>({ paths: [], index: -1 })
   const tabModifiedAt = useMemo(() => Object.fromEntries(files.map((file) => [file.path, file.modifiedAt])), [files])
   const setMeasuredVisibleTabs = useCallback((paths: string[]) => {
     setVisibleTabStripPaths((current) => sameTabList(current, paths) ? current : paths)
@@ -1232,7 +1235,7 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
   const [queryInsertionContext, setQueryInsertionContext] = useState<QueryInsertionContext | null>(null)
   const queryInsertionContextRef = useRef<QueryInsertionContext | null>(null)
   const boardQueryContextRef = useRef<QueryInsertionContext | null>(null)
-  const [queryInsertConfirm, setQueryInsertConfirm] = useState<QueryInsertionContext | null>(null)
+  const [queryInsertConfirm, setQueryInsertConfirm] = useState<(QueryInsertionContext & { isCurrent: () => boolean }) | null>(null)
   const collectionSurfaceMountedRef = useRef(false)
   collectionSurfaceMountedRef.current = boardActive || collectionDir !== null || railOpen
   const [documentFindOpen, setDocumentFindOpen] = useState(false)
@@ -1380,6 +1383,11 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
     documentWorkspaceRef.current = typeof root === 'string' ? {} : null
     return () => { documentWorkspaceRef.current = null }
   }, [root])
+  const captureNavigation = useCallback(() => {
+    const generation = navigationGeneration.current
+    const workspace = documentWorkspaceRef.current
+    return () => workspace === documentWorkspaceRef.current && generation === navigationGeneration.current
+  }, [])
   const showRoomText = useCallback((path: string | null) => {
     const workspace = documentWorkspaceRef.current
     const origin = document.activeElement
@@ -1472,8 +1480,10 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
       : insertionTarget === null
         ? 'Open an editable document to insert this query.'
         : canInsertQuery ? null : 'Open an editable document to insert this query.'
-  const restoreEditorFocus = useCallback(() => {
-    window.requestAnimationFrame(() => editorRef.current?.view()?.focus())
+  const restoreEditorFocus = useCallback((isCurrent?: () => boolean) => {
+    window.requestAnimationFrame(() => {
+      if (!isCurrent || isCurrent()) editorRef.current?.view()?.focus()
+    })
   }, [])
   const focusRail = useCallback(() => {
     setRailOpen(true)
@@ -1515,16 +1525,16 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
   }, [updateQueryInsertionContext])
   const requestBoardQueryInsertion = useCallback((context: QueryInsertionContext) => {
     updateBoardQueryContext(context)
-    setQueryInsertConfirm(context)
-  }, [updateBoardQueryContext])
+    setQueryInsertConfirm({ ...context, isCurrent: captureNavigation() })
+  }, [updateBoardQueryContext, captureNavigation])
   const requestQueryInsertion = useCallback((context: QueryInsertionContext) => {
     updateQueryInsertionContext(context)
-    setQueryInsertConfirm(context)
-  }, [updateQueryInsertionContext])
+    setQueryInsertConfirm({ ...context, isCurrent: captureNavigation() })
+  }, [updateQueryInsertionContext, captureNavigation])
   const confirmQueryInsertion = useCallback(() => {
-    if (!queryInsertConfirm || !canInsertQuery || !insertionTarget) return
-    editorRef.current?.insertText(`\`\`\`query\n${queryInsertConfirm.source}\n\`\`\``, { block: true })
+    if (!queryInsertConfirm?.isCurrent() || !canInsertQuery || !insertionTarget) return
     setQueryInsertConfirm(null)
+    editorRef.current?.insertText(`\`\`\`query\n${queryInsertConfirm.source}\n\`\`\``, { block: true })
     dismissRail()
     if (active !== insertionTarget || boardActive || collectionDir !== null) open(insertionTarget)
   }, [active, boardActive, canInsertQuery, collectionDir, dismissRail, insertionTarget, open, queryInsertConfirm])
@@ -2145,6 +2155,15 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
     folderOpenRequest.current = null
     createFollowUp.current = null
   }, [committedFolderRoute])
+  // Catch routes that commit without an explicit navigation entry point. Initial tab
+  // hydration and a Folio room unmounting after conversion are part of the current route.
+  useLayoutEffect(() => {
+    if (tabsHydrated) return () => { navigationGeneration.current += 1 }
+  }, [tabsHydrated, committedFolderRoute, activeTab])
+  // Retire the confirmation after route cleanup has invalidated its navigation capture.
+  useLayoutEffect(() => {
+    if (queryInsertConfirm && !queryInsertConfirm.isCurrent()) setQueryInsertConfirm(null)
+  })
   const committedSurface = useMemo(() => ({ workspace: committedFolderRoute.workspace }), [committedFolderRoute, workspaceFolioDir, roomTextPath])
   useLayoutEffect(() => () => {
     if (!folderOpenRequest.current?.followRestoredRoom) folderOpenRequest.current = null
@@ -2951,11 +2970,12 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
   // Ticket 09 (from 01): stepping puts DOM focus in the card, so the caret leaves the text and A / D / R act at once;
   // Esc gives the caret back. The card may not be drawn for a frame or two (a piece opening, a mode changing), so ask
   // a few times before giving up.
-  const focusCardSoon = useCallback((id: string | null, tries = 4) => {
+  const focusCardSoon = useCallback((id: string | null, isCurrent?: () => boolean, tries = 4) => {
     if (id === null) return
     window.requestAnimationFrame(() => {
+      if (isCurrent && !isCurrent()) return
       if (marginControlRef.current?.focusCard(id)) return
-      if (tries > 1) focusCardSoon(id, tries - 1)
+      if (tries > 1) focusCardSoon(id, isCurrent, tries - 1)
     })
   }, [])
   const showChangeInText = useCallback((id: string) => {
@@ -3578,18 +3598,23 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
   const turnBackFolio = useCallback(() => {
     if (!canTurnBack || conversionTarget === null) return
     const dir = conversionTarget
+    const isCurrent = captureNavigation()
     void (async () => {
       const paths = ['AGENTS.md', 'CLAUDE.md', `_${dir.split('/').at(-1) || root?.split('/').at(-1)}_INDEX.md`].map(name => dir ? `${dir}/${name}` : name)
       if ((await flushPaths(paths)).status !== 'saved') { flash('Could not save the instructions. The Folio stayed as it was.'); return }
       const turnedBack = await window.writeflex.turnBackIntoCollection(dir)
       if (turnedBack) {
-        setOpenPlanRequested(false)
-        openCollection(dir)
-        turnBackUndo.current = { dir, root }
-        flash(typeof turnedBack === 'string' ? turnedBack : 'Turned back into a collection; the running order and Folio instructions were saved. Undo restores them.')
+        const follow = isCurrent()
+        if (follow) {
+          setOpenPlanRequested(false)
+          openCollection(dir)
+          turnBackUndo.current = { dir, root }
+        }
+        const message = 'Turned back into a collection; the running order and Folio instructions were saved.'
+        flash(typeof turnedBack === 'string' ? turnedBack : follow ? `${message} Undo restores them.` : message)
       }
     })().catch(error => flash(humanReadableError(error, 'Could not turn this Folio back into a collection.')))
-  }, [canTurnBack, conversionTarget, root, flushPaths, flash, openCollection])
+  }, [canTurnBack, conversionTarget, root, flushPaths, flash, openCollection, captureNavigation])
 
   // --- Scrap actions (Task 20, ADR-0050) ---
   // ⌘⇧X and the old pane's + button both go through the floating Scratchpad's controller: the exact text
@@ -4872,30 +4897,30 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
     openOverlay('capture')
   }, [root, openOverlay])
   const activateWikilink = useCallback((link: WikilinkRange) => {
-    if (link.path) {
-      if (link.ambiguous?.length) flash(`Several Pieces match “${link.target}”; opening ${link.path}.`)
+    const path = link.path
+    if (path) {
+      if (link.ambiguous?.length) flash(`Several Pieces match “${link.target}”; opening ${path}.`)
       if (active) {
-        setTabParents((parents) => ({ ...parents, [link.path as string]: active }))
+        setTabParents((parents) => ({ ...parents, [path]: active }))
         setLinkTrail((trail) => {
-          const head = linkTrailIndex >= 0 ? trail.slice(0, linkTrailIndex + 1) : [active]
-          const next = head.at(-1) === active ? [...head, link.path as string] : [active, link.path as string]
-          setLinkTrailIndex(next.length - 1)
-          return next
+          const head = trail.paths.slice(0, trail.index + 1)
+          const paths = head.at(-1) === active ? [...head, path] : [active, path]
+          return { paths, index: paths.length - 1 }
         })
       }
-      open(link.path)
+      open(path)
       return
     }
     const doc = editorRef.current?.currentDoc() ?? ''
     const seed = materialiseSeed(doc, link)
     setMaterialiseLink({ target: seed.title, gist: seed.gist })
     openOverlay('materialise')
-  }, [active, flash, linkTrailIndex, open, openOverlay])
+  }, [active, flash, open, openOverlay])
   const walkLinkTrail = useCallback((direction: -1 | 1) => {
     const next = linkTrailIndex + direction
     const path = linkTrail[next]
     if (!path) return
-    setLinkTrailIndex(next)
+    setLinkTrail((trail) => ({ ...trail, index: next }))
     open(path)
   }, [linkTrail, linkTrailIndex, open])
   const followWikilink = useCallback(() => {
@@ -5586,7 +5611,8 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
     if (overlayActive === 'export') closeOverlay()
     const openId = ++exportOpenSeq.current
     pendingExportOpen.current = openId
-    const isCurrent = (): boolean => pendingExportOpen.current === openId
+    const isOnOriginalRoute = captureNavigation()
+    const isCurrent = (): boolean => pendingExportOpen.current === openId && isOnOriginalRoute()
 
     try {
       if (!fromCollection && !requestedPath) { flash('Open a document to export it'); return }
@@ -5650,6 +5676,7 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
         source ? { label, depth: source.depth } : null
       const title = await window.writeflex.exportTitle({ scope: 'piece', path, source: text })
       if (!isCurrent()) return
+      cancelPendingExport()
       setExportSubject({
         openId,
         workspaceRoot: root,
@@ -5671,9 +5698,9 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
         flash(`Could not prepare this ${source} for export. Check the source and try again.`)
       }
     } finally {
-      if (isCurrent()) cancelPendingExport()
+      if (pendingExportOpen.current === openId) cancelPendingExport()
     }
-  }, [flash, openOverlay, closeOverlay, overlayActive, root, documentsUnder, bufferNow, unsaved, cancelPendingExport])
+  }, [flash, openOverlay, closeOverlay, overlayActive, root, documentsUnder, bufferNow, unsaved, cancelPendingExport, captureNavigation])
 
   /** A piece under an unanswered changed-on-disk notice is not exported: the file may not be what is on
    *  screen (2b review P2). The sentence for the export sheet, or undefined when no notice stands. */
@@ -7613,6 +7640,9 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
    *  it since the flush; changed meanwhile (by generation, Sol r3 M2), it stays unsaved there and is
    *  written by the next autosave (based on the version it was saved as). */
   const afterMainMoved = useCallback((from: string, to: string) => {
+    setLinkTrail(trail => trail.paths.includes(from)
+      ? { ...trail, paths: trail.paths.map(path => path === from ? to : path) }
+      : trail)
     moveExternalDiskNotice(from, to)
     const uncheckpointedBefore = uncheckpointed.current.has(from)
     const kept = owner.moved(from, to)
@@ -7802,6 +7832,11 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
         // for a destination that is its source too, for a name main normalises back to it.
         if (newName === path.split('/').at(-1)) return path
         const wasOpen = tabs.includes(path)
+        const isCurrent = captureNavigation()
+        const workspace = documentWorkspaceRef.current
+        // Keep the old tab until its identity can follow the rename, even if a listing arrives first.
+        const keep = (tab: string) => documentWorkspaceRef.current === workspace && tab === path
+        tabsInTransit.current.add(keep)
         try {
           const flushed = await withRenameScopeSaved(path, () => window.writeflex.planFileRename(path, newName), async (plan) => {
             if (plan.newPath === path) return null
@@ -7815,11 +7850,17 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
           const moved = flushed.result
           if (moved === null) return path // the planned destination is the source: nothing moved
           await refresh()
-          if (wasOpen) open(moved.file.path, returnToEditor)
+          if (documentWorkspaceRef.current === workspace) {
+            const follow = wasOpen && isCurrent()
+            renameTab(path, moved.file.path)
+            if (follow) open(moved.file.path, returnToEditor)
+          }
           flash(formatRenameRepairMessage(`Renamed to ${moved.file.name}`, moved.repair))
           return moved.file.path
         } catch (error) {
           return nameRefusal(error, 'file', newName, 'Could not rename the file.')
+        } finally {
+          tabsInTransit.current.delete(keep)
         }
       },
       renameFolder: async (path, newName, returnToEditor) => {
@@ -7963,7 +8004,7 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
       exportFile: (path) => void openExportSheet(path),
       copyPath: copyFilePath,
     }),
-    [tabs, active, root, refresh, open, flash, beginCreateFollowUp, isCurrentCreate, queueCreateFollowUp, owner, cancelAutosaveFor, forgetAppTraces, withPathsSaved, withRenameScopeSaved, afterMainMoved, takeRepairWrites, e2eHoldMove, openExportSheet, documentsUnder, copyFilePath],
+    [tabs, active, root, refresh, open, flash, beginCreateFollowUp, isCurrentCreate, queueCreateFollowUp, owner, cancelAutosaveFor, forgetAppTraces, withPathsSaved, withRenameScopeSaved, afterMainMoved, takeRepairWrites, e2eHoldMove, openExportSheet, documentsUnder, copyFilePath, renameTab, captureNavigation],
   )
   runActiveFileCommand.current = (id, path, filesTarget) => {
     if (filesTarget) {
@@ -8425,14 +8466,15 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
   // Accept and next from a card: the card goes, so focus follows the review to the next one (or the text when none is left).
   const acceptAndNextFocused = useCallback(async (id: string): Promise<boolean> => {
     const fromMargin = window.document.activeElement instanceof HTMLElement && window.document.activeElement.closest('.wf-margin') !== null
+    const isCurrent = captureNavigation()
     const done = await acceptAndNext(id)
-    if (fromMargin) {
+    if (fromMargin && isCurrent()) {
       const next = reviewCursorRef.current?.currentId ?? null
-      if (next !== null && next !== id) focusCardSoon(next)
-      else restoreEditorFocus()
+      if (next !== null && next !== id) focusCardSoon(next, isCurrent)
+      else restoreEditorFocus(isCurrent)
     }
     return done
-  }, [acceptAndNext, focusCardSoon, restoreEditorFocus])
+  }, [acceptAndNext, captureNavigation, focusCardSoon, restoreEditorFocus])
   acceptAndNextRef.current = acceptAndNextFocused
   // The count menu (ADR-0046): rows from the margin model, read when it opens; the actions are today's.
   const reviewCountMenu = useCallback(() => {
@@ -8994,7 +9036,7 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
                 {gitSync.view && (gitSync.view.gitFolder || gitSync.view.result.enabled) ? <><GitPanel controller={gitSync} modifiedAt={tabModifiedAt} open={open} />{syncStatus.input.availability === 'ready' && <details><summary>Backup receipts</summary><SyncPanel controller={syncStatus} selectedPath={active} label="Backup receipts" /></details>}</> : <SyncPanel controller={syncStatus} selectedPath={active} />}
               </div>
               <div className={leftTab === 'search' ? 'pane-view active' : 'pane-view hidden'} role="tabpanel" aria-label="Search vault">
-                <SearchPanel onOpenHit={(match) => { jumpToMatch(match); noteOpenSource(match.path, 'search') }} onClose={closeSearch} focus={folderFocus} />
+                <SearchPanel onOpenHit={(match) => { jumpToMatch(match); noteOpenSource(match.path, 'search') }} onClose={closeSearch} focus={folderFocus} filePaths={searchFilePaths} key={root} />
               </div>
             </div>
           </aside>
@@ -9054,7 +9096,7 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
                   // A listing notification can arrive on either side of the move receipt.
                   const keep = (path: string) => documentWorkspaceRef.current === workspace
                     && (path.startsWith(prefix) || destinations.has(path))
-                  collectionTabsInTransit.current.add(keep)
+                  tabsInTransit.current.add(keep)
                   try {
                     const moved = await withPathsSaved(() => renameMembers(documentsUnder(prefix), [], documentsUnder('')), async snapshots => {
                       const renamed = await window.writeflex.renameFolder(collectionDir, name)
@@ -9079,7 +9121,7 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
                     }
                     flash(formatFolderRenameRepairMessage(`Renamed folder to ${moved.result.path.split('/').at(-1) ?? moved.result.path}`, moved.result.repair))
                   } finally {
-                    collectionTabsInTransit.current.delete(keep)
+                    tabsInTransit.current.delete(keep)
                     if (collectionRenameFollow.current === follow) collectionRenameFollow.current = null
                   }
                 }}
@@ -9100,7 +9142,7 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
                   await window.writeflex.collection.beginBatch()
                   const movingPaths = new Set(paths)
                   const keep = (path: string) => documentWorkspaceRef.current === workspace && movingPaths.has(path)
-                  if (action === 'move') collectionTabsInTransit.current.add(keep)
+                  if (action === 'move') tabsInTransit.current.add(keep)
                   try {
                     const result = await runCollectionBatch(paths, async path => {
                       if (action === 'move') {
@@ -9129,7 +9171,7 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
                       await window.writeflex.collection.endBatch()
                       if (action === 'move') await refresh()
                     } finally {
-                      collectionTabsInTransit.current.delete(keep)
+                      tabsInTransit.current.delete(keep)
                     }
                   }
                 }}

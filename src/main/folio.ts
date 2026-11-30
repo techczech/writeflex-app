@@ -10,6 +10,7 @@
 
 import { folioDeclaration, assertNoRelatedFolio } from './folio-declaration'
 import { existsSync, lstatSync } from 'node:fs'
+import { lstat } from 'node:fs/promises'
 import { posix } from 'node:path'
 import type { Workspace } from './workspace'
 import { MANIFEST_NAME } from '../shared/folio-constants'
@@ -266,6 +267,21 @@ export async function readManifest(ws: Pick<Workspace, 'readFile'>, dir: string)
   return parseManifest(dir, raw)
 }
 
+/** Collection fallback is safe for export only when no manifest stands at the declared path. */
+export async function readManifestForExport(ws: Pick<Workspace, 'absolute' | 'readFile'>, dir: string): Promise<Folio | null> {
+  const path = inDir(dir, MANIFEST_NAME)
+  const unreadable = () => new Error(`WriteFlex could not read the Folio manifest (${path}). Check the file or restore a complete copy, then try exporting again.`)
+  try {
+    await lstat(ws.absolute(path))
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
+    throw unreadable()
+  }
+  const manifest = await readManifest(ws, dir)
+  if (!manifest) throw unreadable()
+  return manifest
+}
+
 /** The manifest a text declares, by `readManifest`'s rule (null when it is not a JSON object). For a caller
  *  that must judge the parsed manifest and the bytes it was parsed from as one read. */
 export function parseManifest(dir: string, raw: string): Folio | null {
@@ -327,7 +343,15 @@ export async function assertManifestAbsent(ws: Workspace, dir: string, reportSki
  */
 export async function folioPieces(ws: Pick<Workspace, 'listFilesIn' | 'readFile'>, dir: string, listing?: ReadonlySet<string>): Promise<FolioPieces | null> {
   const manifest = await readManifest(ws, dir)
-  if (!manifest) return null
+  return manifest ? resolveFolioPieces(ws, dir, manifest, listing) : null
+}
+
+export async function folioPiecesForExport(ws: Workspace, dir: string): Promise<FolioPieces | null> {
+  const manifest = await readManifestForExport(ws, dir)
+  return manifest ? resolveFolioPieces(ws, dir, manifest) : null
+}
+
+async function resolveFolioPieces(ws: Pick<Workspace, 'listFilesIn'>, dir: string, manifest: Folio, listing?: ReadonlySet<string>): Promise<FolioPieces> {
   // Containment: no candidate lies outside `dir`, so the Folio's own folder is the whole listing needed
   // (`listing`: that folder's listing, when the caller already has it).
   const present = listing ?? new Set((await ws.listFilesIn(dir)).map((f) => f.path))

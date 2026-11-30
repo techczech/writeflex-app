@@ -89,7 +89,7 @@ export async function writeFixture(): Promise<WriteFixture> {
   await write('notes.md', NOTES)
   // The app's own stores, which no command-line write may touch.
   await write('.writeflex/versions.jsonl', '{"version":"fixture"}\n')
-  await write('.writeflex/changes.jsonl', '{"change":"fixture"}\n')
+  await write('.writeflex/changes.jsonl', '\n')
   await write('.bridle/journal.jsonl', '{"bridle":"fixture"}\n')
   const fakeTrash = async (absolute: string): Promise<void> => { await rename(absolute, join(trashed, basename(absolute))) }
   return {

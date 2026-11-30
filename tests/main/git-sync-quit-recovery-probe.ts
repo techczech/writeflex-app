@@ -12,6 +12,7 @@ import { chmod, mkdir, mkdtemp, readdir, realpath, rename, rm, writeFile } from 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
+import { trackGitSyncAttempts } from './git-sync-attempts'
 import { trackProbeAuditDeadlines } from './git-sync-probe-deadlines'
 
 const finishAuditDeadlines = trackProbeAuditDeadlines()
@@ -74,28 +75,23 @@ function open(f: Awaited<ReturnType<typeof fixture>>, changed = () => {}) {
   const settings = new SettingsStore(f.settingsPath)
   // Vault sync is behind its experimental switch (Settings › Advanced), off by default.
   void settings.set('experimental.gitVaultSync', true, 'test', { log: false })
-  const lifecycle = registerGitSync(settings, changed)
-  return { settings, lifecycle, ...windowAt(f.vault) }
+  const attempts = trackGitSyncAttempts()
+  const lifecycle = registerGitSync(settings, changed, attempts.observe)
+  return { settings, lifecycle, attempts, ...windowAt(f.vault) }
 }
 
-async function idle(app, condition) {
-  for (let i = 0; i < 200; i++) {
-    const view = await app.call('status')
-    if (!view.busy && condition(view)) return view
-    await Bun.sleep(30)
-  }
-  throw new Error('Sync did not settle: ' + JSON.stringify(await app.call('status')))
-}
-
-async function enable(app) {
+async function enable(app: ReturnType<typeof windowAt>, attempts: ReturnType<typeof trackGitSyncAttempts>) {
   await app.call('open')
   await app.call('enable')
-  await idle(app, view => view.result.enabled && view.result.checkedAt && !view.result.reason)
+  await attempts.finished('enable')
+  const ready = await app.call('status')
+  assert.ok(!ready.busy && ready.result.enabled && ready.result.checkedAt)
+  assert.equal(ready.result.reason, undefined)
 }
 
 const inspection = await fixture('failed-inspection')
 const first = open(inspection)
-await enable(first)
+await enable(first, first.attempts)
 await writeFile(join(inspection.vault, 'draft.md'), 'Saved on this Mac.\n')
 await first.settings.set(inspection.key, true, 'Quit interrupted', { log: false })
 first.close()
@@ -106,16 +102,30 @@ assert.equal(blocked.result.reason.code, 'unsupported')
 assert.equal(blocked.result.pending.length, 0)
 assert.equal(blocked.leftAtQuit, 'waiting')
 assert.equal(new SettingsStore(inspection.settingsPath).get(inspection.key), true)
-await idle(stopped, view => view.result.reason?.code === 'unsupported')
+await stopped.attempts.finished('open')
+const refused = await stopped.call('status')
+assert.equal(refused.busy, false)
+assert.equal(refused.result.reason?.code, 'unsupported')
 stopped.close()
 git(inspection.vault, 'config', 'core.sparseCheckout', 'false')
 const reopened = open(inspection)
+// Read the notice while the durable clear is still pending, then check disk after startup send finishes.
+const persist = reopened.settings.setDurable.bind(reopened.settings)
+let noticeBeforeClear: string | undefined
+reopened.settings.setDurable = async (key, value, label) => {
+  if (key === inspection.key && value === false) noticeBeforeClear = (await reopened.call('status')).leftAtQuit
+  return persist(key, value, label)
+}
 const startup = await reopened.call('open')
 assert.equal(startup.leftAtQuit, 'sending')
-// Recovery is reported only once its intent is gone from disk: the first view that says 'sent' already finds it cleared.
-for (let i = 0; i < 400 && (await reopened.call('status')).leftAtQuit !== 'sent'; i++) await Bun.sleep(10)
+await reopened.attempts.finished('open')
+assert.equal(noticeBeforeClear, 'sending')
+const recovered = await reopened.call('status')
+assert.equal(recovered.busy, false)
+assert.equal(recovered.leftAtQuit, 'sent')
 assert.equal(new SettingsStore(inspection.settingsPath).get(inspection.key), false)
-await idle(reopened, view => view.leftAtQuit === 'sent' && view.result.pending.length === 0 && !view.result.reason)
+assert.equal(recovered.result.pending.length, 0)
+assert.equal(recovered.result.reason, undefined)
 assert.equal(git(inspection.remote, 'show', 'main:draft.md'), 'Saved on this Mac.')
 reopened.close()
 console.log('OK: a failed inspection kept the quit marker; the next healthy opening sent the draft and told the writer.')
@@ -123,7 +133,7 @@ console.log('OK: a failed inspection kept the quit marker; the next healthy open
 const arrivals = await fixture('repeated-arrivals')
 const refreshed: string[][] = []
 const receiver = open(arrivals, (_state, paths) => refreshed.push(paths))
-await enable(receiver)
+await enable(receiver, receiver.attempts)
 const senderVault = join(arrivals.base, 'other')
 git(arrivals.base, 'clone', arrivals.remote, senderVault)
 git(senderVault, 'config', 'user.name', 'Other Fixture')
@@ -156,32 +166,36 @@ git(overlapping.vault, 'push')
 const parent = open(overlapping)
 assert.equal((await parent.call('open')).result.enabled, false)
 const nested = windowAt(chapter)
-await enable(nested)
+await enable(nested, parent.attempts)
 await writeFile(join(chapter, 'note.md'), 'Saved in the parent window.\n')
 gitSyncSaved(overlapping.vault, 'part/chapter/note.md')
-await idle(nested, view => view.editedAt !== undefined)
+const nestedSave = await nested.call('status')
+assert.ok(!nestedSave.busy && nestedSave.editedAt !== undefined)
 parent.close()
 nested.close()
 await parent.lifecycle.stop()
+await parent.attempts.finished('quit')
 assert.equal(git(overlapping.remote, 'show', 'main:part/chapter/note.md'), 'Saved in the parent window.')
 assert.equal(parent.settings.get('git-sync.wait.' + createHash('sha256').update(chapter).digest('hex') + '.resume'), false)
 console.log('OK: a save under an enabled nested vault made through the parent window was sent at quit.')
 
 const durability = await fixture('read-only-settings')
 const quitting = open(durability)
-await enable(quitting)
+await enable(quitting, quitting.attempts)
 await writeFile(join(durability.vault, 'draft.md'), 'Saved before quitting.\n')
 gitSyncSaved(durability.vault, 'draft.md')
-await idle(quitting, view => view.result.pending.length === 1 && !!view.editedAt)
+const savedBeforeQuit = await quitting.call('status')
+assert.ok(!savedBeforeQuit.busy && savedBeforeQuit.editedAt && savedBeforeQuit.result.pending.length === 1)
 await chmod(durability.settingsPath, 0o400)
 await writeFile(denyPush, '')
 quitting.close()
 const started = performance.now()
 await quitting.lifecycle.stop()
+const stopMs = performance.now() - started
+await quitting.attempts.finished('quit')
 assert.equal(quitting.settings.get(durability.key), true)
 assert.equal(new SettingsStore(durability.settingsPath).get(durability.key), null)
 assert.equal(git(durability.remote, 'show', 'main:draft.md'), 'Initial synthetic draft.')
-const stopMs = performance.now() - started
 assert.ok(stopMs < 3500, `quit took ${Math.round(stopMs)} ms`)
 // Nothing is written anywhere else: no marker file in the Git folder (or the vault) that a clone could pick up.
 const gitDir = git(durability.vault, 'rev-parse', '--absolute-git-dir')
@@ -193,10 +207,16 @@ await chmod(durability.settingsPath, 0o600)
 const after = open(durability)
 const reopenedView = await after.call('open')
 assert.equal(reopenedView.leftAtQuit, undefined)
-const waiting = await idle(after, view => view.result.pending.length === 1 && !view.result.reason)
+await after.attempts.finished('open')
+const waiting = await after.call('status')
+assert.equal(waiting.busy, false)
+assert.equal(waiting.result.pending.length, 1)
+assert.equal(waiting.result.reason, undefined)
 assert.equal(waiting.result.state, 'waiting-to-send')
-await after.call('send')
-await idle(after, view => view.result.pending.length === 0 && !view.result.reason)
+const sent = await after.call('send')
+assert.equal(sent.busy, false)
+assert.equal(sent.result.pending.length, 0)
+assert.equal(sent.result.reason, undefined)
 assert.equal(git(durability.remote, 'show', 'main:draft.md'), 'Saved before quitting.')
 after.close()
 console.log('OK: with settings read-only the intent stayed in memory only; the next opening showed the writing waiting and sent it.')
@@ -210,13 +230,15 @@ git(siblings.vault, 'add', '.'); git(siblings.vault, 'commit', '-m', 'Two vaults
 const keyOf = (vault: string) => 'git-sync.wait.' + createHash('sha256').update(vault).digest('hex') + '.resume'
 const host = open(siblings); host.close()
 const windowA = windowAt(vaultA), windowB = windowAt(vaultB)
-await enable(windowA); await enable(windowB)
+await enable(windowA, host.attempts); await enable(windowB, host.attempts)
 await writeFile(join(vaultA, 'note.md'), 'A saved before quitting.\n')
 gitSyncSaved(vaultA, 'note.md')
-await idle(windowA, view => view.result.pending.length === 1 && !!view.editedAt)
+const siblingSave = await windowA.call('status')
+assert.ok(!siblingSave.busy && siblingSave.editedAt && siblingSave.result.pending.length === 1)
 await writeFile(denyPush, '')
 windowA.close(); windowB.close()
 await host.lifecycle.stop()
+await host.attempts.finished('quit')
 assert.equal(new SettingsStore(siblings.settingsPath).get(keyOf(vaultA)), true)
 await rename(denyPush, join(scratch, 'former-deny-push-2'))
 const second = open(siblings); second.close()
@@ -225,7 +247,11 @@ await againB.call('open'); await againB.call('disable')
 assert.equal(new SettingsStore(siblings.settingsPath).get(keyOf(vaultA)), true)
 const againA = windowAt(vaultA)
 assert.equal((await againA.call('open')).leftAtQuit, 'sending')
-await idle(againA, view => view.leftAtQuit === 'sent' && !view.result.reason)
+await second.attempts.finished('open')
+const resumedA = await againA.call('status')
+assert.equal(resumedA.busy, false)
+assert.equal(resumedA.leftAtQuit, 'sent')
+assert.equal(resumedA.result.reason, undefined)
 assert.equal(git(siblings.remote, 'show', 'main:a/note.md'), 'A saved before quitting.')
 againA.close(); againB.close()
 console.log('OK: turning sync off in one vault left the sibling vault its quit intent, which the next opening sent.')
@@ -233,7 +259,7 @@ console.log('OK: turning sync off in one vault left the sibling vault its quit i
 // Turning sync off retires the intent: later writing is not narrated as the last quit's.
 const optOut = await fixture('opt-out')
 const before = open(optOut)
-await enable(before)
+await enable(before, before.attempts)
 await before.settings.set(optOut.key, true, 'Quit interrupted', { log: false })
 await before.call('disable')
 assert.equal(new SettingsStore(optOut.settingsPath).get(optOut.key), false)

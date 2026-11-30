@@ -12,7 +12,7 @@ import type { SettingsStore } from './settings'
 
 /** What the remote-copy status reads and keeps per vault (issue 257): read-only Git and the backup tool's records. */
 export type ProtectionHolder = { protection?: RemoteProtection; /** The records folder `protection` was read from (null: none set). */ protectionSource?: string | null; /** Bumped whenever that folder changes: a read started under an older selection never publishes. */ selection?: number; /** The last ignore-rule audit: Git's answer for the folder, whatever the records source. */ ignored?: IgnoreAudit; saves?: number[]; gitFolder: boolean; discovery: { state: string } }
-export function createRemoteCopy(settings: Pick<SettingsStore, 'get'>) {
+export function createRemoteCopy(settings: Pick<SettingsStore, 'get'>, toolsPresent = developerToolsPresent) {
   // Issue 257. The backup tool's records (plus Git's comparison of this checkout with them) are re-read at most every
   // 30 s, and Git's ignore answer at most every 5 min or when asked on open/turn on/turn off. Neither is awaited by
   // any reply: each publishes into the slot on its own, and the next 1 s status poll shows it. The renderer expires a
@@ -42,7 +42,7 @@ export function createRemoteCopy(settings: Pick<SettingsStore, 'get'>) {
       let evidence = await within(reading, 3000, unreadable)
       if (evidence.state === 'protected') {
         const place = { root: evidence.root, branch: evidence.branch }
-        const local = await developerToolsPresent() ? await within(localCoverage(root, evidence.head, evidence.verifiedAt, (args, ms) => syncGit(root, {}, Math.max(1, ms)).run(args, OFFLINE_GIT_ENV), undefined, 8000, place), 10_000, { kind: 'unchecked' as const }) : { kind: 'unchecked' as const }
+        const local = await toolsPresent() ? await within(localCoverage(root, evidence.head, evidence.verifiedAt, (args, ms) => syncGit(root, {}, Math.max(1, ms)).run(args, OFFLINE_GIT_ENV), undefined, 8000, place), 10_000, { kind: 'unchecked' as const }) : { kind: 'unchecked' as const }
         // Only this checkout's Git can confirm the record; when it cannot, that is what shows. Otherwise the tool's own
         // record of newer writing is kept, with the time Git found when it found one.
         if (local.kind === 'unchecked' || local.kind === 'unconfirmed') evidence = { ...evidence, coverage: local }
@@ -58,13 +58,13 @@ export function createRemoteCopy(settings: Pick<SettingsStore, 'get'>) {
     if (auditing.has(root) || (!force && Date.now() - (auditedAt.get(root) ?? 0) < 300_000)) return
     auditing.add(root); auditedAt.set(root, Date.now())
     try {
-      const ignored = slot.gitFolder && slot.discovery.state !== 'tools-missing' && await developerToolsPresent() ? (await within(ignoredWriting(root, args => syncGit(root).run(args, OFFLINE_GIT_ENV)), 30_000, null)) ?? 'unavailable' : 'unavailable'
+      const ignored = slot.gitFolder && slot.discovery.state !== 'tools-missing' && await toolsPresent() ? (await within(ignoredWriting(root, args => syncGit(root).run(args, OFFLINE_GIT_ENV)), 30_000, null)) ?? 'unavailable' : 'unavailable'
       slot.ignored = ignored // kept apart from the records: a change of records folder never hides known gaps
     } finally { auditing.delete(root) }
   }
   function refreshProtection(root: string, slot: ProtectionHolder, force: boolean) {
     if (force && slot.protection) slot.protection = { ...slot.protection, readAt: 0 }
-    void refreshRecords(root, slot).then(() => refreshAudit(root, slot, force))
+    return refreshRecords(root, slot).then(() => refreshAudit(root, slot, force))
   }
   /** The proof as of now: shown only for the records folder it came from, and a WriteFlex save after the verified
    *  upload takes its coverage away at once. */

@@ -70,7 +70,7 @@ const UNTOUCHED = [
 
 const probe = `const MOVED = ${JSON.stringify(MOVED)}\nconst UNTOUCHED = ${JSON.stringify(UNTOUCHED)}\n` + String.raw`
   import { mock } from 'bun:test'
-  import { electronMainStandIn, settingsForIpcTest } from './tests/helpers/electron-main-stand-in.ts'
+  import { electronMainStandIn, registerIpcForTest, settingsForIpcTest } from './tests/helpers/electron-main-stand-in.ts'
   import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
   import { tmpdir } from 'node:os'
   import { join } from 'node:path'
@@ -91,7 +91,8 @@ const probe = `const MOVED = ${JSON.stringify(MOVED)}\nconst UNTOUCHED = ${JSON.
   const state = registerWindow({ webContents: { id: 17, send: () => {} }, on: () => {}, isDestroyed: () => false })
   state.workspace = new Workspace(root)
   state.agentReady = Promise.resolve({ checkpointFile: async () => {} })
-  registerIpc(
+  await registerIpcForTest(
+    registerIpc,
     { openFolder: async () => {}, openFile: async () => {}, recents: () => [], openRecent: async () => {} },
     await settingsForIpcTest(root),
     {},

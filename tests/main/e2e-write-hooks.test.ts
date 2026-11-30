@@ -67,7 +67,7 @@ test('the preload exposes the write hooks only when main passed the argument', a
 // and a malformed value never stops registration (review S2: parsed when a save asks).
 const saveProbe = (isPackaged: boolean): string => String.raw`
   import { mock } from 'bun:test'
-  import { electronMainStandIn, settingsForIpcTest } from './tests/helpers/electron-main-stand-in.ts'
+  import { electronMainStandIn, registerIpcForTest, settingsForIpcTest } from './tests/helpers/electron-main-stand-in.ts'
   import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
   import { tmpdir } from 'node:os'
   import { join } from 'node:path'
@@ -89,7 +89,8 @@ const saveProbe = (isPackaged: boolean): string => String.raw`
   ])
   const state = registerWindow({ webContents: { id: 31, send: () => {} }, on: () => {}, isDestroyed: () => false })
   state.workspace = new Workspace(root)
-  registerIpc(
+  await registerIpcForTest(
+    registerIpc,
     { openFolder: async () => {}, openFile: async () => {}, recents: () => [], openRecent: async () => {} },
     await settingsForIpcTest(root),
     {},

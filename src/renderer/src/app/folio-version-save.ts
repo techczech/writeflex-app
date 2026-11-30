@@ -38,6 +38,7 @@ export function capLabel(bytes: number): string {
 
 /** What the sheet says about one inserted file's version. A file the save keeps no copy of is not given a version: see `notKeptLine`. */
 export function insertedVersionLabel(entry: FolioSheetInserted): string {
+  if (entry.handling === 'kept' && entry.hash === null) return 'could not check the version. Make sure the file is available, then try again.'
   return entry.version
     ? `version ${entry.version.number}, “${entry.version.name}”`
     : 'a new version, saved with this one'

@@ -283,7 +283,7 @@ async function listedFolderPaths(ws: Workspace, markdown: Awaited<ReturnType<Wor
   }))]
 }
 
-function isUnderDir(path: string, dir: string): boolean {
+export function isUnderDir(path: string, dir: string): boolean {
   if (dir === '') return !posix.isAbsolute(path) && !path.split('/').includes('..')
   const relative = posix.relative(posix.normalize(dir), posix.normalize(path))
   return relative !== '' && relative !== '..' && !relative.startsWith('../') && !posix.isAbsolute(relative)
@@ -865,10 +865,16 @@ export async function createPiece(ws: Workspace, dir: string): Promise<string> {
   return file.path
 }
 
+export function assertCollectionTags(tags: unknown): asserts tags is string[] {
+  if (!Array.isArray(tags) || !Array.from(tags).every(tag =>
+    typeof tag === 'string' && tag.trim() && tag.length <= 128 && !/[\r\n]/.test(tag)
+  )) throw new Error('Invalid tags request. Check the tags. Use short tags without line breaks.')
+}
+
 /** Explicit user tag action; browsing and filtering never call this writer. */
 export async function addCollectionPieceTags(ws: Workspace, dir: string, path: string, tags: string[]) {
   if (!isUnderDir(path, dir)) throw new Error('Collection Piece is outside its Collection.')
-  if (!Array.isArray(tags) || tags.some(tag => typeof tag !== 'string' || !tag.trim() || tag.length > 128 || /[\r\n]/.test(tag))) throw new Error('Use short tags without line breaks.')
+  assertCollectionTags(tags)
   const source = await ws.readFile(path)
   const parsedTags = parseFrontmatter(source.content)?.tags ?? []
   // The typed reader promotes scalars to lists. Inspect only the tags key's authored shape,

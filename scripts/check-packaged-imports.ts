@@ -102,7 +102,7 @@ function bundleFiles(root: string): Array<{ file: string; source: string }> {
       else if (/\.(?:c|m)?js$/u.test(entry.name)) files.push({ file: path, source: readFileSync(path, 'utf8') })
     }
   }
-  for (const directory of ['main', 'preload']) walk(join(root, directory))
+  walk(root)
   return files
 }
 
@@ -110,8 +110,15 @@ if (import.meta.main) {
   const repo = resolve(import.meta.dir, '..')
   const outputRoot = resolve(process.argv[2] ?? join(repo, 'out'))
   const manifest = JSON.parse(readFileSync(join(repo, 'package.json'), 'utf8')) as Manifest
-  const files = bundleFiles(outputRoot)
-  if (files.length === 0) { console.error(`check-packaged-imports: no bundle files in ${outputRoot}`); process.exit(1) }
+  const files = ['main', 'preload'].flatMap((name) => {
+    const directory = join(outputRoot, name)
+    const bundles = bundleFiles(directory)
+    if (bundles.length === 0) {
+      console.error(`check-packaged-imports: no JavaScript bundles found in ${directory}. Build WriteFlex and run the check again.`)
+      process.exit(1)
+    }
+    return bundles
+  })
   const problems = checkSources(files, manifest, (name) => existsSync(join(repo, 'node_modules', name, 'package.json')))
   if (problems.length > 0) {
     console.error('check-packaged-imports: the packaged app would fail to start:')
