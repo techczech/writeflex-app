@@ -29,12 +29,12 @@ export type FolioSheetInserted = {
   /** The file name without its folder, for the list. */
   name: string
   kind: 'table' | 'image' | 'widget' | 'file'
-  /** The per-file version this save would use: an existing one holding these bytes, or none (a new one is made with the Folio version). Always null for a file too large to keep. */
+  /** The matching per-file version, if the current bytes could be identified and match a saved version. */
   version: { number: number; name: string } | null
   /** `too-large`: over the cap the save itself uses, so the version notes the file (its sha256) and keeps no copy. */
   handling: InsertedHandling
   bytes: number
-  /** The sha256 of the bytes as they stand (null when too large to keep): the sheet's change report compares it. */
+  /** The sha256 of the bytes as they stand. Null when the file could not be read or is too large to keep. */
   hash: string | null
 }
 

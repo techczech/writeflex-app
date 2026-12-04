@@ -3,8 +3,7 @@ import { missingOutsideDocument } from './outside-batch-target'
 import { applyReaderItemState, uniqueReaderItems, type ReaderItemState } from './sharing-review-state'
 import { createHash } from 'node:crypto'
 import { lstat, mkdir, readdir, readFile, rename, writeFile } from 'node:fs/promises'
-import { existsSync } from 'node:fs'
-import { posix } from 'node:path'
+import { basename, dirname, posix } from 'node:path'
 import { isHiddenWorkspacePath, type Workspace } from './workspace'
 import { minimiseProposedReplacement } from './proposed-replacement'
 import {
@@ -247,13 +246,58 @@ const JOURNAL_REL = `${STORE_DIR}/changes.jsonl`
  *  is the app's own folder, so a `changes…jsonl` there can only be this journal's copy. */
 const JOURNAL_COPY = /^changes[- ].+\.jsonl$/
 
-function parseJournal(raw: string): Change[] {
+export class ReviewJournalUnreadable extends Error {
+  constructor(location: string) {
+    super(`WriteFlex could not read the whole review journal (${location}). Check that the journal has finished syncing, then try again.`)
+  }
+}
+
+function parseJournal(raw: string, checkedName?: string): Change[] {
   const out: Change[] = []
-  for (const line of raw.split('\n')) {
+  for (const [index, line] of raw.split('\n').entries()) {
+    if (!line.trim()) continue
     const change = parseChangeLine(line)
     if (change) out.push(change)
+    else if (checkedName !== undefined) throw new ReviewJournalUnreadable(`${checkedName}, line ${index + 1}`)
   }
   return out
+}
+
+function missingFile(error: unknown): boolean {
+  return (error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT'
+}
+
+async function readJournal(path: string, mode: 'view' | 'mutation', primary: boolean): Promise<Change[]> {
+  if (mode === 'view') {
+    try {
+      if (!primary && !(await lstat(path)).isFile()) return []
+      return parseJournal(await readFile(path, 'utf8'))
+    } catch (error) {
+      if (!primary || missingFile(error)) return []
+      throw error
+    }
+  }
+
+  const name = basename(path)
+  try {
+    const before = await lstat(path, { bigint: true }).catch(error => {
+      if (primary && missingFile(error)) return null
+      throw error
+    })
+    if (!before) return []
+    if (!before.isFile()) throw new ReviewJournalUnreadable(name)
+    const bytes = await readFile(path)
+    const after = await lstat(path, { bigint: true })
+    if (before.dev !== after.dev || before.ino !== after.ino || before.size !== after.size ||
+        before.mtimeNs !== after.mtimeNs || BigInt(bytes.length) !== before.size) {
+      throw new ReviewJournalUnreadable(name)
+    }
+    // A sync copy is never rewritten, so a damaged line in it stays on disk; only the primary must parse whole.
+    return parseJournal(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes), primary ? name : undefined)
+  } catch (error) {
+    if (error instanceof ReviewJournalUnreadable) throw error
+    throw new ReviewJournalUnreadable(name)
+  }
 }
 
 /**
@@ -364,22 +408,18 @@ export class ChangeStore {
     return result
   }
 
-  /** Read + parse the journal (skips corrupt lines), merged with every copy of it sync made (contract
-   *  rule 7, `mergeChangeJournalCopies`). Empty when the store has never been written. The copies are read
-   *  only: never rewritten, moved or removed. Their records enter the journal when it is next written. */
-  async #readAll(): Promise<Change[]> {
+  /** Merge the primary and its sync copies. A view can recover readable rows from a damaged journal.
+   * A mutation needs the complete input before it can replace the primary. Copies are only read. */
+  async #readAll(mode: 'view' | 'mutation' = 'mutation'): Promise<Change[]> {
     const abs = this.ws.absolute(JOURNAL_REL)
-    const primary = existsSync(abs) ? parseJournal(await readFile(abs, 'utf8')) : []
+    const primary = await readJournal(abs, mode, true)
     const copies: Change[][] = []
-    // The folder is reached through the journal's own name (the store's writes alone ask for the folder).
-    const folder = posix.dirname(abs.split('\\').join('/'))
-    const names = (await readdir(folder).catch(() => [] as string[])).filter((name) => JOURNAL_COPY.test(name)).sort()
-    for (const name of names) {
-      const at = this.ws.absolute(`${STORE_DIR}/${name}`)
-      // Only an ordinary file: a link standing at a copy's name is not read through.
-      const info = await lstat(at).catch(() => null)
-      if (!info?.isFile()) continue
-      copies.push(parseJournal(await readFile(at, 'utf8').catch(() => '')))
+    const names = await readdir(dirname(abs)).catch(error => {
+      if (mode === 'view' || (primary.length === 0 && missingFile(error))) return [] as string[]
+      throw new ReviewJournalUnreadable(STORE_DIR)
+    })
+    for (const name of names.filter(name => JOURNAL_COPY.test(name)).sort()) {
+      copies.push(await readJournal(this.ws.absolute(`${STORE_DIR}/${name}`), mode, false))
     }
     return copies.length ? mergeChangeJournalCopies(primary, copies) : uniqueReaderItems(primary)
   }
@@ -400,11 +440,11 @@ export class ChangeStore {
 
   /** Every change in the store (newest last, as recorded), narrowed by `scope`. */
   async list(scope?: ChangeScope): Promise<Change[]> {
-    return this.#run(async () => (await this.#readAll()).filter((c) => matchesScope(c, scope)))
+    return this.#run(async () => (await this.#readAll('view')).filter((c) => matchesScope(c, scope)))
   }
 
-  async get(id: string): Promise<Change | undefined> {
-    return this.#run(async () => (await this.#readAll()).find((c) => c.id === id))
+  async get(id: string, options?: { forDecision: true }): Promise<Change | undefined> {
+    return this.#run(async () => (await this.#readAll(options?.forDecision ? 'mutation' : 'view')).find((c) => c.id === id))
   }
 
   /** Append a new change, assigning a unique id, a timestamp, and a default 'pending' status. A `newFile`

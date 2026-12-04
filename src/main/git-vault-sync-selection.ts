@@ -6,7 +6,7 @@ import { entries, nul, safePath, type SyncGit } from './git-vault-sync-git'
 import { readLargeEvidence, writeLargeEvidence, evidenceMatches, type LargeFileEvidence } from './git-vault-sync-large-evidence'
 import { refuse } from './git-vault-sync-types'
 export const LARGE_SYNC_BYTES = 100_000_000
-export type LargeCandidate = { path: string; cause: 'lfs' | 'size'; state: 'metadata-equal' | 'needs-checking'; evidence: string; indexMtime?: number }
+export type LargeCandidate = { path: string; cause: 'lfs' | 'size'; state: 'metadata-equal' | 'needs-checking' | 'changed'; evidence: string; indexMtime?: number }
 export type SyncSelection = { large: Map<string, LargeCandidate>; candidates: LargeCandidate[]; exclude: string[] }
 
 /** Index debug output is NUL-delimited at the path; its following stat block has a fixed grammar.
@@ -73,7 +73,8 @@ export async function selectSyncFiles(git: SyncGit, root: string, revisions: str
     const lfs = [workAttrs, indexAttrs, ...treeAttrs].some(a => a.get(path) === 'lfs')
     const big = (st?.size ?? 0n) > BigInt(LARGE_SYNC_BYTES) || [index, ...trees.map(t => t.get(path))].some(e => e && (sizes.get(e.oid) ?? Infinity) > LARGE_SYNC_BYTES)
     const proof=proofs.get(path),checked=!!proof&&evidenceMatches(proof,st,index,head)
-    if(checked&&(lfs||big))validProofs.set(path,proof!)
+    if (checked && (lfs || big)) validProofs.set(path, proof!)
+    const changed = checked && proof?.state === 'changed'
     if (!lfs && !big) continue
     const ns = (s: string, n: string) => BigInt(s) * 1_000_000_000n + BigInt(n)
     const m = index && /ctime: (\d+):(\d+)\n  mtime: (\d+):(\d+)\n  dev: (\d+)\tino: (\d+)\n  uid: (\d+)\tgid: (\d+)\n  size: (\d+)\tflags: ([0-9a-f]+)/.exec(index.stat)
@@ -85,10 +86,10 @@ export async function selectSyncFiles(git: SyncGit, root: string, revisions: str
       && ((st.mode & 0o111n) !== 0n) === (index.mode === '100755'))
     // Evidence is ephemeral. Recompute on every operation, including after a restart or changed attributes/index.
     const evidence = [path, index?.oid, head?.oid, index?.stat, ...[workAttrs, indexAttrs, ...treeAttrs].map(a => a.get(path)), st && `${st.dev}:${st.ino}:${st.size}:${st.mode}:${st.ctimeNs}:${st.mtimeNs}`].join('\0')
-    large.set(path, { path, cause: lfs ? 'lfs' : 'size', state: (equal||checked) ? 'metadata-equal' : 'needs-checking', evidence, ...(m?{indexMtime:Number(m[3])}:{}) })
+    large.set(path, { path, cause: lfs ? 'lfs' : 'size', state: (equal || (checked && !changed)) ? 'metadata-equal' : changed ? 'changed' : 'needs-checking', evidence, ...(m?{indexMtime:Number(m[3])}:{}) })
   }
   if(validProofs.size!==proofs.size)await writeLargeEvidence(git,validProofs)
-  return { large, candidates: [...large.values()].filter(p => p.state === 'needs-checking'), exclude: [...large.keys()].map(p => `:(top,exclude,literal)${p}`) }
+  return { large, candidates: [...large.values()].filter(p => p.state !== 'metadata-equal'), exclude: [...large.keys()].map(p => `:(top,exclude,literal)${p}`) }
 }
 export function requireCheckedSelection(selection: SyncSelection, prefix = ''): void {
   const candidate = selection.candidates[0]

@@ -1,11 +1,15 @@
+import { remoteNotFoundSentence } from '../shared/git-sync-view'
 /** Argument-array Git transport, bounded in time/output. Raw stderr never leaves this module. */
 import { spawn } from 'node:child_process'
-import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, writeFile, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { refuse, GitSyncFailure } from './git-vault-sync-types'
 import { systemGit, MISSING_TOOLS_MESSAGE } from './developer-tools'
-export type GitOutput = { code: number; out: Buffer; rejected: boolean; auth: boolean }
+export type GitOutput = { code: number; out: Buffer; rejected: boolean; auth: boolean; remoteMissing?: boolean; connectionFailed?: boolean }
+class GitCommandTimeout extends Error {}
+type RemoteLocation = { host: string; repository: string; localPath?: string }
+
 export type SyncGit = ReturnType<typeof syncGit>
 export function syncGit(cwd: string, trustedEnv: Record<string, string> = {}, timeoutMs = 20_000, networkTimeoutMs = 180_000) {
   const inherited = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')))
@@ -35,18 +39,20 @@ export function syncGit(cwd: string, trustedEnv: Record<string, string> = {}, ti
       let bytes = 0, stderr = '', done = false
       const output: Buffer[] = []
       const kill = () => { try { process.kill(-child.pid!, 'SIGKILL') } catch { child.kill('SIGKILL') } }
-      const finish = (failure?: string) => {
+      const finish = (failure?: Error) => {
         if (done) return
         done = true; clearTimeout(timer)
-        if (failure) { kill(); reject(new Error(failure)) }
+        if (failure) { kill(); reject(failure) }
         else resolve({ code: child.exitCode ?? -1, out: Buffer.concat(output),
           rejected: /non-fast-forward|fetch first|stale info/i.test(stderr),
-          auth: /authentication failed|permission denied|could not read username|could not read password|terminal prompts disabled|HTTP[^\n]*40[13]/i.test(stderr) })
+          auth: /authentication failed|permission denied|could not read username|could not read password|terminal prompts disabled|HTTP[^\n]*40[13]|returned error: 40[13]/i.test(stderr),
+          remoteMissing: /(?:repository|project)[^\n]*not found|returned error: 404/i.test(stderr),
+          connectionFailed: /could not resolve (?:host|hostname|proxy)|failed to connect|couldn.t connect|connect to host[^\n]*connection (?:refused|timed out)|network is unreachable|no route to host|connection timed out|operation timed out/i.test(stderr) })
       }
-      const timer = setTimeout(() => finish('Git did not finish in time.'), limitMs)
-      child.stdout.on('data', (chunk: Buffer) => { bytes += chunk.length; if (bytes > 64 * 1024 * 1024) finish('Git output exceeded the safe limit.'); else output.push(chunk) })
+      const timer = setTimeout(() => finish(new GitCommandTimeout('Git did not finish in time.')), limitMs)
+      child.stdout.on('data', (chunk: Buffer) => { bytes += chunk.length; if (bytes > 64 * 1024 * 1024) finish(new Error('Git output exceeded the safe limit.')); else output.push(chunk) })
       child.stderr.on('data', (chunk: Buffer) => { if (stderr.length < 65536) stderr += chunk.toString().slice(0, 65536 - stderr.length) })
-      child.on('error', () => finish('Git could not start.'))
+      child.on('error', () => finish(new Error('Git could not start.')))
       child.on('close', () => finish())
       child.stdin.on('error', () => { /* exit status reports a rejected input */ })
       child.stdin.end(input)
@@ -58,12 +64,30 @@ export function syncGit(cwd: string, trustedEnv: Record<string, string> = {}, ti
     return result.out
   }
   const text = async (args: readonly string[], extra?: Record<string, string>) => (await ok(args, extra)).toString().trimEnd()
-  async function network(args: readonly string[]): Promise<GitOutput> {
+  async function network(args: readonly string[], location?: RemoteLocation): Promise<GitOutput> {
+    const offline = () => new GitSyncFailure({
+      code: 'network-unavailable', message: 'The remote host could not be reached.', connectionConfirmed: true,
+    })
     let result: GitOutput
-    try { result = await run(args, {}, undefined, networkTimeoutMs) } catch (error) { if (error instanceof GitSyncFailure) throw error; return refuse('network-unavailable', 'The repository could not be reached. Try again when the connection is available.') }
+    try { result = await run(args, { LC_ALL: 'C' }, undefined, networkTimeoutMs) }
+    catch (error) {
+      if (error instanceof GitSyncFailure) throw error
+      if (error instanceof GitCommandTimeout) throw offline()
+      refuse('operation-failed', 'Git could not finish contacting the repository.')
+    }
+    if (result.code === 0) return result
+    const missingLocal = location?.localPath
+      ? await stat(location.localPath).then(() => false, (error: NodeJS.ErrnoException) => error.code === 'ENOENT' || error.code === 'ENOTDIR')
+      : false
+    if (location && (missingLocal || result.remoteMissing)) {
+      const place = location.localPath ?? location.host + '/' + location.repository
+      throw new GitSyncFailure({ code: 'remote-not-found', place,
+        message: remoteNotFoundSentence(place) })
+    }
     if (result.auth) refuse('auth-refused', 'Git sign-in was refused. Check the existing Git credentials or SSH key, then try again.')
-    if (result.code !== 0 && !result.rejected) refuse('network-unavailable', 'The repository could not be reached. Check its location and connection, then try again.')
-    return result
+    if (result.rejected) return result
+    if (result.connectionFailed) throw offline()
+    refuse('operation-failed', 'Git could not finish contacting the repository.')
   }
   return { run, ok, text, network }
 }

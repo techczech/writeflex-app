@@ -21,6 +21,7 @@ import { workspaceMetadataValues } from './metadata-vocabulary'
 import { writeMainWindowPreference, requireMainWindowPreference } from './main-window-settings'
 import { focusWindow } from './window-presentation'
 import { AmbientState, type AmbientSnapshot } from './ambient'
+import { agentMutationId, agentMutationPath, agentMutationRecord, invalidAgentRequest, parseAgentPromptInput, parseResolveChangeInput } from './agent-mutation-input'
 import { app, BrowserWindow, clipboard, dialog, ipcMain, shell } from 'electron'
 import { basename, dirname, extname, isAbsolute, join, posix, resolve } from 'node:path'
 import { existsSync, lstatSync, statSync } from 'node:fs'
@@ -39,12 +40,13 @@ import { basisAllows, isSaveBasis } from '../shared/save-basis'
 import { e2eWriteHooksAllowed } from '../shared/e2e-write-hooks'
 import { preserveVersion } from './preserve-version'
 import { markdownNameProblem, newPathNameProblem } from './file-name-rules'
+import { fileMutationName, fileMutationPath, fileMutationRecord, parseFileSaveInput } from './file-mutation-input'
 import { assertRelativeWorkspacePath, DiskChangedUnderBuffer, DocumentChangedError, isRescuedEmptyWriteRefusal, NameTaken, type RescuedEmptyWriteRefusal, sanitiseFileName, SaveWithoutBasis, Workspace, type MarkdownFile } from './workspace'
 import { listingEntryOf, type CollectionChanged } from '../shared/listing-patch'
 import { RestoreNotCompletedError } from './restore-failure'
 import { toggleAgentNoteTask } from './tasks'
 import { parseFrontmatter } from './frontmatter'
-import { addCollectionPieceTags, collectionPattern, collectionStatus, createIndexNote, listCollection, localCalendarDate, createPiece, unresolvedFolderPieces, setCollectionPieceMode, setCollectionPieceStatus } from './collection'
+import { addCollectionPieceTags, assertCollectionTags, collectionPattern, collectionStatus, createIndexNote, isUnderDir, listCollection, localCalendarDate, createPiece, unresolvedFolderPieces, setCollectionPieceMode, setCollectionPieceStatus } from './collection'
 import { countedCollections, countedSettingKey, diaryCaptureRoot, DIARY_FOLDER_SETTING, invalidateCountedCollectionCache, isCountedCollection, isInsideDiaryRoot, parseCountedSettingKey, persistDiarySession, setCollectionCounted } from './diary'
 import { DiaryCaptureTracker, DIARY_IDLE_MS } from './diary-capture'
 import { ExplicitSessionRecorder, shouldIdleCloseExplicitSession, type ExplicitSessionOptions } from './explicit-session'
@@ -105,7 +107,8 @@ import { bindScratchpadExternalSettings } from './scratchpad-external'
 import { configureScratchpadHolders, scratchpadHolder } from './scratchpad-holders'
 import { isLosslessScrapId, listScrapsWithScratchpad } from './scrap-listing'
 import { ChangeStore, isChangeJournalPath } from './changes'
-import type { Change, ChangeScope, ChangeStatus, EditClass, NewChange } from './changes'
+import type { Change, ChangeScope } from './changes'
+import { parseNewChangeInput, parseVersionSelection, parseWriterChangeInput, reviewEditClass, reviewName, reviewStatus } from './review-mutation-input'
 import { humanAuthorForWorkspace, VersionStore, WRITEFLEX_AGENT_AUTHOR, WRITEFLEX_SELF_AUTHOR } from './versions'
 import { FolioVersionStore } from './folio-versions'
 import { listFolioVersions } from './folio-version-listing'
@@ -128,11 +131,11 @@ import { GuideProgressStore } from './guide-progress-store'
 import { GUIDE_LINKS, isGuideLink } from './guide-connections'
 import { TASK_GROUPS, type TaskGroup } from '../renderer/src/commands/command-task-groups'
 import { resolveModelDefaults, type ResolvedModelDefaults, type SettingsStore, type SettingValue } from './settings'
-import { historyRestoreCheckpoints, readVersionContent, replicaAwareReader, restoreVersionContent, type VersionContentRequest } from './version-content'
+import { historyRestoreCheckpoints, readVersionContent, replicaAwareReader, restoreVersionContent } from './version-content'
 import { preserveDocumentVersion, replicaRestoreCheckpoints, replicaHistoryRoute, SyncReplicaSession } from './sync-replica-session'
 import { replicaRecoveryDir } from './replica-save-cycles'
 import { versionTextReader } from './cli/history-store'
-import { compareVersionRange, type VersionCompareRequest } from './version-compare'
+import { compareVersionRange } from './version-compare'
 import { saveInitialVersionOnClose, saveNamedVersion } from './save-version'
 import { requestedVersionSave } from './requested-version-save'
 import { RendererErrorLog, type RendererErrorInput } from './renderer-errors'
@@ -179,7 +182,7 @@ import {
   parseSkillProposeEditInput,
   type SkillsRegistry,
 } from './skills'
-import { ThreadIndex, ThreadManager, type PaletteSkillLaunch, type PaletteSkillTurn } from './threads'
+import { ThreadIndex, ThreadManager, isThinkingLevel } from './threads'
 import { readSoundFile, soundPackDir } from './sound-pack'
 import { clipboardPayload, CLIPBOARD_KIND_LABELS } from './clipboard'
 import { modelRegistryDiagnostic } from './model-diagnostics'
@@ -1070,8 +1073,14 @@ export function registerIpc(
     flushPendingFocus(state)
     return view
   })
+  const workspaceRootInput = (raw: unknown): string => {
+    const root = fileMutationName(raw, 'the Workspace folder')
+    if (!isAbsolute(root)) throw new Error('Invalid Workspace request. Check the Workspace folder.')
+    return root
+  }
   ipcMain.handle('workspace:recents', () => router.recents())
-  ipcMain.handle('workspace:open-recent', async (event, root: string, options?: { newWindow?: boolean }) => {
+  ipcMain.handle('workspace:open-recent', async (event, raw: unknown, options?: { newWindow?: unknown }) => {
+    const root = workspaceRootInput(raw)
     await router.openRecent(stateForSender(event.sender.id), root, { newWindow: options?.newWindow === true })
   })
 
@@ -1149,9 +1158,9 @@ export function registerIpc(
     return root
   }
   ipcMain.handle('workspace:pinned', () => pinnedView())
-  ipcMain.handle('workspace:pin', (event, root?: string) => {
+  ipcMain.handle('workspace:pin', (event, root?: unknown) => {
     const own = stateForSender(event.sender.id).workspace?.root
-    const target = typeof root === 'string' && root !== '' ? root : own
+    const target = root === undefined ? own : workspaceRootInput(root)
     if (!target) throw new Error('There is no Workspace to pin.')
     const wanted = normaliseRoot(target)
     const stored = settings.recents().find((r) => normaliseRoot(r.root) === wanted)?.root
@@ -1162,8 +1171,8 @@ export function registerIpc(
     router.refreshMenu?.()
     return pinnedView()
   })
-  ipcMain.handle('workspace:unpin', (event, root?: string) => {
-    const target = typeof root === 'string' && root !== '' ? root : stateForSender(event.sender.id).workspace?.root
+  ipcMain.handle('workspace:unpin', (event, root?: unknown) => {
+    const target = root === undefined ? stateForSender(event.sender.id).workspace?.root : workspaceRootInput(root)
     settings.unpin(pinnedRoot(target))
     router.refreshMenu?.()
     return pinnedView()
@@ -1212,12 +1221,19 @@ export function registerIpc(
       : undefined
     return workspace.checklistProgress(paths)
   })
-  ipcMain.handle('workspace:search', async (event, query: string, input?: { scope?: unknown }) => {
+  ipcMain.handle('workspace:search', async (event, query: unknown, input?: { scope?: unknown }) => {
     const workspace = requireWorkspace(stateForSender(event.sender.id))
-    const scope = input?.scope as { folder?: unknown; results?: unknown } | undefined
-    if (!scope || typeof scope.folder !== 'string' || scope.folder === '') return workspace.search(query)
+    const empty = { matches: [], total: 0 }
+    if (typeof query !== 'string') return empty
+    if (input?.scope === undefined) return workspace.search(query)
+    let scope, folder
+    try {
+      scope = fileMutationRecord(input.scope)
+      folder = fileMutationPath(scope.folder, 'the search folder', true)
+    } catch { return empty }
+    if (folder === '') return workspace.search(query)
     return workspace.search(query, {
-      scope: { folder: scope.folder, results: scope.results === 'everywhere' ? 'everywhere' : 'folder' },
+      scope: { folder, results: scope.results === 'everywhere' ? 'everywhere' : 'folder' },
     })
   })
 
@@ -1268,11 +1284,13 @@ export function registerIpc(
   }
   ipcMain.handle('wf-settings:get', (_event, key?: string) =>
     typeof key === 'string' ? settings.get(key) : settings.values())
-  ipcMain.handle('wf-settings:set', async (_event, input: { key: string; value: SettingValue | null; label: string; log?: boolean }) => {
-    // `value: null` is the legitimate UNSET payload (⌥⌘0 reset → back to the locked default).
-    if (typeof input?.key !== 'string' || typeof input?.label !== 'string' || !(input.value === null || isSettingValue(input.value))) {
-      throw new Error('Invalid wf-settings:set payload.')
+  ipcMain.handle('wf-settings:set', async (_event, raw: unknown) => {
+    const { key, value, label, log } = fileMutationRecord(raw)
+    if (typeof key !== 'string' || typeof label !== 'string' || !(value === null || isSettingValue(value))
+      || (typeof value === 'number' && !Number.isFinite(value))) {
+      throw new Error('Invalid settings request. Check the setting name, label and value.')
     }
+    const input = { key, value, label, log: log !== false }
     return writeMainWindowPreference(settings, input, () => {
       hooks?.onSettingChanged?.(input.key)
       broadcastSettingChange(input.key)
@@ -1336,18 +1354,20 @@ export function registerIpc(
   })
   ipcMain.handle('diary:counted-collections', () => knownCountedCollections())
   ipcMain.handle('diary:is-counted', (event, dir: string) => isCountedCollection(requireWorkspace(stateForSender(event.sender.id)), collectionDir({ dir })))
-  ipcMain.handle('diary:set-counted', async (event, input: { root?: string; dir?: string; counted?: boolean }) => {
-    if (typeof input?.counted !== 'boolean') throw new Error('Invalid Counted Collection request.')
+  ipcMain.handle('diary:set-counted', async (event, raw: unknown) => {
+    const input = fileMutationRecord(raw)
+    if (typeof input.counted !== 'boolean') throw new Error('Invalid Counted Collection request. Check whether to count this Collection.')
+    const root = input.root === undefined ? undefined : workspaceRootInput(input.root)
+    const dir = fileMutationPath(input.dir === undefined ? '' : input.dir, 'the Collection folder', true)
     const state = stateForSender(event.sender.id)
     const current = requireWorkspace(state)
-    const requestedRoot = typeof input.root === 'string' ? normaliseRoot(input.root) : current.root
+    const requestedRoot = root === undefined ? current.root : normaliseRoot(root)
     const allowedRoots = new Set([...settings.recents().map((recent) => recent.root), ...allStates().flatMap((candidate) => candidate.workspace ? [candidate.workspace.root] : [])])
     if (!allowedRoots.has(requestedRoot) || !existsSync(requestedRoot) || !statSync(requestedRoot).isDirectory()) {
       throw new Error('A Counted Collection can only be changed inside an open or recent Workspace.')
     }
     // The Workspace of the window that has the root open, when one does: its saves take that Collection's one write turn.
     const workspace = requestedRoot === current.root ? current : allStates().find((candidate) => candidate.workspace?.root === requestedRoot)?.workspace ?? new Workspace(requestedRoot)
-    const dir = collectionDir(input)
     const old = await isCountedCollection(workspace, dir)
     if (old === input.counted) return null
     const saved = await setCollectionCounted(workspace, dir, input.counted)
@@ -1540,10 +1560,6 @@ export function registerIpc(
     format: ExportFormat
     destination?: ExportDestination
   }>()
-  const exportFormat = (value: unknown): ExportFormat => {
-    if (!isExportFormat(value)) throw new Error(`“${String(value)}” is not an export format. Choose HTML or Word.`)
-    return value
-  }
   ipcMain.handle('export:title', async (event, input: { scope?: unknown; path?: unknown; dir?: unknown; source?: unknown; sources?: unknown }) => {
     const workspace = requireWorkspace(stateForSender(event.sender.id))
     if (input?.scope === 'collection' && typeof input.dir === 'string') {
@@ -1566,15 +1582,18 @@ export function registerIpc(
     }
     throw new Error('Choose a document or collection for the export title.')
   })
-  ipcMain.handle('export:choose', async (event, input: { scope?: unknown; path?: unknown; dir?: unknown; format?: unknown }) => {
+  ipcMain.handle('export:choose', async (event, raw: unknown) => {
     const state = stateForSender(event.sender.id)
     const workspace = requireWorkspace(state)
-    const format = exportFormat(input?.format)
+    const { scope, format, dir, path } = fileMutationRecord(raw)
+    if (scope !== 'collection' && scope !== 'piece') throw new Error('Check what to export. Choose a document or Collection.')
+    if (!isExportFormat(format)) throw new Error('Check the export format. Choose HTML or Word.')
+    const request = scope === 'collection'
+      ? { scope, dir: fileMutationPath(dir, 'the Collection folder', true), format } as const
+      : { scope, path: fileMutationPath(path, 'the document path'), format } as const
     const selection = { id: randomUUID(), workspace, format, generation: state.bindGeneration, destination: undefined as ExportDestination | undefined }
     exportSelections.set(state, selection)
-    const name = input?.scope === 'collection'
-      ? await suggestedName(workspace, { scope: 'collection', dir: String(input?.dir ?? ''), format })
-      : await suggestedName(workspace, { scope: 'piece', path: String(input?.path ?? ''), format })
+    const name = await suggestedName(workspace, request)
     const destination = await chooseHtmlWordDestination(state, name, format)
     if (exportSelections.get(state) !== selection || state.bindGeneration !== selection.generation || state.workspace !== workspace) {
       throw new Error(`This export choice expired. ${CHOOSE_EXPORT_AGAIN}`)
@@ -1695,7 +1714,8 @@ export function registerIpc(
     const threads = requireThreads(state)
     return { ...(await threads.list()), activeId: threads.activeThreadId() }
   })
-  ipcMain.handle('threads:activate', async (event, id: string) => {
+  ipcMain.handle('threads:activate', async (event, raw: unknown) => {
+    const id = agentMutationId(raw, 'the thread ID')
     const state = stateForSender(event.sender.id)
     await requireThreads(state).activate(id)
     return agentState(state)
@@ -1705,15 +1725,20 @@ export function registerIpc(
     await requireThreads(state).newChat()
     return agentState(state)
   })
-  ipcMain.handle('threads:open-skill', async (event, skillName: string, launch?: PaletteSkillLaunch) => {
+  ipcMain.handle('threads:open-skill', async (event, rawName: unknown, rawLaunch?: unknown) => {
+    const skillName = agentMutationId(rawName, 'the skill name')
+    const launch = rawLaunch === undefined ? undefined : agentMutationRecord(rawLaunch)
+    const id = launch === undefined ? undefined : agentMutationId(launch.id, 'the palette run ID')
     const state = stateForSender(event.sender.id)
-    if (launch && state.workspace?.root !== launch.root) return null
+    if (launch && state.workspace?.root !== workspaceRootInput(launch.root)) return null
     const threads = requireThreads(state)
     let run
-    if (launch?.scope) {
-      const { activeFile, activeCollectionDir, runOnFolder } = launch.scope
-      if (activeFile !== null) assertRelativeWorkspacePath(activeFile)
-      const dir = collectionDir({ dir: runOnFolder ?? activeCollectionDir })
+    if (launch?.scope !== undefined) {
+      const scope = agentMutationRecord(launch.scope)
+      const activeFile = scope.activeFile === null ? null : agentMutationPath(scope.activeFile, 'the active document')
+      const activeCollectionDir = agentMutationPath(scope.activeCollectionDir, 'the active Collection', true)
+      const runOnFolder = scope.runOnFolder === undefined ? undefined : agentMutationPath(scope.runOnFolder, 'the launch folder', true)
+      const dir = runOnFolder ?? activeCollectionDir
       const ambient = state.ambient!.get()
       // The latest ambient IPC can still describe the previous Piece when the palette is used
       // immediately after a tab switch. Keep selection and Folio position only for the chosen Piece.
@@ -1724,21 +1749,25 @@ export function registerIpc(
       if (ambient.activeFile) ambient.activeFile.collection = dir
       run = { activeFile, activeCollectionDir: dir, ...(runOnFolder === undefined ? {} : { runOnFolder: dir }), ambient }
     }
-    const opened = await threads.openSkillThread(skillName, launch ? { id: launch.id, run } : undefined)
-    if (!launch) return agentState(state)
-    const current = () => state.threads === threads && threads.paletteSkillIsCurrent(launch.id, opened.id)
+    const opened = await threads.openSkillThread(skillName, id === undefined ? undefined : { id, run })
+    if (id === undefined) return agentState(state)
+    const current = () => state.threads === threads && threads.paletteSkillIsCurrent(id, opened.id)
     if (!current()) return null
     const next = await agentState(state)
     return current() && next.thread?.id === opened.id ? next : null
   })
-  ipcMain.handle('threads:retire-palette-skill', (event, id: string) => {
+  ipcMain.handle('threads:retire-palette-skill', (event, raw: unknown) => {
+    const id = agentMutationId(raw, 'the palette run ID')
     stateForSender(event.sender.id).threads?.retirePaletteSkill(id)
   })
-  ipcMain.handle('threads:run-skill', async (event, input: { skillName: string; activeFile: string | null }) => {
-    const state = stateForSender(event.sender.id)
-    return requireThreads(state).runSkillAsIs(input.skillName, input.activeFile)
+  ipcMain.handle('threads:run-skill', async (event, raw: unknown) => {
+    const input = agentMutationRecord(raw)
+    const skillName = agentMutationId(input.skillName, 'the skill name')
+    const activeFile = input.activeFile === null ? null : agentMutationPath(input.activeFile, 'the active document')
+    return requireThreads(stateForSender(event.sender.id)).runSkillAsIs(skillName, activeFile)
   })
-  ipcMain.handle('threads:close', async (event, id: string) => {
+  ipcMain.handle('threads:close', async (event, raw: unknown) => {
+    const id = agentMutationId(raw, 'the thread ID')
     const state = stateForSender(event.sender.id)
     await requireThreads(state).close(id)
     // The closed thread's pending approvals died with its agent; drop their owner entries.
@@ -1754,19 +1783,21 @@ export function registerIpc(
   // buffer itself for file scope, so this channel is the disk-backed path used by folder scope (Task
   // 10). Any renderer-supplied path is workspace-relative and boundary-validated before it reaches the
   // filesystem — the same guard favourites use.
-  ipcMain.handle('jumps:scan', async (event, input: { scope: 'file' | 'folder'; path?: string }) => {
+  ipcMain.handle('jumps:scan', async (event, raw: unknown) => {
     const workspace = requireWorkspace(stateForSender(event.sender.id))
-    if (input.scope === 'file') {
-      if (!input.path) return []
-      assertRelativeWorkspacePath(input.path)
-      const { content } = await workspace.readFile(input.path)
-      return scanText(content).map((entry) => ({ ...entry, file: input.path! }))
+    let scope, path
+    try {
+      const input = fileMutationRecord(raw)
+      scope = input.scope
+      if (scope !== 'file' && scope !== 'folder') return []
+      path = fileMutationPath(input.path === undefined ? '' : input.path, 'the scan path', true)
+    } catch { return [] }
+    if (scope === 'file') {
+      if (path === '') return []
+      const { content } = await workspace.readFile(path)
+      return scanText(content).map((entry) => ({ ...entry, file: path }))
     }
-    // A workspace-ROOT file yields an empty subpath: treat '' as "no subpath" (a whole-workspace scan,
-    // the specified root-file behaviour) rather than validating it — assertRelativeWorkspacePath rejects
-    // the empty string, so this hardens the guard on the main side too (defensive both ends, Task 10 fix).
-    const subpath = input.path === undefined || input.path === '' ? undefined : input.path
-    if (subpath !== undefined) assertRelativeWorkspacePath(subpath)
+    const subpath = path === '' ? undefined : path
     // Folder scope lists each file's ATX headings alongside its jumps (Task 10), so the outline pane
     // can render a heading-and-jump outline per file. File scope above omits headings — the renderer
     // parses the live buffer's headings itself, keeping unsaved structure visible.
@@ -1783,17 +1814,25 @@ export function registerIpc(
   // store reduces it to a basename stem, so no path escapes the Workspace.
   // The list also carries the floating Scratchpad's waiting lossless items (scrap-listing.ts), so a new
   // cut appears in the Agent panel's embedded scraps too; their done/colour go to the Scratchpad's store.
-  ipcMain.handle('scraps:list', async (event, scope?: { origin?: string }) => {
+  ipcMain.handle('scraps:list', async (event, scope?: { origin?: unknown }) => {
     const state = stateForSender(event.sender.id)
-    return listScrapsWithScratchpad(requireWorkspace(state), requireScraps(state), scope)
+    let origin: string | undefined
+    if (scope?.origin !== undefined && scope.origin !== '') {
+      try { origin = fileMutationPath(scope.origin, 'the source document path') } catch { return [] }
+    }
+    return listScrapsWithScratchpad(requireWorkspace(state), requireScraps(state), origin === undefined ? undefined : { origin })
   })
-  ipcMain.handle('scraps:add', async (event, input: { origin: string; text: string }) => {
+  ipcMain.handle('scraps:add', async (event, raw: unknown) => {
+    const { origin, text } = fileMutationRecord(raw)
+    const path = fileMutationPath(origin, 'the source document path')
+    if (typeof text !== 'string') throw new Error('Invalid scrap request. Check the scrap text.')
     const state = stateForSender(event.sender.id)
-    const scrap = await requireScraps(state).add(input.origin, input.text)
+    const scrap = await requireScraps(state).add(path, text)
     sendSafe(state, 'scraps:changed', null)
     return scrap
   })
-  ipcMain.handle('scraps:toggle-done', async (event, id: string) => {
+  ipcMain.handle('scraps:toggle-done', async (event, raw: unknown) => {
+    const id = reviewName(raw, 'the scrap ID')
     const state = stateForSender(event.sender.id)
     if (isLosslessScrapId(id) && state.scratchpad) {
       await state.scratchpad.toggleDone(id)
@@ -1803,17 +1842,24 @@ export function registerIpc(
     await requireScraps(state).toggleDone(id)
     sendSafe(state, 'scraps:changed', null)
   })
-  ipcMain.handle('scraps:set-colour', async (event, input: { id: string; colour: string | null }) => {
+  ipcMain.handle('scraps:set-colour', async (event, raw: unknown) => {
+    const input = fileMutationRecord(raw)
+    const id = reviewName(input.id, 'the scrap ID')
+    const { colour } = input
+    if (colour !== null && (typeof colour !== 'string' || !/^[^\s()]+$/.test(colour))) {
+      throw new Error('Invalid scrap request. Check the scrap colour.')
+    }
     const state = stateForSender(event.sender.id)
-    if (isLosslessScrapId(input.id) && state.scratchpad) {
-      await state.scratchpad.setColour(input.id, input.colour)
+    if (isLosslessScrapId(id) && state.scratchpad) {
+      await state.scratchpad.setColour(id, colour)
       announceScratchpad(state)
       return
     }
-    await requireScraps(state).setColour(input.id, input.colour)
+    await requireScraps(state).setColour(id, colour)
     sendSafe(state, 'scraps:changed', null)
   })
-  ipcMain.handle('scraps:remove', async (event, id: string) => {
+  ipcMain.handle('scraps:remove', async (event, raw: unknown) => {
+    const id = reviewName(raw, 'the scrap ID')
     const state = stateForSender(event.sender.id)
     // A lossless item has no scraps file to be removed from; the Scratchpad rejects or keeps it.
     if (isLosslessScrapId(id)) throw new Error('This item is kept in the floating Scratchpad; reject it there instead.')
@@ -1838,7 +1884,8 @@ export function registerIpc(
       const claim = readerClaimFor(change)
       return { ...change, ...(claim ? { readerClaim: claim } : {}), ...(note && repliesNeedServiceUpdate(note.shareId) ? { readerRepliesWait: true } : {}) } as Change
     }))
-  ipcMain.handle('changes:add', async (event, input: NewChange) => {
+  ipcMain.handle('changes:add', async (event, raw: unknown) => {
+    const input = parseNewChangeInput(raw)
     const state = stateForSender(event.sender.id)
     const workspace = requireWorkspace(state)
     // WriteFlex's own author marks its part-title proposals (shared/part-title-proposal.ts); only main files under it.
@@ -1852,19 +1899,25 @@ export function registerIpc(
     sendSafe(state, 'changes:changed', null)
     return change
   })
-  ipcMain.handle('changes:update-writer', async (event, input: { id: string; input: NewChange }) => {
+  ipcMain.handle('changes:update-writer', async (event, raw: unknown) => {
+    const input = fileMutationRecord(raw)
+    const id = reviewName(input.id, 'the change ID')
+    const edit = parseWriterChangeInput(input.input)
     const state = stateForSender(event.sender.id)
-    const change = await requireChanges(state).updateWriterChange(input.id, input.input)
+    const change = await requireChanges(state).updateWriterChange(id, edit)
     sendSafe(state, 'changes:changed', null)
     return change
   })
-  ipcMain.handle('changes:set-status', async (event, input: { id: string; status: ChangeStatus }) => {
+  ipcMain.handle('changes:set-status', async (event, raw: unknown) => {
+    const input = fileMutationRecord(raw)
+    const id = reviewName(input.id, 'the change ID')
+    const status = reviewStatus(input.status)
     const state = stateForSender(event.sender.id)
     // The status-only door: it never stands in for Accept (ChangeStore.setReviewStatus).
-    const change = await requireChanges(state).setReviewStatus(input.id, input.status)
+    const change = await requireChanges(state).setReviewStatus(id, status)
     if (change.status === 'accepted' || change.status === 'rejected') {
-      state.threads?.clearRestagedOrigin(input.id)
-      state.agent?.clearRestagedOrigin(input.id)
+      state.threads?.clearRestagedOrigin(id)
+      state.agent?.clearRestagedOrigin(id)
     }
     sendSafe(state, 'changes:changed', null)
     hearBackSoon(state, change)
@@ -1904,9 +1957,12 @@ export function registerIpc(
     hearBackSoon(state, change)
     return change
   })
-  ipcMain.handle('changes:classify', async (event, input: { id: string; editClass: EditClass }) => {
+  ipcMain.handle('changes:classify', async (event, raw: unknown) => {
+    const input = fileMutationRecord(raw)
+    const id = reviewName(input.id, 'the change ID')
+    const editClass = reviewEditClass(input.editClass)
     const state = stateForSender(event.sender.id)
-    const change = await requireChanges(state).setEditClass(input.id, input.editClass)
+    const change = await requireChanges(state).setEditClass(id, editClass)
     sendSafe(state, 'changes:changed', null)
     return change
   })
@@ -1964,19 +2020,17 @@ export function registerIpc(
       return result
     })
   }
-  ipcMain.handle('changes:resolve', async (event, input: { id: string; action: 'accept' | 'reject'; sweep?: unknown; batchPath?: unknown }) => {
+  ipcMain.handle('changes:resolve', async (event, raw: unknown) => {
+    const { id, action, options } = parseResolveChangeInput(raw)
     const state = stateForSender(event.sender.id)
     // What the accept wrote is the renderer's next baseline, never the file read back after it (Muse M2,
     // round 2): another program may write between the two, and that version was not seen. It is the
     // receipt of the accept's own write call (Sol r3 M1, Muse r3 S1), absent when the accept wrote nothing.
     // `sweep: false` only from Accept all from one source (the window's own route for an open document).
-    if (input.action !== 'accept' && input.action !== 'reject') throw new Error('Choose Accept or Reject.')
-    const options = typeof input.batchPath === 'string' ? { sweep: false, batchPath: input.batchPath }
-      : input.sweep === false ? { sweep: false } : {}
-    const { receipt, ...result } = await (await requireAgent(state)).resolveChange(input.id, input.action, options)
-    const change = await requireChanges(state).get(input.id)
+    const { receipt, ...result } = await (await requireAgent(state)).resolveChange(id, action, options)
+    const change = await requireChanges(state).get(id)
     if (change) hearBackSoon(state, change)
-    if (!result.applied || input.action !== 'accept') return result
+    if (!result.applied || action !== 'accept') return result
     if (!change) return result
     const withWritten = receipt === undefined ? result : { ...result, written: receipt.written, seq: receipt.seq }
     // e2e only: another program writes the file between the accept and its readback (Muse r3 M1).
@@ -1991,35 +2045,44 @@ export function registerIpc(
       return withWritten
     }
   })
-  ipcMain.handle('changes:save-version', async (event, input: { path: string; changeIds: string[]; name: string; note?: string }) => {
+  ipcMain.handle('changes:save-version', async (event, raw: unknown) => {
+    const input = fileMutationRecord(raw)
+    const path = fileMutationPath(input.path, 'the document path')
+    const name = reviewName(input.name, 'the version name')
+    if (!Array.isArray(input.changeIds)) throw new Error('Invalid version request. Check the selected changes.')
+    const changeIds = Array.from(input.changeIds, id => reviewName(id, 'the selected changes'))
+    const note = typeof input.note === 'string' ? input.note.trim() : ''
     const state = stateForSender(event.sender.id)
     const workspace = requireWorkspace(state)
-    assertRelativeWorkspacePath(input.path)
-    const path = input.path
     const result = await saveNamedVersion({
-      path,
-      name: input.name,
-      changeIds: input.changeIds,
+      path, name, changeIds,
       changes: requireChanges(state),
       versions: requireVersions(state),
       agent: await requireAgent(state),
       author: await humanAuthorForWorkspace(workspace.root),
-      ...(input.note?.trim() ? { note: input.note.trim() } : {}),
+      ...(note ? { note } : {}),
     })
     sendSafe(state, 'changes:changed', null)
     sendSafe(state, 'versions:changed', null)
     return result
   })
-  ipcMain.handle('versions:attachment-suggestions', async (event, path: string) =>
-    suggestHistoryAttachments(requireWorkspace(stateForSender(event.sender.id)), path))
+  ipcMain.handle('versions:attachment-suggestions', async (event, path: unknown) =>
+    suggestHistoryAttachments(requireWorkspace(stateForSender(event.sender.id)), fileMutationPath(path, 'the document path')))
   ipcMain.handle('versions:waiting', async (event) =>
     waitingVersionHistory(requireWorkspace(stateForSender(event.sender.id)).root))
-  ipcMain.handle('versions:attachment-undo', async (event, path: string) =>
-    pendingHistoryAttachment(requireWorkspace(stateForSender(event.sender.id)).root, path))
-  ipcMain.handle('versions:attach', async (event, input: { from: string; to: string }) => {
+  ipcMain.handle('versions:attachment-undo', async (event, path: unknown) =>
+    pendingHistoryAttachment(requireWorkspace(stateForSender(event.sender.id)).root, fileMutationPath(path, 'the document path')))
+  ipcMain.handle('versions:attach', async (event, raw: unknown) => {
+    const request = fileMutationRecord(raw)
+    const input = {
+      from: fileMutationPath(request.from, 'the source document path'),
+      to: fileMutationPath(request.to, 'the destination document path'),
+    }
+    if (/[\t\r\n]/.test(input.from) || /[\t\r\n]/.test(input.to)) {
+      throw new Error('History paths cannot contain tabs or line breaks. Check both document paths.')
+    }
     const state = stateForSender(event.sender.id)
     const ws = requireWorkspace(state)
-    if (/[\t\r\n]/.test(input.from) || /[\t\r\n]/.test(input.to)) throw new Error('History paths cannot contain tabs or newlines.')
     const text = `${input.from}\t${input.to}\n`
     const heldBackOnly = waitingVersionHistory(ws.root).some(row => row.from === input.from)
     const validate = async () => {
@@ -2048,7 +2111,8 @@ export function registerIpc(
     sendSafe(state, 'versions:changed', null)
     return result.undo
   })
-  ipcMain.handle('versions:undo-attachment', async (event, id: string) => {
+  ipcMain.handle('versions:undo-attachment', async (event, raw: unknown) => {
+    const id = reviewName(raw, 'the attachment ID')
     const state = stateForSender(event.sender.id)
     const ws = requireWorkspace(state)
     await ws.exclusiveAll(async () => undoVersionMap(ws.root, id))
@@ -2056,10 +2120,13 @@ export function registerIpc(
   })
   ipcMain.handle('versions:list', async (event, scope?: VersionScope) =>
     requireVersions(stateForSender(event.sender.id)).list(scope))
-  ipcMain.handle('versions:rename', async (event, input: { id: string; name: string }) => {
+  ipcMain.handle('versions:rename', async (event, raw: unknown) => {
+    const input = fileMutationRecord(raw)
+    const id = reviewName(input.id, 'the version ID')
+    const name = reviewName(input.name, 'the version name')
     const state = stateForSender(event.sender.id)
     const workspace = requireWorkspace(state)
-    const version = await requireVersions(state).rename(input.id, input.name, {
+    const version = await requireVersions(state).rename(id, name, {
       author: await humanAuthorForWorkspace(workspace.root),
     })
     sendSafe(state, 'versions:changed', null)
@@ -2073,14 +2140,23 @@ export function registerIpc(
     state.syncReplicas
       ? replicaAwareReader(requireWorkspace(state).root, async () => state.agent ?? null, versionTextReader(requireWorkspace(state).root), (sha) => state.syncReplicas?.localBytes(sha) ?? null)
       : replicaAwareReader(requireWorkspace(state).root, async () => requireAgent(state))
-  ipcMain.handle('versions:content', async (event, input: VersionContentRequest) => {
+  ipcMain.handle('versions:content', async (event, raw: unknown) => {
     const state = stateForSender(event.sender.id)
+    let input
+    try { input = parseVersionSelection(fileMutationRecord(raw)) } catch { return null }
+    if (input.id === undefined && input.versionId === undefined && input.snapshotId === undefined) return null
     return readVersionContent(requireVersions(state), versionReader(state), input)
   })
-  ipcMain.handle('versions:compare', async (event, input: VersionCompareRequest) => {
+  ipcMain.handle('versions:compare', async (event, raw: unknown) => {
+    const request = fileMutationRecord(raw)
+    const input = {
+      path: fileMutationPath(request.path, 'the document path'),
+      fromId: reviewName(request.fromId, 'the starting version'),
+      toId: reviewName(request.toId, 'the ending version'),
+      currentContent: typeof request.currentContent === 'string' ? request.currentContent : undefined,
+    }
     const state = stateForSender(event.sender.id)
     const workspace = requireWorkspace(state)
-    assertRelativeWorkspacePath(input.path)
     return compareVersionRange(
       requireVersions(state),
       requireChanges(state),
@@ -2090,9 +2166,13 @@ export function registerIpc(
       await humanAuthorForWorkspace(workspace.root),
     )
   })
-  ipcMain.handle('versions:restore', async (event, input: VersionContentRequest & { basis?: unknown }) => {
+  ipcMain.handle('versions:restore', async (event, raw: unknown) => {
+    const request = fileMutationRecord(raw)
+    const { basis } = request
     // A restore replaces the open document: like every editor write it says which version it replaces.
-    if (!isSaveBasis(input?.basis)) throw new SaveWithoutBasis(input?.path ?? 'the document')
+    if (!isSaveBasis(basis)) throw new SaveWithoutBasis(typeof request.path === 'string' ? request.path : 'the document')
+    const input = parseVersionSelection(request)
+    if (input.id === undefined && input.versionId === undefined && input.snapshotId === undefined) return null
     const state = stateForSender(event.sender.id)
     const workspace = requireWorkspace(state)
     const versions = requireVersions(state)
@@ -2112,7 +2192,7 @@ export function registerIpc(
     }
     try {
       assertLive()
-      const restored = await restoreVersionContent(versions, { ...checkpoints, readSnapshotContent: (id) => reader.readSnapshotContent(id) }, workspace, { ...input, basis: input.basis }, assertLive)
+      const restored = await restoreVersionContent(versions, { ...checkpoints, readSnapshotContent: (id) => reader.readSnapshotContent(id) }, workspace, { ...input, basis }, assertLive)
       if (restored && 'written' in restored && live()) {
         sendSafe(state, 'versions:changed', null)
         if (restored.file.path) notifyCollectionChanged(state, [restored.file.path])
@@ -2140,14 +2220,16 @@ export function registerIpc(
   // Reveal a Workspace file in the OS file manager (salvaged v3 channel, re-added in Task 21).
   // Relative paths stay behind Workspace.absolute; B5's one absolute-path case is admitted only
   // when SkillsRegistry confirms the exact path is a load error currently visible in the manager.
-  ipcMain.handle('app:show-item', async (event, path: string) => {
+  ipcMain.handle('app:show-item', async (event, raw: unknown) => {
+    const path = fileMutationName(raw, 'the item path')
     const absolute = isAbsolute(path)
       ? await skills.resolveRevealErrorSource(path)
-      : requireWorkspace(stateForSender(event.sender.id)).absolute(path)
+      : requireWorkspace(stateForSender(event.sender.id)).absolute(fileMutationPath(path, 'the item path'))
     shell.showItemInFolder(absolute)
   })
 
-  ipcMain.handle('file:read', async (event, path: string) => {
+  ipcMain.handle('file:read', async (event, raw: unknown) => {
+    const path = fileMutationPath(raw, 'the document path')
     const state = stateForSender(event.sender.id)
     const workspace = requireWorkspace(state)
     const result = await workspace.readFile(path)
@@ -2155,10 +2237,12 @@ export function registerIpc(
     return result
   })
 
-  ipcMain.handle('file:read-editor', async (event, path: string, root: string) => {
+  ipcMain.handle('file:read-editor', async (event, raw: unknown, root: unknown) => {
     const state = stateForSender(event.sender.id)
     const workspace = state.workspace
     if (!workspace || workspace.root !== root) return { kind: 'stale' }
+    let path: string
+    try { path = fileMutationPath(raw, 'the document path') } catch { return { kind: 'unavailable' } }
     const bound = state.bindGeneration
     const result = await readEditorFile(workspace, path)
     if (state.bindGeneration !== bound || state.workspace !== workspace) return { kind: 'stale' }
@@ -2247,14 +2331,24 @@ export function registerIpc(
     const snapshots = gatedSnapshots(workspace.root, await SnapshotStore.open({ dir: join(workspace.root, '.bridle'), root: workspace.root }))
     await snapshots.snapshotFile(workspace.absolute(path), { sessionId: 'writeflex-user-metadata', capability: 'user.checkpoint', origin: 'host' })
   }
-  ipcMain.handle('collection:add-tags', async (event, input: { dir?: string; path?: string; tags?: string[] }) => {
-    if (typeof input?.path !== 'string' || !Array.isArray(input.tags)) throw new Error('Invalid tags request.')
-    assertRelativeWorkspacePath(input.path)
+  const collectionPieceInput = (raw: unknown) => {
+    const input = fileMutationRecord(raw)
+    const path = fileMutationPath(input.path, 'the document path')
+    const dir = fileMutationPath(input.dir === undefined ? '' : input.dir, 'the Collection folder', true)
+    if (!isUnderDir(path, dir)) {
+      throw new Error('The document is outside this Collection. Check the Collection folder and document path.')
+    }
+    return { input, path, dir }
+  }
+  ipcMain.handle('collection:add-tags', async (event, raw: unknown) => {
+    const { input, path, dir } = collectionPieceInput(raw)
+    const { tags } = input
+    assertCollectionTags(tags)
     const state = stateForSender(event.sender.id)
-    await checkpointCollectionFile(state, input.path)
+    await checkpointCollectionFile(state, path)
     let saved
     try {
-      saved = await addCollectionPieceTags(requireWorkspace(state), collectionDir(input), input.path, input.tags)
+      saved = await addCollectionPieceTags(requireWorkspace(state), dir, path, tags)
     } catch (error) {
       if (error instanceof DiskChangedUnderBuffer) {
         throw new Error('This document changed on disk. Review the disk changes, then try adding the tags again.')
@@ -2264,17 +2358,17 @@ export function registerIpc(
     notifyCollectionChanged(state, [saved.file.path])
     return saved
   })
-  ipcMain.handle('collection:set-status', async (event, input: { dir?: string; path?: string; status?: string }) => {
-    if (typeof input?.path !== 'string') throw new Error('Invalid Collection Piece path.')
-    assertRelativeWorkspacePath(input.path)
+  ipcMain.handle('collection:set-status', async (event, raw: unknown) => {
+    const { input, path, dir } = collectionPieceInput(raw)
+    let status: string
+    try { status = normaliseCollectionStatus(input.status) }
+    catch { throw new Error('Invalid status request. Check the Collection status.') }
     const state = stateForSender(event.sender.id)
     const workspace = requireWorkspace(state)
-    const dir = collectionDir(input)
-    const status = normaliseCollectionStatus(input.status)
-    await checkpointCollectionFile(state, input.path)
+    await checkpointCollectionFile(state, path)
     let saved
     try {
-      saved = await setCollectionPieceStatus(workspace, dir, input.path, status)
+      saved = await setCollectionPieceStatus(workspace, dir, path, status)
     } catch (error) {
       // D-STA-1: the file changed (or went) between the read the status was planned from and the commit, so
       // nothing was written; the caller gets the app's existing answer for a refused save.
@@ -2293,14 +2387,16 @@ export function registerIpc(
     notifyCollectionChanged(state, [saved.file.path])
     return saved
   })
-  ipcMain.handle('collection:links', async (event, input: { dir?: string; from?: string; content?: string }) => {
-    if ((input.from === undefined) !== (input.content === undefined)) throw new Error('Collection link override needs both from and content.')
-    if (input.from !== undefined) assertRelativeWorkspacePath(input.from)
-    return collectionLinks(
-      requireWorkspace(stateForSender(event.sender.id)),
-      collectionDir(input),
-      input.from === undefined ? undefined : { from: input.from, content: input.content as string },
-    )
+  ipcMain.handle('collection:links', async (event, raw: unknown) => {
+    const input = fileMutationRecord(raw)
+    const dir = fileMutationPath(input.dir === undefined ? '' : input.dir, 'the Collection folder', true)
+    let override
+    if (input.from !== undefined || input.content !== undefined) {
+      const from = fileMutationPath(input.from, 'the source document path')
+      if (typeof input.content !== 'string') throw new Error('Invalid Collection link request. Check the document text.')
+      override = { from, content: input.content }
+    }
+    return collectionLinks(requireWorkspace(stateForSender(event.sender.id)), dir, override)
   })
   ipcMain.handle('collection:targets', (event) => allStates().flatMap((candidate) => candidate.workspace
     ? [{ windowId: candidate.window.webContents.id, name: candidate.workspace.root.split('/').at(-1) ?? candidate.workspace.root, current: candidate.window.webContents.id === event.sender.id }]
@@ -2458,9 +2554,11 @@ export function registerIpc(
     notifyCollectionChanged(state, [dir])
     return dir
   })
-  ipcMain.handle('folio:turn-back', async (event, input: { dir?: string; requestId?: number }) => {
+  ipcMain.handle('folio:turn-back', async (event, raw: unknown) => {
+    const input = fileMutationRecord(raw)
+    const dir = fileMutationPath(input.dir === undefined ? '' : input.dir, 'the Folio folder', true)
+    const requestId = typeof input.requestId === 'number' && Number.isSafeInteger(input.requestId) ? input.requestId : undefined
     const state = stateForSender(event.sender.id)
-    const dir = collectionDir(input)
     const ws = requireWorkspace(state)
     const declaration = folioDeclaration(ws, dir)
     if (!declaration.isFolio && !declaration.repairNeeded) throw new Error('This folder is not a Folio.')
@@ -2480,7 +2578,7 @@ export function registerIpc(
     const paths = await turnBackIntoCollection(ws, dir)
     notifyCollectionChanged(state, paths)
     sendSafe(state, 'file:changed-on-disk', paths)
-    sendSafe(state, 'folio:turn-back-finished', input.requestId)
+    sendSafe(state, 'folio:turn-back-finished', requestId)
     const retired = paths.find(path => path.includes('.folio-turn-back-retired-'))
     return retired ? `Turned back into a collection. Earlier parked bytes are kept in ${retired}. Undo restores the current Folio.` : true
   })
@@ -2675,11 +2773,16 @@ export function registerIpc(
     requireWorkspace(state)
     return folioSaveSheetFacts(await folioSheetStores(state), folioSheetDir(input))
   })
-  ipcMain.handle('folio-version-save:save', async (event, input: { dir?: unknown; name?: unknown; note?: unknown; includeUnlisted?: unknown; expect?: unknown }) => {
+  ipcMain.handle('folio-version-save:save', async (event, raw: unknown) => {
     const state = stateForSender(event.sender.id)
     const workspace = requireWorkspace(state)
-    const dir = folioSheetDir(input)
-    if (typeof input.name !== 'string') throw new Error('Name the version before saving.')
+    const input = fileMutationRecord(raw)
+    const dir = fileMutationPath(input.dir, 'the Folio folder', true)
+    if (dir.includes('\\')) throw new Error('Check the Folio folder before saving.')
+    const { name, note, includeUnlisted, expect } = input
+    if (typeof name !== 'string' || !name.trim()) throw new Error('Check the version name before saving.')
+    // A supplied preview must still be matched under the Folio's lock.
+    if (expect !== undefined && typeof expect !== 'string') throw new Error('Check the version preview. Reopen the save sheet and try again.')
     const bound = state.bindGeneration
     const agent = await requireAgent(state)
     const author = await humanAuthorForWorkspace(workspace.root)
@@ -2690,10 +2793,9 @@ export function registerIpc(
         agent: async () => agent, settleAgent: async () => agent,
         author: async () => author,
       })({
-        dir, name: input.name, includeUnlisted: input.includeUnlisted !== false,
-        ...(typeof input.note === 'string' && input.note.trim() !== '' ? { note: input.note } : {}),
-        // The facts the writer read, by their fingerprint: the save compares it under the Folio's lock (nothing is written if it differs).
-        ...(typeof input.expect === 'string' ? { expectFingerprint: input.expect } : {}),
+        dir, name, includeUnlisted: includeUnlisted !== false,
+        ...(typeof note === 'string' && note.trim() !== '' ? { note } : {}),
+        ...(expect !== undefined ? { expectFingerprint: expect } : {}),
       }, async () => {})
       sendSafe(state, 'changes:changed', null)
       sendSafe(state, 'versions:changed', null)
@@ -2918,7 +3020,8 @@ export function registerIpc(
     const workspace = requireWorkspace(stateForSender(event.sender.id))
     return workspaceMetadataValues(workspace, typeof exclude === 'string' && exclude.length < 4096 ? exclude : undefined)
   })
-  ipcMain.handle('frontmatter:read', async (event, path: string) => {
+  ipcMain.handle('frontmatter:read', async (event, raw: unknown) => {
+    const path = fileMutationPath(raw, 'the document path')
     const { content } = await requireWorkspace(stateForSender(event.sender.id)).readFile(path)
     return parseFrontmatter(content)
   })
@@ -2987,7 +3090,8 @@ export function registerIpc(
     e2eSaveOutsideTaken.add(path)
     return text
   }
-  ipcMain.handle('file:save', async (event, input: { path: string; content: string; basis?: unknown; receipt?: unknown }) => {
+  ipcMain.handle('file:save', async (event, raw: unknown) => {
+    const input = parseFileSaveInput(raw)
     // Autosave keeps local recovery and replica versions for OneDrive Collections. Agent snapshots
     // elsewhere still follow ADR-0013's explicit checkpoint policy.
     const state = stateForSender(event.sender.id)
@@ -2999,9 +3103,6 @@ export function registerIpc(
     try {
       // The editor's text is LF; saveEditorText writes nothing for an unchanged document and restores
       // the file's own line endings and BOM for an edited one (bug 01).
-      // `basis` is the version of the file the buffer was based on; main is the rule that the disk still
-      // holds it when the write commits (shared/save-basis.ts). A save that does not say is refused.
-      if (!isSaveBasis(input.basis)) throw new SaveWithoutBasis(input.path)
       const workspace = requireWorkspace(state)
       // Pin the recovery owner across awaits: a window may close or bind another Collection meanwhile.
       const replicas = state.syncReplicas
@@ -3163,16 +3264,20 @@ export function registerIpc(
     }
     return recorded
   }
-  ipcMain.handle('snapshot:checkpoint', async (event, input: { path: string; auto?: boolean }) => {
+  ipcMain.handle('snapshot:checkpoint', async (event, raw: unknown) => {
+    const input = agentMutationRecord(raw)
+    const path = agentMutationPath(input.path, 'the document path')
+    // Only true marks an automatic checkpoint. Anything else keeps the explicit checkpoint path.
+    const auto = input.auto === true
     // Checkpoints are a data-safety tier: if the agent is still booting, WAIT for it rather than
     // silently dropping the snapshot; only a window with no Workspace at all skips (agentReady null).
     const state = stateForSender(event.sender.id)
     if (!state.agentReady) return false
     const startedAt = Date.now()
     try {
-      return await checkpointDocument(state, await requireAgent(state), input.path, input.auto === true)
+      return await checkpointDocument(state, await requireAgent(state), path, auto)
     } finally {
-      void recordMainProcessDiagnostic('snapshot.checkpoint.settled', { auto: input.auto === true, elapsedMs: Date.now() - startedAt })
+      void recordMainProcessDiagnostic('snapshot.checkpoint.settled', { auto, elapsedMs: Date.now() - startedAt })
     }
   })
   // Keep one exact version before it is replaced (Merge on the changed-on-disk banner): the receipt names
@@ -3198,12 +3303,15 @@ export function registerIpc(
   // Sidebar-driven operations keep the TYPED name (sanitiseFileName strips only path separators) —
   // a person gets exactly what they typed or a refusal, never a silent slug transformation. Deletes
   // are shell.trashItem ONLY (recoverable from Finder); hard delete does not exist in this app.
-  ipcMain.handle('file:create', async (event, input: { name: string; directory?: string }) => {
+  ipcMain.handle('file:create', async (event, raw: unknown) => {
+    const input = fileMutationRecord(raw)
+    const requestedName = fileMutationName(input.name, 'the document name')
+    const directory = input.directory === undefined ? '' : fileMutationPath(input.directory, 'the directory', true)
     const state = stateForSender(event.sender.id)
     const workspace = requireWorkspace(state)
-    const name = sanitiseFileName(input.name)
-    const path = input.directory ? `${input.directory}/${name}` : name
-    const nameProblem = markdownNameProblem(input.name) ?? newPathNameProblem(workspace, path, { markdown: true })
+    const name = sanitiseFileName(requestedName)
+    const path = directory ? `${directory}/${name}` : name
+    const nameProblem = markdownNameProblem(requestedName) ?? newPathNameProblem(workspace, path, { markdown: true })
     if (nameProblem) throw new Error(nameProblem)
     const created = await workspace.createFile(path, '')
     notifyCollectionChanged(state, [created.file.path])
@@ -3243,11 +3351,20 @@ export function registerIpc(
     const name = await planCollectionName(workspace, path, saved, collisions)
     return name && piece.saved === saved ? { name, saved } : null
   }
-  ipcMain.handle('file:auto-name-plan', async (event, input: { path: string; id: number; collisions: string[] }) => {
+  const autoNameInput = (input: Record<string, unknown>) => {
+    const path = fileMutationPath(input.path, 'the document path')
+    const { id, collisions } = input
+    if (typeof id !== 'number' || !Number.isSafeInteger(id) || id < 1) throw new Error('Invalid name request. Check the name suggestion ID.')
+    if (!Array.isArray(collisions) || collisions.length > 5) throw new Error('Invalid name request. Check the names already taken.')
+    return { path, id, collisions: Array.from(collisions, name => reviewName(name, 'the names already taken')) }
+  }
+  ipcMain.handle('file:auto-name-plan', async (event, raw: unknown) => {
     const workspace = requireWorkspace(stateForSender(event.sender.id))
+    let input
+    try { input = autoNameInput(fileMutationRecord(raw)) } catch { return null }
     const { path, id, collisions } = input
     const piece = createdPieces.get(workspace)?.get(path)
-    if (!piece || !Array.isArray(collisions) || collisions.length > 5 || !collisions.every(name => typeof name === 'string')) return null
+    if (!piece) return null
     try {
       const suggestion = await pendingCollectionName(workspace, path, piece, id, collisions)
       if (!suggestion) return null
@@ -3260,12 +3377,14 @@ export function registerIpc(
     }
   })
   const STALE_NAMING_CANDIDATE = Symbol('stale naming candidate')
-  ipcMain.handle('file:auto-name', async (event, input: { path: string; id: number; newPath: string; collisions: string[] }) => {
+  ipcMain.handle('file:auto-name', async (event, raw: unknown) => {
+    const input = fileMutationRecord(raw)
+    const { path, id, collisions } = autoNameInput(input)
+    const newPath = fileMutationPath(input.newPath, 'the new document path')
     const state = stateForSender(event.sender.id)
     const workspace = requireWorkspace(state)
-    const { path, id, newPath, collisions } = input
     const piece = createdPieces.get(workspace)?.get(path)
-    if (!piece || !Array.isArray(collisions) || collisions.length > 5 || !collisions.every(name => typeof name === 'string')) return null
+    if (!piece) return null
     try {
       const suggestion = await pendingCollectionName(workspace, path, piece, id, collisions)
       if (!suggestion) return null
@@ -3290,72 +3409,96 @@ export function registerIpc(
       throw error
     }
   })
-  ipcMain.handle('file:undo-auto-name', async (event, input: { path: string; oldPath: string }) => {
+  ipcMain.handle('file:undo-auto-name', async (event, raw: unknown) => {
+    const input = fileMutationRecord(raw)
+    const path = fileMutationPath(input.path, 'the document path')
+    const oldPath = fileMutationPath(input.oldPath, 'the original document path')
     const state = stateForSender(event.sender.id)
     const workspace = requireWorkspace(state)
     const undos = autoNameUndos.get(workspace)
-    const undo = undos?.get(input.path)
-    if (!undo || undo.oldPath !== input.oldPath) throw new Error('This rename is no longer available to undo.')
-    const renamed = await renameFile(renameDoors(state), input.path, './' + undo.oldPath, async () => {
-      if (state.workspace !== workspace || undos?.get(input.path) !== undo) throw new Error('This rename is no longer available to undo.')
+    const undo = undos?.get(path)
+    if (!undo || undo.oldPath !== oldPath) throw new Error('This rename is no longer available to undo.')
+    const renamed = await renameFile(renameDoors(state), path, './' + undo.oldPath, async () => {
+      if (state.workspace !== workspace || undos?.get(path) !== undo) throw new Error('This rename is no longer available to undo.')
       return undo.identity
     })
     return renamed
   })
 
-  ipcMain.handle('file:rename-repair-paths', async (
-    event,
-    input: { path: string; newName: string; directory?: string | null },
-  ) => previewRename(requireWorkspace(stateForSender(event.sender.id)), input))
-  ipcMain.handle('file:rename', async (event, input: { path: string; newPath: string }) =>
-    renameFile(renameDoors(stateForSender(event.sender.id)), input.path, input.newPath))
-  ipcMain.handle('file:move', async (event, input: { path: string; newPath: string; collectionDir?: string }) => {
+  ipcMain.handle('file:rename-repair-paths', async (event, raw: unknown) => {
+    const input = fileMutationRecord(raw)
+    const path = fileMutationPath(input.path, 'the document path')
+    const newName = fileMutationName(input.newName, 'the new document name')
+    const directory = input.directory === undefined || input.directory === null
+      ? input.directory : fileMutationPath(input.directory, 'the destination folder', true)
+    return previewRename(requireWorkspace(stateForSender(event.sender.id)), { path, newName, directory })
+  })
+  ipcMain.handle('file:rename', async (event, raw: unknown) => {
+    const input = fileMutationRecord(raw)
+    const path = fileMutationPath(input.path, 'the document path')
+    const newPath = fileMutationPath(input.newPath, 'the new path')
+    return renameFile(renameDoors(stateForSender(event.sender.id)), path, newPath)
+  })
+  ipcMain.handle('file:move', async (event, raw: unknown) => {
+    const input = fileMutationRecord(raw)
+    const path = fileMutationPath(input.path, 'the document path')
+    const newPath = fileMutationPath(input.newPath, 'the destination path')
+    const dir = input.collectionDir === undefined ? undefined : fileMutationPath(input.collectionDir, 'the Collection directory', true)
     const state = stateForSender(event.sender.id)
     // A slash-free path from the move picker names the workspace root.
-    const destination = input.newPath.includes('/') ? { to: 'folder' as const, path: input.newPath } : { to: 'root' as const, name: input.newPath }
-    const collection = input.collectionDir === undefined ? undefined : { dir: input.collectionDir, batch: collectionMoveBatches.get(state) }
-    return moveFile(renameDoors(state), input.path, destination, collection)
+    const destination = newPath.includes('/') ? { to: 'folder' as const, path: newPath } : { to: 'root' as const, name: newPath }
+    const collection = dir === undefined ? undefined : { dir, batch: collectionMoveBatches.get(state) }
+    return moveFile(renameDoors(state), path, destination, collection)
   })
-  ipcMain.handle('file:duplicate', async (event, input: { path: string }) => {
+  ipcMain.handle('file:duplicate', async (event, raw: unknown) => {
+    const path = fileMutationPath(fileMutationRecord(raw).path, 'the document path')
     const state = stateForSender(event.sender.id)
-    const duplicated = await requireWorkspace(state).duplicateFile(input.path)
+    const duplicated = await requireWorkspace(state).duplicateFile(path)
     notifyCollectionChanged(state, [duplicated.file.path])
     return duplicated
   })
-  ipcMain.handle('file:trash', async (event, input: { path: string }) => {
+  ipcMain.handle('file:trash', async (event, raw: unknown) => {
+    const path = fileMutationPath(fileMutationRecord(raw).path, 'the document path')
     const state = stateForSender(event.sender.id)
     const workspace = requireWorkspace(state)
     // One turn of the Collection's write turn, the write gate asked inside it (Workspace.moveToTrash).
-    const trashed = await workspace.moveToTrash(input.path, (absolute) => shell.trashItem(absolute))
-    notifyDocumentsTrashed(state, [input.path])
-    notifyCollectionChanged(state, [input.path])
+    const trashed = await workspace.moveToTrash(path, (absolute) => shell.trashItem(absolute))
+    notifyDocumentsTrashed(state, [path])
+    notifyCollectionChanged(state, [path])
     return trashed
   })
-  ipcMain.handle('file:reveal', async (event, input: { path: string }) => {
+  ipcMain.handle('file:reveal', async (event, raw: unknown) => {
+    const path = fileMutationPath(fileMutationRecord(raw).path, 'the item path')
     const workspace = requireWorkspace(stateForSender(event.sender.id))
-    shell.showItemInFolder(workspace.absolute(input.path))
+    shell.showItemInFolder(workspace.absolute(path))
   })
   ipcMain.handle('file:open-location', async (event, input: DocumentLocationRequest) => {
     const workspace = requireWorkspace(stateForSender(event.sender.id))
     await openDocumentLocation(workspace, input, shell)
   })
-  ipcMain.handle('folder:create', async (event, input: { path: string }) => {
+  ipcMain.handle('folder:create', async (event, raw: unknown) => {
+    const path = fileMutationPath(fileMutationRecord(raw).path, 'the folder path')
     const state = stateForSender(event.sender.id)
     const workspace = requireWorkspace(state)
-    const nameProblem = newPathNameProblem(workspace, input.path)
+    const nameProblem = newPathNameProblem(workspace, path)
     if (nameProblem) throw new Error(nameProblem)
-    const created = await workspace.createFolder(input.path, { refuseExisting: true })
+    const created = await workspace.createFolder(path, { refuseExisting: true })
     notifyCollectionChanged(state, [created.path])
     return created
   })
-  ipcMain.handle('folder:rename', async (event, input: { path: string; newName: string }) =>
-    renameFolder(renameDoors(stateForSender(event.sender.id)), input.path, input.newName))
-  ipcMain.handle('folder:trash', async (event, input: { path: string }) => {
+  ipcMain.handle('folder:rename', async (event, raw: unknown) => {
+    const input = fileMutationRecord(raw)
+    const path = fileMutationPath(input.path, 'the folder path')
+    const newName = fileMutationName(input.newName, 'the new folder name')
+    return renameFolder(renameDoors(stateForSender(event.sender.id)), path, newName)
+  })
+  ipcMain.handle('folder:trash', async (event, raw: unknown) => {
+    const path = fileMutationPath(fileMutationRecord(raw).path, 'the folder path')
     const state = stateForSender(event.sender.id)
     const workspace = requireWorkspace(state)
-    const trashed = await workspace.moveToTrash(input.path, (absolute) => shell.trashItem(absolute)) // as file:trash
-    notifyDocumentsTrashed(state, [input.path])
-    notifyCollectionChanged(state, [input.path])
+    const trashed = await workspace.moveToTrash(path, (absolute) => shell.trashItem(absolute)) // as file:trash
+    notifyDocumentsTrashed(state, [path])
+    notifyCollectionChanged(state, [path])
     return trashed
   })
 
@@ -3420,9 +3563,8 @@ export function registerIpc(
     state.ambient?.set(snapshot)
   })
 
-  ipcMain.handle('agent:prompt', async (event, input: {
-    text: string; activeFile?: string | null; activeCollectionDir?: string; runOnFolder?: string; paletteSkill?: PaletteSkillTurn
-  }) => {
+  ipcMain.handle('agent:prompt', async (event, raw: unknown) => {
+    const input = parseAgentPromptInput(raw)
     const state = stateForSender(event.sender.id)
     const threads = state.threads
     const target = input.paletteSkill
@@ -3436,9 +3578,9 @@ export function registerIpc(
     // Ask first refuses before naming, digest preparation or dispatch.
     state.threads?.assertMaySend(agent, threadId)
     const activeFile = run ? run.activeFile : input.activeFile
-    const activeCollectionDir = run?.activeCollectionDir ?? collectionDir({ dir: input.activeCollectionDir })
+    const activeCollectionDir = run?.activeCollectionDir ?? input.activeCollectionDir ?? ''
     const folder = run ? run.runOnFolder
-      : input.text === '' && input.runOnFolder !== undefined ? collectionDir({ dir: input.runOnFolder }) : undefined
+      : input.text === '' ? input.runOnFolder : undefined
     const text = run || input.text === '' ? runAsIsInstruction(folder) : input.text
     // The first thing the writer says names the active thread in Recent (B1); failure is cosmetic.
     if (!target) void state.threads?.noteUserText(isRunAsIsInstruction(text) ? '' : text).catch(() => {})
@@ -3458,7 +3600,12 @@ export function registerIpc(
     return state.threads ? state.threads.sendGuarded(agent, target?.threadId ?? state.threads.activeThreadId(), send) : send()
   })
   ipcMain.handle('agent:abort', async (event) => (await requireAgent(stateForSender(event.sender.id))).abort())
-  ipcMain.handle('agent:set-model', async (event, input: { provider: string; modelId: string }) => {
+  ipcMain.handle('agent:set-model', async (event, raw: unknown) => {
+    const request = agentMutationRecord(raw)
+    const input = {
+      provider: agentMutationId(request.provider, 'the model provider'),
+      modelId: agentMutationId(request.modelId, 'the model ID'),
+    }
     const state = stateForSender(event.sender.id)
     if (!state.threads) throw new Error('No active thread.')
     if (state.threads.activeModelChoice()) {
@@ -3498,7 +3645,8 @@ export function registerIpc(
       throw error
     }
   })
-  ipcMain.handle('agent:set-thinking', async (event, level: ThinkingLevel) => {
+  ipcMain.handle('agent:set-thinking', async (event, level: unknown) => {
+    if (!isThinkingLevel(level)) throw invalidAgentRequest('the thinking level')
     const state = stateForSender(event.sender.id)
     if (!state.threads) throw new Error('No active thread.')
     await state.threads.setThinking(level)
@@ -3549,7 +3697,8 @@ export function registerIpc(
     return paths
   })
 
-  ipcMain.handle('suggestions:apply', async (event, id: string) => {
+  ipcMain.handle('suggestions:apply', async (event, raw: unknown) => {
+    const id = agentMutationId(raw, 'the suggestion ID')
     const state = stateForSender(event.sender.id)
     const agent = await requireAgent(state)
     const outcome = await agent.applySuggestion(id)
@@ -3558,20 +3707,27 @@ export function registerIpc(
     if (file?.file.path) notifyCollectionChanged(state, [file.file.path])
     return { outcome: { text: outcome.text, isError: outcome.isError }, workspace: await workspaceState(state), file }
   })
-  ipcMain.handle('suggestions:discard', async (event, id: string) => (await requireAgent(stateForSender(event.sender.id))).discardSuggestion(id))
-  ipcMain.handle('approvals:respond', async (event, input: { id: string; approved: boolean }) => {
+  ipcMain.handle('suggestions:discard', async (event, raw: unknown) => {
+    const id = agentMutationId(raw, 'the suggestion ID')
+    return (await requireAgent(stateForSender(event.sender.id))).discardSuggestion(id)
+  })
+  ipcMain.handle('approvals:respond', async (event, raw: unknown) => {
+    const input = agentMutationRecord(raw)
+    const id = agentMutationId(input.id, 'the approval ID')
+    const { approved } = input
+    if (typeof approved !== 'boolean') throw invalidAgentRequest('the approval decision')
     const state = stateForSender(event.sender.id)
     // Route to the OWNING thread's agent: an approval raised by a background run must be answered
     // where it is pending — resolving through the active agent would leave the owner hanging.
-    const ownerThreadId = state.approvalOwners.get(input.id)
-    state.approvalOwners.delete(input.id)
+    const ownerThreadId = state.approvalOwners.get(id)
+    state.approvalOwners.delete(id)
     const owner = ownerThreadId ? state.threads?.agentFor(ownerThreadId) : null
-    ;(owner ?? await requireAgent(state)).resolveApproval(input.id, input.approved)
+    ;(owner ?? await requireAgent(state)).resolveApproval(id, approved)
   })
 
   // auth:* handlers replaced by @bridle/electron's registerAuthIpc (bridle.auth:* channels) above.
 
-  ipcMain.handle('web:fetch-title', (_event, url: string) => fetchLinkTitle(url))
+  ipcMain.handle('web:fetch-title', (_event, url: unknown) => typeof url === 'string' ? fetchLinkTitle(url) : null)
 
   // Renderer-initiated proceed: the last tab closed, or a guarded close resolved (every dirty buffer
   // flushed). Mark it resolved so the 'close' guard passes it straight through. Saving is automatic
@@ -3680,8 +3836,20 @@ export function registerIpc(
       return listener(event, ...args)
     })
   }
-  settingsWindowOnly('wf-settings-window:git-sync', async (_event,input:any) => { if(!input||typeof input.id!=='string'||!input.value||typeof input.value!=='object')throw new Error('Invalid sync preference.');await changeGitSyncPreference(input.id,input.value);return {ok:true} })
+  settingsWindowOnly('wf-settings-window:git-sync', async (_event, input: unknown) => {
+    const request = !Array.isArray(input) ? input as { id?: unknown; value?: unknown } | null : null
+    const id = request?.id
+    if (typeof id !== 'string' || !/^[a-f0-9]{64}$/.test(id)) throw new Error('Check which vault to change. Open it in WriteFlex and try again.')
+    if (!request?.value || typeof request.value !== 'object' || Array.isArray(request.value)) throw new Error('Check the Git sync setting.')
+    const { enabled, wait } = request.value as { enabled?: unknown; wait?: unknown }
+    if (enabled !== undefined && typeof enabled !== 'boolean') throw new Error('Check whether sync should be on or off.')
+    if (wait !== undefined && wait !== 1 && wait !== 3 && wait !== 10) throw new Error('Choose 1, 3 or 10 minutes.')
+    if (enabled === undefined && wait === undefined) throw new Error('Check the Git sync setting. Choose whether to sync or when to send.')
+    await changeGitSyncPreference(id, { ...(enabled !== undefined ? { enabled } : {}), ...(wait !== undefined ? { wait } : {}) })
+    return { ok: true }
+  })
   settingsWindowOnly('wf-settings-window:git-tools', async (_event, action: unknown) => {
+    if (action !== 'status' && action !== 'install' && action !== 'check') throw new Error('Check the Git tools action and try again.')
     if (action === 'install') installDeveloperTools()
     return { present: action === 'check' ? await recheckGitTools() : await developerToolsPresent() }
   })

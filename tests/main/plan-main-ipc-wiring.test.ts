@@ -5,7 +5,7 @@ import { join } from 'node:path'
 
 const probe = String.raw`
   import { mock } from 'bun:test'
-  import { electronMainStandIn, settingsForIpcTest } from './tests/helpers/electron-main-stand-in.ts'
+  import { electronMainStandIn, registerIpcForTest, settingsForIpcTest } from './tests/helpers/electron-main-stand-in.ts'
   import { mkdir, readFile, writeFile } from 'node:fs/promises'
   import { join } from 'node:path'
 
@@ -51,7 +51,8 @@ const probe = String.raw`
   state.workspace = new Workspace(root)
   state.agentReady = null
 
-  registerIpc(
+  await registerIpcForTest(
+    registerIpc,
     { openFolder: async () => {}, openFile: async () => {}, recents: () => [], openRecent: async () => {} },
     await settingsForIpcTest(root),
     {},

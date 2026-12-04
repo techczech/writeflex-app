@@ -49,6 +49,7 @@ import type { PeopleChange, PeopleResult } from '../shared/sharing-people'
 import { basename, resolve } from 'node:path'
 import { isEligiblePiece, isFileOnDisk, isSharablePiece, piecePath } from './sharing-source-eligibility'
 import { folioDirPath, isFolio } from './sharing-folio'
+import { assertRelativeWorkspacePath } from './workspace'
 import type { SharingPublisher } from './sharing-publisher'
 import { LINK_UNKNOWN, NO_PIECE, type OtherLinks, type PieceSharingView, type ShareKind, type SharingLinkResult } from '../shared/sharing-links'
 import type { ShareListEntry, SharesListView } from '../shared/sharing-shares-list'
@@ -239,6 +240,10 @@ export function registerSharingPieceIpc(ipc: Registrar, publisher: SharingPublis
     return ownLink(senderId, input)?.shareId === link.shareId ? link : null
   }
   const unknownLink = (): SharingLinkResult => ({ ok: false, view: EMPTY, problem: LINK_UNKNOWN })
+  const invalidComments = (): SharingLinkResult => ({
+    ok: false, view: EMPTY,
+    problem: { reason: 'The comments setting was not understood.', fix: 'Check the comments setting and try again.' },
+  })
   const orUnknown = async (result: Promise<SharingLinkResult | null>): Promise<SharingLinkResult> => (await result) ?? unknownLink()
 
   handle('sharing:piece', async (senderId, input) => {
@@ -268,21 +273,30 @@ export function registerSharingPieceIpc(ipc: Registrar, publisher: SharingPublis
   handle('sharing:close', (senderId) => { open.delete(senderId); pendingOpen.delete(senderId); return true })
   handle('sharing:make', async (senderId, input) => {
     const piece = openPiece(senderId)
-    const request = input as { path?: unknown; folio?: unknown; name?: unknown; comments?: unknown; notes?: unknown } | null
+    const noPiece = (): SharingLinkResult => ({ ok: false, view: EMPTY, problem: NO_PIECE })
+    if (!piece || piece.list || piece.manageOnly || !input || typeof input !== 'object' || Array.isArray(input)) return noPiece()
+    const request = input as { path?: unknown; folio?: unknown; name?: unknown; comments?: unknown; notes?: unknown }
     // The piece (or Folio) is main's; what the window sends must name that same one.
-    const named = piece?.kind === 'folio' ? (request?.path === undefined ? folioDirPath(request?.folio) : null) : (request?.folio === undefined ? piecePath(request?.path) : null)
-    // A folder that is no longer a Folio, a file no longer a piece: its links can be turned off, never added to.
-    if (!piece || piece.list || piece.manageOnly || named !== piece.path) return { ok: false, view: EMPTY, problem: NO_PIECE } satisfies SharingLinkResult
+    const named = piece.kind === 'folio' ? (request.path === undefined ? folioDirPath(request.folio) : null) : (request.folio === undefined ? piecePath(request.path) : null)
+    if (named !== piece.path) return noPiece()
+    if (named !== '') {
+      try { assertRelativeWorkspacePath(named) } catch { return noPiece() }
+    }
+    // Existing callers that omit the switch get a link with comments off.
+    if (request.comments !== undefined && typeof request.comments !== 'boolean') return invalidComments()
+    const comments = request.comments === true
+    const name = typeof request.name === 'string' ? request.name : null
+    const notes = comments && request.notes === 'open' ? 'open' : 'private'
     // Opened while its file was missing: a new link only once a writer's piece is back at its path,
     // checked now by the rule the binding would have applied had it been there at open (review round 2
     // of ticket 11, P1): on disk, and a sharable piece where it really lives, links resolved, so a link
     // (symlink) put at the path to a hidden or support file, or out of the Collection, is refused.
     if (piece.notFound) {
-      if (!(await sourceStillThere(piece.root, piece.path, piece.kind))) return { ok: false, view: EMPTY, problem: NO_PIECE } satisfies SharingLinkResult
+      if (!(await sourceStillThere(piece.root, piece.path, piece.kind))) return noPiece()
       // The binding may have changed while the source was read.
-      if (openPiece(senderId) !== piece) return { ok: false, view: EMPTY, problem: NO_PIECE } satisfies SharingLinkResult
+      if (openPiece(senderId) !== piece) return noPiece()
     }
-    return publisher.make(piece.root, piece.path, { name: request?.name, comments: request?.comments, notes: request?.notes }, piece.kind)
+    return publisher.make(piece.root, piece.path, { name, comments, notes }, piece.kind)
   })
   handle('sharing:rename', async (senderId, input) => {
     const link = await actionLink(senderId, input)
@@ -293,12 +307,15 @@ export function registerSharingPieceIpc(ipc: Registrar, publisher: SharingPublis
     return link ? orUnknown(publisher.setNotes(link.shareId, (input as { notes?: unknown }).notes)) : unknownLink()
   })
   handle('sharing:set-comments', async (senderId, input) => {
-    const link = await actionLink(senderId, input)
+    if (!input || typeof input !== 'object' || Array.isArray(input)) return unknownLink()
+    const { shareId, comments } = input as { shareId?: unknown; comments?: unknown }
+    if (typeof shareId !== 'string' || !shareId) return unknownLink()
+    if (typeof comments !== 'boolean') return invalidComments()
+    const link = await actionLink(senderId, { shareId })
     if (!link) return unknownLink()
-    const comments = (input as { comments?: unknown }).comments
     const result = await orUnknown(publisher.setComments(link.shareId, comments))
     // Turn comments off (the Limits panel's third action, or the switch): what was refused so far is seen.
-    if (result.ok && comments !== true) acknowledge(link.shareId)
+    if (result.ok && !comments) acknowledge(link.shareId)
     return result
   })
   handle('sharing:turn-off', (senderId, input) => {

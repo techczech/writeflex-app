@@ -158,7 +158,7 @@ export function announcesFolioDocumentWrite(path: string): boolean {
 }
 
 /** Preserve the normal busy guard. Only actions arriving during an actual linking write are queued. */
-export function createFolioAuthorQueue(): (action: () => Promise<boolean>, linking?: boolean) => Promise<boolean> {
+export function createFolioAuthorQueue(): (action: () => Promise<boolean>, linking?: boolean, onBusy?: () => void) => Promise<boolean> {
   let busy = false
   let linkingWrite = false
   const waiting: Array<() => void> = []
@@ -171,11 +171,14 @@ export function createFolioAuthorQueue(): (action: () => Promise<boolean>, linki
       waiting.shift()?.()
     }
   }
-  return (action, linking = false) => {
+  return (action, linking = false, onBusy) => {
     if (linkingWrite) return new Promise((resolve, reject) => {
       waiting.push(() => { void start(action, linking).then(resolve, reject) })
     })
-    if (busy) return Promise.resolve(false)
+    if (busy) {
+      onBusy?.()
+      return Promise.resolve(false)
+    }
     return start(action, linking)
   }
 }

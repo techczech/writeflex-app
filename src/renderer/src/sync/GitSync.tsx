@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { gitState, heldSentence, largeCheckSentence, leftAtQuitSentence, stopSentences, stopSentence, shortReason, documents, shortPath, type GitView, type GitSyncAction } from '../../../shared/git-sync-view'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
+import { gitState, gitTone, busyHeading, busySentence, offlineSentence, pendingUnknownSentence, nothingWaiting, historyHeading, historyLabel, historySentence, heldCount, heldSummary, heldRowStatus, largeCheckAnnouncement, heldSentence, largeCheckSentence, leftAtQuitSentence, stopSentences, stopSentence, shortReason, documents, unsentNames, shortPath, type GitView, type GitSyncAction } from '../../../shared/git-sync-view'
 import { calendarTime } from '../components/relative-time'
 import type { ReactNode } from 'react'
 import { presentProtection } from '../../../shared/remote-protection'
@@ -10,7 +10,9 @@ export function useGitSync(root: string | null, readDirty: () => string[]) {
   const call = useCallback(async (action: GitSyncAction, value?: unknown) => {
     const captured = current.current.root
     const next = await window.writeflex.gitSync.call({ action, value })
-    if (current.current.root === captured && next?.root === captured) setView(previous => JSON.stringify(previous) === JSON.stringify(next) ? previous : next)
+    if (current.current.root !== captured || next?.root !== captured) return null
+    setView(previous => JSON.stringify(previous) === JSON.stringify(next) ? previous : next)
+    return next
   }, [])
   useEffect(() => {
     setView(null)
@@ -25,16 +27,35 @@ export function useGitSync(root: string | null, readDirty: () => string[]) {
   return { view: view?.root === root ? view : null, call }
 }
 export type GitController = ReturnType<typeof useGitSync>
-const age = (time?: number) => time === undefined ? 'not yet' : calendarTime(time)
+const age = calendarTime
 const source = (name?: string) => !name || name === 'other copy' ? 'another computer' : name
 const needs = (n: number) => `${documents(n)} ${n === 1 ? 'needs' : 'need'} you`
-function Heading({ tone, children }: { tone: string; children: ReactNode }) {
-  return <h2 className="sync-heading"><i className={`sync-dot ${tone}`} aria-hidden="true" />{children}</h2>
+function Heading({ tone, children, id }: { tone: string; children: ReactNode; id?: string }) {
+  return <h2 id={id} className="sync-heading"><i className={`sync-dot ${tone}`} aria-hidden="true" />{children}</h2>
+}
+function KeptPair({ pair, first, open, dismiss }: {
+  pair: GitView['result']['pairs'][number]; first: boolean; open: (path: string) => void; dismiss: () => void
+}) {
+  const beside = folder(pair.local) === folder(pair.other)
+  const local = beside ? fileName(pair.local) : pair.local
+  const other = beside ? fileName(pair.other) : pair.other
+  const from = source(pair.from)
+  const version = from === 'another computer' ? 'The version from another computer' : 'The ' + from + ' version'
+  return <article>
+    <p><strong title={pair.local}>{local}</strong> was changed here and on {from}. Yours is still <span title={pair.local}>{local}</span>. {version} is saved {beside ? 'beside it as' : 'as'} <strong title={pair.other}>{other}</strong>. Nothing was merged.</p>
+    <div className="git-actions">
+      <button className={first ? 'btn primary' : 'btn'} onClick={() => { open(pair.local); open(pair.other) }}>Open both</button>
+      <button className="btn" onClick={dismiss}>I have dealt with this</button>
+    </div>
+    <p className="git-history-notice">Both files stay in the vault until you remove one.</p>
+  </article>
 }
 function Rows({ rows }: { rows: Array<[string, string]> }) {
   return <dl className="sync-list git-rows">{rows.map(([name, value]) => <div className="trow" key={name}><dt>{name} </dt><dd>{value}</dd></div>)}</dl>
 }
-const routeOf = (v: GitView) => ({ enabled: v.result.enabled, state: v.result.enabled ? (gitState(v)===6 ? 5 : gitState(v)) : null, lastSentAt: v.result.lastSentAt, busy: v.busy })
+const fileName = (path: string) => path.slice(path.lastIndexOf('/') + 1)
+const folder = (path: string) => path.slice(0, Math.max(0, path.lastIndexOf('/')))
+const routeOf = (v: GitView) => ({ enabled: v.result.enabled, state: v.result.enabled ? gitState(v) : null, lastSentAt: v.result.lastSentAt, busy: v.busy, held: v.result.held?.length, offline: v.result.reason?.code === 'network-unavailable', pendingUnknown: v.result.pendingUnknown })
 /** Issue 257: the remote copy of this folder, from the backup tool's records and WriteFlex sync's sends; never from a save. */
 export function ProtectionSection({ view }: { view: GitView }) {
   const p = presentProtection(view.protection, routeOf(view), Date.now(), view.protection?.tool ?? view.backupTool)
@@ -54,9 +75,21 @@ export function ProtectionMark({ view, onOpen }: { view: GitView; onOpen: () => 
 export function GitMark({ controller, onOpen }: { controller: GitController; onOpen: () => void }) {
   const v = controller.view
   if (!v?.result.enabled) return null
-  const state = gitState(v), r = v.result, tone = state === 4 ? 'red' : state === 5 || state === 6 ? 'amber' : v.busy || state === 3 ? 'blue' : 'green'
-  const label = state === 4 ? `Sync stopped: ${shortReason[r.reason!.code]}` : state === 5 ? `${r.pairs.length} ${r.pairs.length === 1 ? 'needs' : 'need'} you` : state === 6 ? `${r.held!.length} held back` : v.busy ? 'Updating…' : state === 3 ? `${r.pending.length} to send` : 'Up to date'
-  const detail = state === 4 ? `Sync stopped: ${stopSentence(r.reason!)}` : state === 6 ? r.held!.map(file=>heldSentence(file,!r.reason)).join(' ') : v.leftAtQuit ? leftAtQuitSentence[v.leftAtQuit] : state === 2 ? `${documents(r.incoming.length)} updated from ${source(r.lastReceived?.from)}` : label
+  const state = gitState(v), r = v.result, tone = gitTone(state, v.busy)
+  const label = state === 4 ? 'Sync stopped: ' + shortReason[r.reason!.code]
+    : state === 5 ? r.pairs.length + (r.pairs.length === 1 ? ' needs you' : ' need you')
+    : state === 6 ? r.held!.length + ' held back'
+    : state === 7 ? 'Offline'
+    : state === 8 && r.pending.length ? r.pending.length + ' to send'
+    : state === 8 ? busyHeading
+    : state === 9 ? historyLabel
+    : v.busy ? 'Updating…'
+    : state === 3 ? r.pending.length + ' to send' : 'Up to date'
+  const detail = state === 4 ? 'Sync stopped: ' + stopSentence(r.reason!)
+    : state === 6 ? heldSummary(r.held!.length, r.reason?.code === 'network-unavailable')
+    : state === 7 || state === 8 || state === 9 ? label
+    : v.leftAtQuit ? leftAtQuitSentence[v.leftAtQuit]
+    : state === 2 ? documents(r.incoming.length) + ' updated from ' + source(r.lastReceived?.from) : label
   return <button className={`git-sync-mark ${tone}`} aria-label={detail} title={detail} onClick={onOpen}><i aria-hidden="true" /><strong>{label}</strong><span className="sync-announcement" role="status" aria-live="polite">{detail}</span></button>
 }
 /** Shown instead of anything that would run Git: on a Mac without the tools, `/usr/bin/git` opens Apple's installer. */
@@ -65,6 +98,17 @@ export function MissingTools({ call }: { call: (action: 'install-tools' | 'check
 }
 export function GitPanel({ controller, open, modifiedAt = {} }: { controller: GitController; open: (path: string) => void; modifiedAt?: Record<string, number> }) {
   const [change, setChange] = useState(false), v = controller.view
+  const [confirmRoot, setConfirmRoot] = useState<string>()
+  const [turnOffProblem, setTurnOffProblem] = useState<string>()
+  const [turningOff, setTurningOff] = useState(false)
+  const sendThenOff = useRef<HTMLButtonElement>(null)
+  const turnOff = useRef<HTMLButtonElement>(null)
+  const turnOffHeading = useId()
+  const confirming = Boolean(v?.result.enabled && confirmRoot === v.root)
+  useEffect(() => {
+    if (confirming && !turningOff) sendThenOff.current?.focus()
+  }, [confirming, turningOff])
+
   if (!v) return null
   const r = v.result, call = controller.call, state = gitState(v)
   const location = r.location ?? (v.discovery.state === 'ready' ? v.discovery : undefined)
@@ -72,26 +116,95 @@ export function GitPanel({ controller, open, modifiedAt = {} }: { controller: Gi
   const destination = localRemote ? shortPath(localRemote) : location ? `${location.host} repository ${location.repository} (Git)` : 'previously connected repository (Git)'
   const edited = (path: string) => { const time = modifiedAt[path] ?? v.edits?.[path]; return time === undefined ? 'edit time not known' : `edited ${age(time)}` }
   const button = (label: string, action: GitSyncAction, primary = true) => <button className={`btn${primary ? ' primary' : ''}`} disabled={v.busy && action !== 'disable'} onClick={() => void call(action)}>{label}</button>
-  if (v.discovery.state === 'tools-missing') return <section className="sync-panel git-panel" aria-label="Vault sync"><ProtectionSection view={v} /><Heading tone="blue">Sync this vault</Heading><MissingTools call={call} />{v.paused && <p>Sync is switched on for this vault and is paused until then. Nothing is sent or received. <button className="git-link" onClick={() => void call('disable')}>Turn sync off</button></p>}</section>
+  const finishTurnOff = async (action: 'disable' | 'disable-keep' | 'send-and-disable') => {
+    setTurningOff(true)
+    setTurnOffProblem(undefined)
+    try {
+      const next = await call(action)
+      if (!next) return
+      if (next.result.enabled) {
+        setTurnOffProblem(next.turnOffProblem)
+        setConfirmRoot(next.root)
+      } else {
+        setConfirmRoot(undefined)
+        setChange(false)
+      }
+    } catch {
+      setConfirmRoot(v.root)
+      setTurnOffProblem(stopSentences['operation-failed'])
+    } finally { setTurningOff(false) }
+  }
+  const kept = v.unsentAtDisable
+  const keptNames = kept ? unsentNames([...kept.documents, ...(kept.history ? ['version history'] : []), ...kept.held]) : ''
+  const keptNotice = keptNames && <p className="git-history-notice">Not sent before sync was turned off: <strong>{keptNames}</strong>.</p>
+  if (v.experimentalOff && v.restartPending === 'on') return <section className="sync-panel git-panel" aria-label="Vault sync">
+    <ProtectionSection view={v} />
+    <Heading tone="blue">Sync starts after a restart</Heading>
+    <p>Vault sync with Git is switched on and starts the next time WriteFlex opens. Quit and reopen WriteFlex, then come back here to turn sync on for this vault.</p>
+  </section>
+  if (v.discovery.state === 'tools-missing') return <section className="sync-panel git-panel" aria-label="Vault sync"><ProtectionSection view={v} /><Heading tone="blue">Sync this vault</Heading><MissingTools call={call} />{keptNotice}{v.paused && <p>Sync is switched on for this vault and is paused until then. Nothing is sent or received. <button className="git-link" onClick={() => void call('disable')}>Turn sync off</button></p>}</section>
   // Vault sync with Git switched off at launch: the remote copy (issue 257), what a save means, and one plain line when
   // this vault has been part of sync. Nothing here offers to turn sync on or runs it.
   if (v.experimentalOff) return <section className="sync-panel git-panel" aria-label="Vault sync"><ProtectionSection view={v} /><p>WriteFlex sync is off for this vault. WriteFlex saves your writing on this Mac only and sends nothing anywhere.</p>{v.syncMarker && <p>Vault sync with Git is switched off (experimental).</p>}</section>
-  if (!r.enabled) return <section className="sync-panel git-panel" aria-label="Vault sync"><ProtectionSection view={v} /><Heading tone="blue">Sync this vault</Heading>{r.warnings.filter(w=>w.message.includes("while sync is off")).map(w=><p className="git-history-notice" key={w.path}>{w.message}</p>)}{r.reason ? <p>{stopSentence(r.reason)}</p> : v.discovery.state === 'ready' ? <><p>WriteFlex sync is off for this vault. WriteFlex saves your writing on this Mac only and sends nothing anywhere.</p><p>Turn it on and WriteFlex sends this folder&rsquo;s changes to <span title={localRemote}>{localRemote ? shortPath(localRemote) : `${v.discovery.host} repository ${v.discovery.repository}`}</span>, branch {v.discovery.branch}: it checks when you open the vault, sends three minutes after your last save, and sends when you quit.</p>{button('Turn on sync for this vault', 'enable')}</> : <p>{v.discovery.state === 'unsupported' ? stopSentences.unsupported : v.discovery.state === 'detached' ? 'Choose a branch for this folder with Git before turning on sync.' : v.discovery.state === 'operation-in-progress' ? 'Another update is unfinished in this folder. Finish it with Git before turning on sync.' : v.discovery.state === 'no-remote' ? 'This folder has no place to send changes. Connect it to a repository with Git before turning on sync.' : v.discovery.state === 'ambiguous-remote' ? 'This folder has more than one possible place to send changes. Choose one with Git before turning on sync.' : 'This folder cannot be safely updated here. Check its location and arrangement with Git.'}</p>}</section>
+  if (!r.enabled) return <section className="sync-panel git-panel" aria-label="Vault sync"><ProtectionSection view={v} /><Heading tone="blue">Sync this vault</Heading>{r.warnings.filter(w=>w.message.includes("while sync is off")).map(w=><p className="git-history-notice" key={w.path}>{w.message}</p>)}{r.reason ? <p>{stopSentence(r.reason)}</p> : v.discovery.state === 'ready' ? <><p>WriteFlex sync is off for this vault. WriteFlex saves your writing on this Mac only and sends nothing anywhere.</p><p>Turn it on and WriteFlex sends this folder&rsquo;s changes to <span title={localRemote}>{localRemote ? shortPath(localRemote) : `${v.discovery.host} repository ${v.discovery.repository}`}</span>, branch {v.discovery.branch}: it checks when you open the vault, sends three minutes after your last save, and sends when you quit.</p></> : <p>{v.discovery.state === 'unsupported' ? stopSentences.unsupported : v.discovery.state === 'detached' ? 'Choose a branch for this folder with Git before turning on sync.' : v.discovery.state === 'operation-in-progress' ? 'Another update is unfinished in this folder. Finish it with Git before turning on sync.' : v.discovery.state === 'no-remote' ? 'This folder has no place to send changes. Connect it to a repository with Git before turning on sync.' : v.discovery.state === 'ambiguous-remote' ? 'This folder has more than one possible place to send changes. Choose one with Git before turning on sync.' : 'This folder cannot be safely updated here. Check its location and arrangement with Git.'}</p>}{keptNotice}{!r.reason && v.discovery.state === 'ready' && button('Turn on sync for this vault', 'enable')}</section>
   const waiting = r.pending.length > 0 || r.internalPending.length > 0
+  const offline = r.reason?.code === 'network-unavailable'
+  const historyOnly = !r.pendingUnknown && r.pending.length === 0 && r.internalPending.length > 0
+  const held = r.held ?? []
+  const checks = new Map(r.largeChecks?.map(check => [check.path, check]))
+  const cleared = r.largeChecks?.filter(check => check.state === 'unchanged' && !held.some(file => file.path === check.path)) ?? []
+  const holdRows = [
+    ...held.map(file => ({ path: file.path, status: checks.get(file.path)?.state ?? file.state, cause: file.cause, title: heldSentence(file, !r.reason) })),
+    ...cleared.map(check => ({ path: check.path, status: check.state, cause: undefined, title: largeCheckSentence(check) })),
+  ]
+  const lastSent = r.lastSentAt === undefined ? '' : 'Last sent ' + age(r.lastSentAt) + '.'
+  const destinationName = localRemote ? shortPath(localRemote) : location ? location.host + ' repository ' + location.repository : 'the connected repository'
   return <section className="sync-panel git-panel" aria-label="Vault sync" aria-busy={v.busy}>
-    <div role="status" aria-live="polite" className="sync-announcement">{state === 4 ? 'Sync has stopped' : state === 5 ? needs(r.pairs.length) : state === 3 ? `${documents(r.pending.length)} waiting to be sent` : state === 6 ? 'Large files are held back' : state === 2 ? `${documents(r.incoming.length)} updated from ${source(r.lastReceived?.from)}` : 'Up to date'}</div>
-    {state === 1 && <section className="git-state"><Heading tone="green">Up to date</Heading><p>Everything here is also {localRemote ? `in ${shortPath(localRemote)}` : `on ${location?.host}`}. Last sent {age(r.lastSentAt)}.</p><Rows rows={[
+    <div role="status" aria-live="polite" className="sync-announcement">{state === 4 ? 'Sync has stopped' : state === 5 ? needs(r.pairs.length) : state === 3 ? `${documents(r.pending.length)} waiting to be sent` : state === 6 ? heldSummary(held.length, offline) : state === 7 ? 'Offline' : state === 8 ? busyHeading : state === 9 ? historyLabel : state === 2 ? `${documents(r.incoming.length)} updated from ${source(r.lastReceived?.from)}` : 'Up to date'}</div>
+    {state === 1 && <section className="git-state"><Heading tone="green">Up to date</Heading><p title={localRemote}>Everything here is also in {destinationName}.{lastSent && ' ' + lastSent}</p><Rows rows={[
       ['This Mac:', r.computerName], ['Last change from elsewhere:', r.lastReceived ? `${source(r.lastReceived.from)}, ${age(r.lastReceived.at)}` : 'None yet'],
     ]} />{button('Sync now', 'fetch', false)}</section>}
-    {state === 4 && <section className="git-state"><Heading tone="red">Sync has stopped</Heading><p>{stopSentence(r.reason!)}</p><p>{r.lastSentAt === undefined ? 'Nothing has been sent yet.' : `Nothing has been sent since ${age(r.lastSentAt)}.`} Your writing is saved on this Mac only.</p>{r.pending.length > 0 && <Rows rows={[[ 'Waiting to be sent:', documents(r.pending.length) ]]} />}{button('Try now', 'send')}</section>}
-    {!!r.pairs.length && <section className="git-state"><Heading tone="amber">{needs(r.pairs.length)}</Heading>{r.pairs.map((pair, i) => <article key={pair.id}><p>{pair.local} was changed here and on {source(pair.from)}. Both versions are kept. Nothing was merged for you.</p><div className="git-actions"><button className={`btn${i === 0 ? ' primary' : ''}`} onClick={() => { open(pair.local); open(pair.other) }}>Open both</button><button className="btn" onClick={() => void call('done', pair.id)}>Done</button></div></article>)}{state === 5 && !r.reason && !waiting && !r.held?.length && <p>Everything else is up to date.</p>}</section>}
-    {(r.pending.length > 0 || state === 3) && <section className="git-state"><Heading tone="blue">{documents(r.pending.length)} waiting to be sent</Heading><p>WriteFlex sends {v.wait} minute{v.wait === 1 ? '' : 's'} after you stop typing, and when you quit.</p>{r.reason?.code === 'network-unavailable' && state !== 4 && <p>Will send when you are back online.</p>}<Rows rows={r.pending.map(d => [d.path, edited(d.path)])} />{button('Send now', 'send')}</section>}
-    {!!r.held?.length && <section className="git-state"><Heading tone="amber">Large files held back</Heading>{r.held.map(file=><p key={file.path}>{heldSentence(file,!r.reason)}</p>)}{button('Check large files now','check-large-files',false)}</section>}
-    {r.largeChecks?.map(check=><p key={check.path} role="status">{largeCheckSentence(check)}</p>)}
-    {!!r.incoming.length && <section className="git-state"><Heading tone="green">{documents(r.incoming.length)} updated from {source(r.lastReceived?.from)}</Heading><p>Brought in {age(r.lastReceived?.at)}.</p><Rows rows={r.incoming.map(d => [d.path, d.kind === 'new' ? 'new' : d.kind === 'removed' ? 'removed' : 'changed'])} /><button className="btn primary" disabled={!r.incoming.some(d => d.kind !== 'removed')} title={r.incoming.every(d => d.kind === 'removed') ? 'These documents were removed. Their names are listed above.' : undefined} onClick={() => { const d = r.incoming.find(d => d.kind !== 'removed'); if (d) open(d.path) }}>Show what changed</button><p>Nothing of yours was overwritten.</p></section>}
+    {state === 4 && <section className="git-state"><Heading tone="red">Sync has stopped</Heading><p>{stopSentence(r.reason!)}</p><p>{lastSent && lastSent + ' '}{r.pendingUnknown ? pendingUnknownSentence : r.pending.length ? 'Your writing is saved on this Mac only.' : historyOnly ? 'Version history is waiting to be sent.' : nothingWaiting}</p>{r.pending.length > 0 && <Rows rows={[[ 'Waiting to be sent:', documents(r.pending.length) ]]} />}{button('Try now', 'send')}</section>}
+    {state === 7 && <section className="git-state"><Heading tone="grey">Offline</Heading><p>{r.pendingUnknown ? pendingUnknownSentence : r.lastSentAt === undefined ? nothingWaiting : 'Everything here was sent ' + age(r.lastSentAt) + '.'} {offlineSentence}</p>{button('Check now', 'fetch', false)}</section>}
+    {state === 8 && <section className="git-state"><Heading tone="blue">{busyHeading}</Heading><p>{busySentence(v.nextBusyRetryAt)}</p>{r.pending.length > 0 && <Rows rows={r.pending.map(d => [d.path, edited(d.path)])} />}{button('Try now', 'send', false)}</section>}
+    {!!r.pairs.length && <section className="git-state"><Heading tone="amber">{needs(r.pairs.length)}</Heading>{r.pairs.map((pair, i) => <KeptPair key={pair.id} pair={pair} first={i === 0} open={open} dismiss={() => void call('done', pair.id)} />)}{offline && <p>Offline. {offlineSentence}</p>}{state === 5 && !r.reason && !r.pendingUnknown && !waiting && !r.held?.length && <p>Everything else is up to date.</p>}</section>}
+    {historyOnly && <section className="git-state"><Heading tone="blue">{historyHeading}</Heading><p>{historySentence}</p>{r.reason?.code === 'network-unavailable' && state !== 4 && <p>Will send when you are back online.</p>}{button('Send now', 'send', false)}</section>}
+    {r.pending.length > 0 && state !== 8 && <section className="git-state"><Heading tone="blue">{documents(r.pending.length)} waiting to be sent</Heading><p>WriteFlex sends {v.wait} minute{v.wait === 1 ? '' : 's'} after you stop typing, and when you quit.</p>{r.reason?.code === 'network-unavailable' && state !== 4 && <p>Will send when you are back online.</p>}<Rows rows={r.pending.map(d => [d.path, edited(d.path)])} />{button('Send now', 'send')}</section>}
+    {holdRows.length > 0 && <section className="git-state">
+      <Heading tone="amber">{heldCount(held.length)}</Heading>
+      <p>{offline ? 'Offline. ' + offlineSentence : 'WriteFlex leaves large files alone and sends the rest of your writing as usual.'}</p>
+      <dl className="sync-list git-rows git-held-rows">{holdRows.map(row => <div className="trow" key={row.path} title={row.title}>
+        <dt><strong>{fileName(row.path)}</strong><small>{folder(row.path) || fileName(v.root)}</small></dt><dd>{heldRowStatus(row.status, row.cause)}</dd>
+      </div>)}</dl>
+      {held.length > 0 && button('Check large files now', 'check-large-files', false)}
+    </section>}
+    <div role="status" aria-live="polite" className="sync-announcement">{r.largeChecks && largeCheckAnnouncement(r.largeChecks)}</div>
+    {r.pendingUnknown && state !== 4 && state !== 7 && <p className="git-history-notice" role="status">{pendingUnknownSentence}</p>}
+    {!!r.incoming.length && <section className="git-state"><Heading tone="green">{documents(r.incoming.length)} updated from {source(r.lastReceived?.from)}</Heading>{r.lastReceived && <p>Brought in {age(r.lastReceived.at)}.</p>}<Rows rows={r.incoming.map(d => [d.path, d.kind === 'new' ? 'new' : d.kind === 'removed' ? 'removed' : 'changed'])} /><button className="btn primary" disabled={!r.incoming.some(d => d.kind !== 'removed')} title={r.incoming.every(d => d.kind === 'removed') ? 'These documents were removed. Their names are listed above.' : undefined} onClick={() => { const d = r.incoming.find(d => d.kind !== 'removed'); if (d) open(d.path) }}>Show what changed</button><p>Nothing of yours was overwritten.</p></section>}
     {v.leftAtQuit && <p className="git-history-notice" role="status" aria-live="polite">{leftAtQuitSentence[v.leftAtQuit]}</p>}
     {[...new Set(r.warnings.filter(w => w.code === 'history-kept').map(w => w.message))].map(message => <p className="git-history-notice" role="status" aria-live="polite" key={message}>{message}</p>)}
     <ProtectionSection view={v} />
-    <footer><p title={localRemote}>Kept in: {destination}</p><p>Sends automatically · <button className="git-link" onClick={() => setChange(!change)}>Change</button></p>{change && <><label>Send after <select value={v.wait} onChange={e => void call('wait', Number(e.target.value))}>{[1,3,10].map(n => <option key={n} value={n}>{n} minute{n === 1 ? '' : 's'}</option>)}</select></label>{button('Turn sync off', 'disable', false)}</>}</footer>
+    {v.restartPending === 'off' && <p className="git-history-notice">Vault sync with Git is switched off in Settings and stops the next time WriteFlex opens.</p>}
+    <footer>
+      <p title={localRemote}>Kept in: {destination}</p>
+      {confirming ? <div role="group" aria-labelledby={turnOffHeading}>
+        <Heading id={turnOffHeading} tone="amber">Turn sync off?</Heading>
+        {r.pending.length > 0 && <p>{documents(r.pending.length)} {r.pending.length === 1 ? 'has' : 'have'} not been sent: <strong>{unsentNames(r.pending.map(d => d.path))}</strong>. If sync is turned off now {r.pending.length === 1 ? 'it stays' : 'they stay'} on this Mac only.</p>}
+        {r.internalPending.length > 0 && <p>Version history has not been sent.</p>}
+        {held.length > 0 && <p>{held.length} {held.length === 1 ? 'large file is held back and stays' : 'large files are held back and stay'} on this Mac.</p>}
+        {turnOffProblem ? <p role="alert">{turnOffProblem}</p> : r.pendingUnknown && <p>{pendingUnknownSentence}</p>}
+        <div className="git-actions">
+          <button ref={sendThenOff} className="btn primary" disabled={turningOff} onClick={() => void finishTurnOff('send-and-disable')}>Send, then turn off</button>
+          <button className="btn" disabled={turningOff || v.busy} onClick={() => void finishTurnOff('disable-keep')}>Turn off, keep them on this Mac</button>
+          <button className="btn" disabled={turningOff} onClick={() => { setConfirmRoot(undefined); setTurnOffProblem(undefined); requestAnimationFrame(() => turnOff.current?.focus()) }}>Keep sync on</button>
+        </div>
+      </div> : <>
+        <p>Sends automatically · <button className="git-link" onClick={() => setChange(!change)}>Change</button></p>
+        {change && <>
+          <label>Send after <select value={v.wait} onChange={e => void call('wait', Number(e.target.value))}>{[1,3,10].map(n => <option key={n} value={n}>{n} minute{n === 1 ? '' : 's'}</option>)}</select></label>
+          <button ref={turnOff} className="btn" disabled={turningOff} onClick={() => void finishTurnOff('disable')}>Turn sync off</button>
+        </>}
+      </>}
+    </footer>
   </section>
 }

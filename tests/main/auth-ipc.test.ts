@@ -1,5 +1,5 @@
 import { AuthKeySlots } from '../../src/main/key-slots'
-import { test, expect } from 'bun:test'
+import { test, expect, mock } from 'bun:test'
 import { BridleAuth } from '@bridle/core'
 import { AUTH_CHANNELS, type AuthUiEvent } from '@bridle/electron'
 import { registerWriteFlexAuth, WRITEFLEX_AUTH_PROVIDERS } from '../../src/main/auth'
@@ -93,4 +93,64 @@ test('successful broker login and logout refresh the Settings account status wit
   expect(statuses.at(-1)).toEqual(expect.arrayContaining([expect.objectContaining({ id: 'accounts.chatgpt', status: 'missing' })]))
   expect(JSON.stringify(statuses)).not.toContain('test-login-result')
   registration.dispose()
+})
+
+test('malformed sign-in, key and sign-out fields do not reach the credential operations', async () => {
+  const auth = BridleAuth.inMemory()
+  const login = mock(async () => {})
+  const setApiKey = mock(() => {})
+  const logout = mock(() => {})
+  auth.login = login
+  auth.setApiKey = setApiKey
+  auth.logout = logout
+  const handlers = new Map<string, (event: unknown, input: unknown) => unknown>()
+  const { dispose } = registerWriteFlexAuth({
+    handle: (channel, handler) => { handlers.set(channel, handler) },
+    removeHandler: (channel) => { handlers.delete(channel) },
+  }, auth, { openExternal: () => {}, emit: () => {} })
+  const invoke = async (channel: string, input: unknown) => handlers.get(channel)!({}, input)
+  try {
+    const bad = [
+      [AUTH_CHANNELS.login, { providerId: 42 }, login],
+      [AUTH_CHANNELS.setApiKey, { providerId: 42, key: 'fixture-key' }, setApiKey],
+      [AUTH_CHANNELS.logout, { id: 'zai' }, logout],
+    ] as const
+    const observed = await Promise.all(bad.map(async ([channel, input, operation]) => {
+      const error = await invoke(channel, input).then(() => undefined, caught => caught.message as string)
+      return { channel, error, calls: operation.mock.calls }
+    }))
+    expect(observed).toEqual(bad.map(([channel]) => ({ channel, error: expect.stringContaining('Check the account provider'), calls: [] })))
+    await invoke(AUTH_CHANNELS.login, { providerId: 'openai-codex', method: 42 })
+    expect(login).toHaveBeenCalledTimes(1)
+    await expect(invoke(AUTH_CHANNELS.setApiKey, { providerId: 'zai', key: 42 })).rejects.toThrow('Check the API key')
+    expect(setApiKey).not.toHaveBeenCalled()
+  } finally { dispose() }
+})
+
+test('a non-text authentication reply leaves the pending sign-in prompt available', async () => {
+  const events: AuthUiEvent[] = []
+  const auth = BridleAuth.inMemory()
+  let answer: unknown
+  auth.login = async (_id, callbacks) => {
+    answer = await callbacks.onPrompt({ message: 'Enter the code' })
+  }
+  const handlers = new Map<string, (event: unknown, input: unknown) => unknown>()
+  const prompt = registerWriteFlexAuth({
+    handle: (channel, handler) => { handlers.set(channel, handler) },
+    removeHandler: (channel) => { handlers.delete(channel) },
+  }, auth, { openExternal: () => {}, emit: event => events.push(event) })
+  const invoke = async (channel: string, input: unknown) => handlers.get(channel)!({}, input)
+  try {
+    const login = invoke(AUTH_CHANNELS.login, { providerId: 'openai-codex' })
+    const event = events.find(event => event.kind === 'input-request')
+    expect(event).toBeDefined()
+    const requestId = event!.requestId
+    const error = await invoke(AUTH_CHANNELS.respond, { requestId, value: 42 }).then(() => undefined, caught => caught.message as string)
+    const accepted = await invoke(AUTH_CHANNELS.respond, { requestId, value: 'fixture-code' })
+    await login
+    expect({ error, accepted, answer }).toEqual({ error: expect.stringContaining('Check the sign-in reply'), accepted: true, answer: 'fixture-code' })
+  } finally {
+    prompt.broker.cancel()
+    prompt.dispose()
+  }
 })

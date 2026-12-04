@@ -199,7 +199,7 @@ const b64 = (text: string): string => Buffer.from(text).toString('base64')
 test('every path in an intent is judged before undo acts: a planted intent cannot write, move or restore outside document paths', async () => {
   await fx.write('outside-target.md', 'mine\n')
   const cases: unknown[][] = [
-    [{ file: { path: '.writeflex/changes.jsonl', before: b64('forged\n'), wrote: sha('{"change":"fixture"}\n') } }],
+    [{ file: { path: '.writeflex/changes.jsonl', before: b64('forged\n'), wrote: sha('\n') } }],
     [{ file: { path: '../escape.md', before: b64('x'), wrote: sha('x') } }],
     [{ file: { path: 'talks/picture.png', before: b64('x'), wrote: sha('x') } }],
     [{ move: { from: 'notes.md', to: '.bridle/notes.md', kind: 'file' } }],

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { registerPlanIpcHandlers, type PlanIpcHandler } from '../../src/main/plan-ipc'
 import { readPlan } from '../../src/main/plan'
-import { MANIFEST_NAME } from '../../src/main/folio'
+import { indexNotePath, MANIFEST_NAME } from '../../src/main/folio'
 import { Workspace } from '../../src/main/workspace'
 import { roomStateKey } from '../../src/main/folio-room'
 import { mixedFolio } from '../fixtures/folio-room/folio-room-fixtures'
@@ -279,6 +279,31 @@ test('folio:move-piece, folio:add-pieces and folio:remove-added run the real wri
   // The Undo checkpoints both documents before it writes them back, as every Plan write does.
   expect(api.checkpoints.slice(checkpoints).map((item) => item.path).sort()).toEqual(['report/_report-structure.json', 'report/_report_INDEX.md'])
   expect(api.collectionChanges.at(-1)).toContain('report/_report-structure.json')
+})
+
+test('the Folio Add All request appends Snippets after the separate Add of Glossary', async () => {
+  const chapters = ['Alpha', 'Beta', 'Gamma', 'Delta']
+  const paths = (names: string[]) => names.map(name => `guide/${name}.md`)
+  const manifest = `guide/${MANIFEST_NAME}`
+  const index = 'guide/_guide_INDEX.md'
+  await write(manifest, JSON.stringify({
+    schema_version: 1, content_root: '', files: chapters.map(name => ({ path: `${name}.md` })),
+  }))
+  await write(index, `# Guide\n\n## Running order\n\n${chapters.map(name => `- [[${name}]]\n`).join('')}`)
+  for (const name of [...chapters, 'Glossary', 'Snippets', '_hidden']) await write(`guide/${name}.md`, `# ${name}\n`)
+
+  const api = harness()
+  const afterAdd = [...chapters, 'Glossary']
+  expect(await api.invoke('folio:add-pieces', {
+    dir: 'guide', paths: ['guide/Glossary.md'], expected: paths(chapters),
+  })).toMatchObject({ ok: true, order: paths(afterAdd) })
+  expect(await api.invoke('folio:add-pieces', {
+    dir: 'guide', paths: ['guide/Snippets.md'], expected: paths(afterAdd),
+  })).toMatchObject({ ok: true, order: paths([...afterAdd, 'Snippets']) })
+  expect(JSON.parse(await read(manifest)).files.map((file: { path: string }) => file.path)).toEqual(
+    [...afterAdd, 'Snippets'].map(name => `${name}.md`),
+  )
+  expect(await read(index)).toContain('- [[./Glossary.md|Glossary]]\n- [[./Snippets.md|Snippets]]')
 })
 
 test('a refused folio change publishes nothing and checkpoints nothing', async () => {
@@ -804,4 +829,51 @@ test('forward section role IPC writes through the pinned Folio workspace', async
   await harness().invoke('plan:set-part-role', { dir: 'report', index: 0, role: 'section-page', expected: plan.parts[0] })
   expect(pins).toHaveLength(1)
   expect(pins[0]).toMatchObject({ real: join(await import('node:fs/promises').then(fs => fs.realpath(root)), 'report') })
+})
+
+test('a malformed force option keeps the default after a completed Folio link attempt', async () => {
+  const index = 'report/_report_INDEX.md'
+  await write(index, '## Running order\n- [[Opening]]\n')
+  await write('report/a.md', '# Opening\n')
+  const api = harness()
+  await api.invoke('plan:open', { dir: 'report', root })
+
+  const later = '## Running order\n- [[Second]]\n'
+  await write(index, later)
+  await write('report/b.md', '# Second\n')
+  const request = { dir: 'report', root, force: 'false' }
+  const qualifies = await api.invoke('plan:identity-check', request)
+  const opened = await api.invoke('plan:open', request)
+  expect({ qualifies, opened, text: await read(index) }).toEqual({
+    qualifies: false, opened: { changed: false }, text: later,
+  })
+  expect(await api.invoke('plan:identity-check', { ...request, force: true })).toBe(true)
+  expect(await api.invoke('plan:open', { ...request, force: true })).toMatchObject({ changed: true })
+})
+
+test('a malformed map Undo token cannot turn into a map edit', async () => {
+  await mixedFolio(root)
+  const path = 'mixed/_mixed_MAP.canvas'
+  const before = '{"nodes":[],"edges":[]}\n'
+  await write(path, before)
+  const api = harness()
+  const node = { id: 'n1', type: 'text', text: 'Idea', x: 0, y: 0, width: 200, height: 60 }
+  const input = { dir: 'mixed', stateKey: roomStateKey(ws, 'mixed'), session: 's', token: 42, ops: [{ kind: 'addNode', node }] }
+  const result = await api.invoke('plan:room-map', input).catch(caught => caught.message as string)
+  expect({ result, text: await read(path), changes: api.collectionChanges }).toEqual({
+    result: expect.stringContaining('Check the map Undo'), text: before, changes: [],
+  })
+})
+
+test('a malformed Folio target does not write the heading choice into the root Folio', async () => {
+  const words = 'Words with no heading.\n'
+  await write(indexNotePath(ws, ''), '## Running order\n- [[Opening]]\n')
+  await write('opening.md', words)
+  const api = harness()
+  const result = await api.invoke('plan:set-heading-mode', { dir: null, path: 'opening.md', mode: 'none' }).catch(caught => caught.message as string)
+  expect({ result, text: await read('opening.md'), checkpoints: api.checkpoints }).toEqual({
+    result: expect.stringContaining('Check the Folio folder'), text: words, checkpoints: [],
+  })
+  await api.invoke('plan:set-heading-mode', { dir: '', path: 'opening.md', mode: 'none', locate: 42 })
+  expect(await read('opening.md')).toContain('heading: none')
 })

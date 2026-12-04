@@ -37,7 +37,7 @@ import type { DocRef } from '@app-patterns/vault-sync'
 import { connectReceipts, type ConnectReceiptsOptions } from '@app-patterns/vault-sync/helper'
 import {
   BACKUP_HELPER_LIMITS, BACKUP_RECEIPT_EARLIEST_AT, BACKUP_RECEIPT_MAX_DOCS,
-  type BackupReceiptEditAnswer, type BackupReceiptLifetimeAnswer, type BackupReceiptStatusAnswer,
+  type BackupReceiptEditAnswer, type BackupReceiptLifetimeAnswer, type BackupReceiptSaveInput, type BackupReceiptStatusAnswer,
 } from '../../shared/backup-helper'
 import type { SaveReceiptHandle } from '../save-receipt-gate'
 import { gitBlobOid, gitBlobOids, readDurableBytes } from './durable-file'
@@ -153,6 +153,11 @@ function saveInput(x: unknown, entry: number): { docEpoch: number; gen: number; 
   const v = withMeta(x, ['docEpoch', 'gen'])
   const meta = v ? callMeta(v, entry) : null
   return v && meta && whole(v.docEpoch, 0) && whole(v.gen, 0) ? { docEpoch: v.docEpoch, gen: v.gen, ...meta } : null
+}
+
+/** Shape check at the IPC boundary. The receipt service still checks the current lifetime and stamps time. */
+export function isBackupReceiptSaveInput(value: unknown): value is BackupReceiptSaveInput {
+  return saveInput(value, EARLIEST_AT) !== null
 }
 
 type Binding = { owner: string; ownerEpoch: number; real: string; vault: string }

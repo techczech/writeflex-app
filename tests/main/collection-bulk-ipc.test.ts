@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test'
 
 const probe = String.raw`
   import { mock } from 'bun:test'
-  import { electronMainStandIn, settingsForIpcTest } from './tests/helpers/electron-main-stand-in.ts'
+  import { electronMainStandIn, registerIpcForTest, settingsForIpcTest } from './tests/helpers/electron-main-stand-in.ts'
   import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
   import { join } from 'node:path'
   import { tmpdir } from 'node:os'
@@ -29,7 +29,7 @@ const probe = String.raw`
   state.workspace = new Workspace(root)
   state.agent = null
   state.agentReady = null
-  registerIpc({ openFolder: async () => {}, openFile: async () => {}, recents: () => [], openRecent: async () => {} }, await settingsForIpcTest(root), {})
+  await registerIpcForTest(registerIpc, { openFolder: async () => {}, openFile: async () => {}, recents: () => [], openRecent: async () => {} }, await settingsForIpcTest(root), {})
   const { addCollectionTagsFlushed, runCollectionBatch } = await import('./src/renderer/src/app/collection-bulk.ts')
   const { createDocumentOwner } = await import('./src/renderer/src/app/document-owner.ts')
   const { createUnsavedRegistry } = await import('./src/renderer/src/app/unsaved-registry.ts')

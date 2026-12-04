@@ -2,7 +2,7 @@
 // Guards ADR-0055 parcel 1c and parcel 4: rejected pushes retry within a bound, unreachable remotes stop without change, network calls have their own time limit, and identical no-progress work is not retried.
 // Real `git`, a bare remote and two clones through the shared fixture; no Electron.
 import { test, expect } from 'bun:test'
-import { writeFile, chmod } from 'node:fs/promises'
+import { writeFile, chmod, rename, mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fixtureForFile, tree, snapshot, text } from './git-vault-sync-fixture'
 import { testWithSafeSyncGit, testWithSafeSyncGitAndGitleaks } from './git-sync-prerequisites'
@@ -21,12 +21,17 @@ testWithSafeSyncGitAndGitleaks('a real rejected push fetches, integrates and suc
   } finally { await f.close() }
 }, timeout)
 
-test('unreachable remote returns stopped and leaves dirty writing, index and HEAD unchanged', async () => {
+test('missing local remote returns its location and leaves dirty writing, index and HEAD unchanged', async () => {
   const f = await fixture()
   try {
-    f.git(f.a, 'remote', 'set-url', 'origin', join(f.base, 'not-a-remote.git')); await f.put(f.a, 'draft.md', 'Unsent writing stays here.\n')
+    const missing = join(f.base, 'not-a-remote.git')
+    f.git(f.a, 'remote', 'set-url', 'origin', missing); await f.put(f.a, 'draft.md', 'Unsent writing stays here.\n')
     const before = await snapshot(f), result = await f.A.send(f.av)
-    expect(result.state).toBe('stopped'); expect(result.reason?.code).toBe('network-unavailable'); expect(await snapshot(f)).toEqual(before)
+    expect(result.state).toBe('stopped'); expect(result.reason).toMatchObject({
+      code: 'remote-not-found', place: missing,
+      message: 'WriteFlex could not find ' + missing + ', or no longer has access to it. Nothing can be sent or received until that is put right. Your writing is saved on this Mac.',
+    })
+    expect(await snapshot(f)).toEqual(before)
   } finally { await f.close() }
 }, timeout)
 
@@ -56,3 +61,35 @@ test('M2 scheduler blocks identical no-progress work until new bytes arrive',asy
   expect(guard.shouldSend(await pendingFingerprint(f.a,paths,f.gitEnv))).toBe(true)
  }finally{await f.close()}
 },120000)
+
+testWithSafeSyncGit('an unreachable host is offline while a missing branch on a reachable repository is a fault', async () => {
+  const f = await fixture()
+  try {
+    f.git(f.a, 'remote', 'set-url', 'origin', 'ssh://127.0.0.1:1/fixture.git')
+    expect((await f.A.fetchAndIntegrate(f.av)).reason?.code).toBe('network-unavailable')
+    f.git(f.a, 'remote', 'set-url', 'origin', f.remote)
+    f.git(f.a, 'switch', '-c', 'local-branch')
+    // A fresh vault pin permits checking the new branch so the transport sees the missing ref.
+    expect((await f.A.setEnabled(f.av, true)).reason).toBeUndefined()
+    expect((await f.A.fetchAndIntegrate(f.av)).reason?.code).toBe('operation-failed')
+  } finally { await f.close() }
+}, timeout)
+
+testWithSafeSyncGitAndGitleaks('a failed pending inspection is distinct from an empty pending list', async () => {
+  const f = await fixture()
+  try {
+    await f.put(f.a, 'draft.md', 'Still waiting.\n')
+    const index = join(f.a, '.git', 'index')
+    const engine = f.engineA({ checkpoint: async phase => {
+      if (phase === 'before-push') {
+        await rename(index, index + '.fixture-copy')
+        await mkdir(index)
+      }
+    } })
+    const remote = f.git(f.remote, 'rev-parse', 'HEAD')
+    const r = await engine.send(f.av)
+    expect(r.reason).toBeDefined()
+    expect(r.pendingUnknown).toBe(true)
+    expect(f.git(f.remote, 'rev-parse', 'HEAD')).toBe(remote)
+  } finally { await f.close() }
+}, timeout)

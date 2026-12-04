@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.29.0-alpha.13] — 2026-12-04
+
+An alpha: early, and it can break.
+
+### Fixed
+- The review history refuses to rewrite a journal it could not fully read.
+- Duplicate File refuses a document that changed while it was being copied, instead of writing part of it.
+- Folio export to Word or HTML refuses a damaged contents list instead of including documents that were left out.
+- Saving a Folio version stops when one of its parts cannot be read.
+- The save preview no longer matches a Folio attachment it cannot read to the wrong version.
+- Every request from the window to the app is now checked when it arrives.
+- Actions that finish after you have moved on stay with what they started on: rename, Turn back, Export, a Reading Room bookmark, a Board query confirmation, Back and Forward after a rename, search results, and Accept and next.
+- "Add all to the running order" says when it must wait, instead of doing nothing.
+- Opening a Board, a folder or Manage Folio now runs through one owner, so a late open no longer takes you somewhere you have left.
+- Experimental Git sync (off by default): the Sync panel shows the true state; turning sync off offers to send or keep unsent writing first, and Settings will not turn sync off while writing is unsent; sync commit messages now read "WriteFlex: 1 document from <computer>".
+- The packaging check now requires each startup part separately.
+
 ## [0.29.0-alpha.12] — 2026-11-29
 
 An alpha: early, and it can break.

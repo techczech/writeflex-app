@@ -48,7 +48,7 @@ import { folioRevisionOf } from '../shared/folio-version-stage'
 import { applyFrontmatterEdit, frontmatterEditOf } from './frontmatter-change'
 import { acceptOrder, bulkAcceptTargets, byDocument, MOVE_LEFT_REASON, type BulkAcceptOutcome } from './outside-bulk-accept'
 import type { OutsideSource } from '../shared/outside-source'
-import { closedReasonOf, createsAFile, scratchpadProposalVerb, type AnchorContext, documentPathRefusal, isWholeDocumentChange, newFilePartOf, type Change, type ChangeStore, type ChangeStatus, type ClosedCode } from './changes'
+import { ReviewJournalUnreadable, closedReasonOf, createsAFile, scratchpadProposalVerb, type AnchorContext, documentPathRefusal, isWholeDocumentChange, newFilePartOf, type Change, type ChangeStore, type ChangeStatus, type ClosedCode } from './changes'
 import { prepareBoundInsert, SCRATCHPAD_INSERT_VERBS, type ScratchBoundInsert, type ScratchInsertInput } from './scratchpad-agent-insert'
 import { ScratchpadStore } from './scratchpad-store'
 import { editClassForCategory } from '../engine'
@@ -1351,11 +1351,17 @@ export class WorkspaceAgent {
   private resolveChangeOnce(changeId: string, action: 'accept' | 'reject', batchPath?: string): Promise<ResolveChangeResult> {
     return queueThenTurn(this.scrapQueue, this.workspace, async () => {
       const inBatch = batchPath !== undefined
-      const candidate = action === 'accept' || inBatch ? await this.changes?.get(changeId) : null
+      let candidate: Change | undefined
+      try {
+        candidate = await this.changes?.get(changeId, { forDecision: true })
+      } catch (error) {
+        if (!(error instanceof ReviewJournalUnreadable)) throw error
+        return { applied: false, message: error.message }
+      }
       if (inBatch && (!candidate || candidate.path !== batchPath || !pendingOutsideBatchChange(candidate))) {
         return { applied: false, message: 'This proposal changed since the preview.' }
       }
-      if (candidate && (candidate.status === 'pending' || candidate.status === 'held') && !closedReasonOf(candidate)) {
+      if ((action === 'accept' || inBatch) && candidate && (candidate.status === 'pending' || candidate.status === 'held') && !closedReasonOf(candidate)) {
         return guardReaderAcceptance(this.workspace.root, candidate, () => this.resolveChangeInTurn(changeId, action, inBatch))
       }
       return this.resolveChangeInTurn(changeId, action, inBatch)
@@ -1838,7 +1844,13 @@ export class WorkspaceAgent {
 
   private async applySuggestionNow(id: string, before: Proposal): Promise<CapabilityResult> {
     const changeId = await this.suggestionToChange.get(id)
-    const change = changeId ? await this.changes?.get(changeId) : undefined
+    let change: Change | undefined
+    try {
+      change = changeId ? await this.changes?.get(changeId, { forDecision: true }) : undefined
+    } catch (error) {
+      if (!(error instanceof ReviewJournalUnreadable)) throw error
+      return { text: error.message, isError: true }
+    }
     if (before.capability === 'widgets.create' && !(changeId && this.shownAtIngest.has(changeId))) {
       // Known by its verb: without the file main froze when this proposal was ingested, it is never carried out.
       return { text: 'This widget proposal has no reviewed file on record in this session, so nothing was written. Ask the agent for the widget again.', isError: true }

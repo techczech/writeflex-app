@@ -3,6 +3,7 @@ import { selectSyncFiles, selectedWorktreeDiff, largeTreePaths, type SyncSelecti
 import { checkLargeFileContents } from './git-vault-sync-large-check'
 import { renameStopMessage, syncGitRenameVerdict, type RenameProbe } from './git-vault-sync-rename-probe'
 import { spawn } from 'node:child_process'
+import { futureLargeFileSentence } from '../shared/git-sync-view'
 import { createHash, randomUUID } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
@@ -18,7 +19,7 @@ import { internalKind, sharedInternal, reconcileInternals, warn } from './git-va
 import { acquireIndex, recoverTransaction, prepareTransaction, clearTransaction } from './git-vault-sync-transaction'
 import { syncGit, entries, nul, safePath, machineState, excludedSyncPath, checkConversions, type SyncGit, type TreeEntry } from './git-vault-sync-git'
 import { cleanSyncTemps, applyFiles, planFiles, observeFiles, checkObserved, image, type FileImage, type FileChange } from './git-vault-sync-files'
-import { refuse, siblingBlocked, GitSyncFailure, type GitSyncDocument, type GitSyncRecord, type GitVaultSyncOptions,
+import { refuse, siblingBlocked, GitSyncFailure, isLargeSyncRefusal, type GitSyncRetryBlock, type GitSyncDocument, type GitSyncRecord, type GitVaultSyncOptions,
   type GitSyncCall, type GitVaultSyncResult, type GitSyncPair, type GitSyncWarning, type GitSyncReason } from './git-vault-sync-types'
 export type { GitVaultSyncOptions, GitVaultSyncResult, GitSyncCall, GitSyncPair, GitSyncDocument, GitSyncReasonCode } from './git-vault-sync-types'
 
@@ -101,16 +102,20 @@ export function createGitVaultSync(options: GitVaultSyncOptions) {
       if (!Array.isArray(r.warnings)) r.warnings = []
       else r.warnings = r.warnings.filter(w => w && typeof w.code === 'string' && typeof w.message === 'string' && safePath(w.path) && (!w.copy || safePath(w.copy)))
       if ((r.reason?.code as string) === 'internal-ledger-unsafe') delete r.reason
+      // Older builds also used network-unavailable for missing remotes and unrelated Git failures.
+      if (r.reason?.code === 'network-unavailable' && !r.reason.connectionConfirmed) {
+        r.reason = { code: 'operation-failed', message: 'Git could not finish contacting the repository.' }
+      }
       if (!objectId(r.remoteTip)) delete r.remoteTip
       return r
     } catch { return empty }
   }
   const save = (vault: string, r: GitSyncRecord) => options.settings.set(key(vault, 'record'), JSON.stringify(r), 'Git vault sync state', { log: false })
-  function result(vault: string, r = record(vault), pending: GitSyncDocument[] = [], c?: Context, internalPending: string[] = []): GitVaultSyncResult {
+  function result(vault: string, r = record(vault), pending: GitSyncDocument[] = [], c?: Context, internalPending: string[] = [], pendingUnknown = false): GitVaultSyncResult {
     const on = enabled(vault)
     return { state: !on ? 'off' : r.reason ? 'stopped' : r.pairs.length ? 'needs-you' : (pending.length || internalPending.length) ? 'waiting-to-send' : c?.selection?.candidates.some(p => inVault(c,p.path)) ? 'held' : r.incoming.length ? 'incoming' : 'up-to-date',
-      enabled: on, computerName, held: c ? c.selection?.candidates.filter(p => inVault(c,p.path)).map(p => ({path:localPath(c,p.path),cause:p.cause,state:'needs-checking' as const})) ?? [] : [], pending, incoming: r.incoming, pairs: r.pairs, warnings: r.warnings ?? [], internalPending,
-      ...(on && r.reason ? { reason: r.reason, ...(['held-file-in-history','large-file-changed-elsewhere'].includes(r.reason.code)&&r.retryBlock?{retryBlock:r.retryBlock}:{}) } : {}), ...(r.lastSentAt !== undefined ? { lastSentAt: r.lastSentAt } : {}),
+      enabled: on, computerName, held: c ? c.selection?.candidates.filter(p => inVault(c,p.path)).map(p => ({path:localPath(c,p.path),cause:p.cause,state:p.state === 'changed' ? 'changed' as const : 'needs-checking' as const})) ?? [] : [], pending, incoming: r.incoming, pairs: r.pairs, warnings: r.warnings ?? [], internalPending, ...(pendingUnknown ? { pendingUnknown: true as const } : {}),
+      ...(on && r.reason ? { reason: r.reason, ...(isLargeSyncRefusal(r.reason.code)&&r.retryBlock?{retryBlock:r.retryBlock}:{}) } : {}), ...(r.lastSentAt !== undefined ? { lastSentAt: r.lastSentAt } : {}),
       ...(r.lastReceived ? { lastReceived: r.lastReceived } : {}), ...(r.checkedAt !== undefined ? { checkedAt: r.checkedAt } : {}),
       ...(c ? { location: { host: c.host, repository: c.repository, branch: c.branch, localPath: c.localPath } } : {}) }
   }
@@ -218,8 +223,9 @@ export function createGitVaultSync(options: GitVaultSyncOptions) {
   async function commit(c: Context, tree: string, parents: string[]): Promise<string> {
     await scan(c, parents[parents.length - 1], tree)
     const count = (await changes(c, parents[0], tree)).length
+    const subject = count === 0 ? 'version history' : count + (count === 1 ? ' document' : ' documents')
     return (await c.git.ok(['-c', `user.name=WriteFlex on ${computerName}`, '-c', 'user.email=writeflex@localhost', 'commit-tree', tree,
-      ...parents.flatMap(p => ['-p', p])], {}, Buffer.from(`WriteFlex: ${count} documents from ${computerName}\n\nWriteFlex-Sync: vault-v1\nWriteFlex-Computer: ${computerName}\n`))).toString().trim()
+      ...parents.flatMap(p => ['-p', p])], {}, Buffer.from(`WriteFlex: ${subject} from ${computerName}\n\nWriteFlex-Sync: vault-v1\nWriteFlex-Computer: ${computerName}\n`))).toString().trim()
   }
   const timing = { now, sleep, wait: options.lockWaitMs ?? 180_000, poll: options.lockPollMs ?? 1000 }
   async function localTip(c: Context, scratch: string, head: string, paths: Set<string>): Promise<string> {
@@ -354,7 +360,11 @@ export function createGitVaultSync(options: GitVaultSyncOptions) {
       const delay=(newestHeld.indexMtime!+1)*1000-(await lstat(path)).mtimeMs+20
       if(delay>0){
         const document=newestHeld.path.startsWith(c.prefix)?localPath(c,newestHeld.path):newestHeld.path
-        if(delay>3000)refuse('local-changes','Git recorded a large file ahead of this Mac’s clock. Check the clock and try again.',document)
+        if (delay > 3000) {
+          const retryAt = newestHeld.indexMtime! * 1000
+          throw new GitSyncFailure({ code: 'large-file-future-time', document, retryAt,
+            message: futureLargeFileSentence(document, retryAt) })
+        }
         await new Promise(resolve=>setTimeout(resolve,Math.ceil(delay)))
         await writeFile(path,original)
         if(Math.floor((await lstat(path)).mtimeMs/1000)<=newestHeld.indexMtime!)refuse('local-changes','The clock changed while Git was preparing a large file. Try again.',document)
@@ -387,19 +397,25 @@ export function createGitVaultSync(options: GitVaultSyncOptions) {
     const path=[...next.large.keys()].find(p=>!previous.large.has(p))
     if (path) refuse('local-changes', 'A large file changed while sync was preparing. Its bytes were kept; try again.', path.startsWith(c.prefix)?localPath(c,path):path)
   }
+  const sameEntry = (a?: TreeEntry, b?: TreeEntry) => a?.oid === b?.oid && a?.mode === b?.mode
+  function refuseHeldHistory(c: Context, path: string, cause?: 'lfs' | 'size'): never {
+    const document = path.startsWith(c.prefix) ? localPath(c, path) : path
+    const tool = cause === 'lfs' ? 'Git and Git LFS' : 'Git'
+    return refuse('held-file-in-history', document + ' is in an unsent commit. Nothing is being sent. Send that commit with ' + tool + ', then try again.', document)
+  }
   async function checkHeldHistory(c: Context, tip: string, remote: string) {
     for (const revision of (await c.git.text(['rev-list', tip, '--not', remote])).split('\n').filter(Boolean)) {
       const parents = (await c.git.text(['rev-list','--parents','-n','1',revision])).split(' ').slice(1)
       const touched = nul(await c.git.ok(['diff-tree','--root','-r','-m','--no-renames','--name-only','--no-commit-id','-z',revision]))
       const large=await largeTreePaths(c.git,[revision,...parents],touched),tree=await entries(c.git,revision),parentTrees=await Promise.all(parents.map(p=>entries(c.git,p)))
-      const same=(a?:TreeEntry,b?:TreeEntry)=>a?.oid===b?.oid&&a?.mode===b?.mode
-      const path=touched.find(p=>large.has(p)&&parentTrees.every(parent=>!same(tree.get(p),parent.get(p))))
-      if(path)refuse('held-file-in-history',`${localPath(c,path)} is in an unsent commit. Nothing is being sent. Send that commit with Git${large.get(path)==='lfs'?' and Git LFS':''}, then try again.`,localPath(c,path))
+      const path = touched.find(p => large.has(p) && parentTrees.every(parent => !sameEntry(tree.get(p), parent.get(p))))
+      if (path) refuseHeldHistory(c, path, large.get(path))
     }
   }
   async function attempt(c: Context, send: boolean, call: GitSyncCall): Promise<GitSyncRecord & { received?: GitSyncDocument[] }> {
     let held: Awaited<ReturnType<typeof acquireIndex>> | undefined
     let scratch: string | undefined
+    let retrySnapshot: (() => GitSyncRetryBlock) | undefined
     const warnings: GitSyncWarning[] = []
     try {
       // Pin the preparation snapshot; revalidate again after the short installation lock.
@@ -416,20 +432,26 @@ export function createGitVaultSync(options: GitVaultSyncOptions) {
       const tries = Math.max(1, Math.min(options.pushAttempts ?? 3, 5))
       for (let retry = 0; retry < tries; retry++) {
         warnings.length = 0
-        await c.git.network(['fetch', '--no-tags', '--no-recurse-submodules', c.remote, `refs/heads/${c.branch}`])
+        await c.git.network(['fetch', '--no-tags', '--no-recurse-submodules', c.remote, `refs/heads/${c.branch}`], c)
         const remote = await c.git.text(['rev-parse', '--verify', 'FETCH_HEAD^{commit}'])
         if (!objectId(remote)) refuse('operation-failed', 'Git returned an unreadable remote revision.')
+        retrySnapshot = () => ({ head, index: digest(originalIndex), remote })
         const selected = await selection(c, ['HEAD', remote])
         const incomingPaths = nul(await c.git.ok(['diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--name-only', '-z', head, remote, '--']))
-        const remoteTree=await entries(c.git,remote)
-        const changedLarge=[...selected.large.keys()].find(path=>oldTree.get(path)?.oid!==remoteTree.get(path)?.oid||oldTree.get(path)?.mode!==remoteTree.get(path)?.mode)
-        try {
-          if(changedLarge){const path=changedLarge.startsWith(c.prefix)?localPath(c,changedLarge):changedLarge;refuse('large-file-changed-elsewhere',`${path} is a large file that was changed in the other copy. WriteFlex does not move large files. Update this folder with Git and Git LFS, then sync carries on by itself.`,path)}
-          if(send)await checkHeldHistory(c,head,remote)
-        }catch(error){
-          if(error instanceof GitSyncFailure&&['held-file-in-history','large-file-changed-elsewhere'].includes(error.reason.code))await save(c.vault,{...record(c.vault),retryBlock:{head,index:digest(originalIndex),remote}})
-          throw error
+        const remoteTree = await entries(c.git, remote)
+        const changedLarge = [...selected.large.keys()].find(path => !sameEntry(oldTree.get(path), remoteTree.get(path)))
+        if (changedLarge) {
+          const base = await c.git.run(['merge-base', head, remote])
+          if (base.code === 0) {
+            const baseTree = await entries(c.git, base.out.toString().trim())
+            if (sameEntry(baseTree.get(changedLarge), remoteTree.get(changedLarge))) {
+              refuseHeldHistory(c, changedLarge, selected.large.get(changedLarge)?.cause)
+            }
+          }
+          const path = changedLarge.startsWith(c.prefix) ? localPath(c, changedLarge) : changedLarge
+          refuse('large-file-changed-elsewhere', path + ' is a large file that was changed in the other copy. WriteFlex does not move large files. Update this folder with Git and Git LFS, then sync carries on by itself.', path)
         }
+        if (send) await checkHeldHistory(c, head, remote)
         const receivedFrom = await incomingComputer(c.git, head, remote)
         const from = call.clashFrom ?? receivedFrom ?? 'another computer'
         if(send)await checkOwnOutsideCommits(c,head,remote)
@@ -497,7 +519,7 @@ export function createGitVaultSync(options: GitVaultSyncOptions) {
           await options.checkpoint?.('before-push')
           await ensureSelection(c, selected)
           await checkObserved(c.root, observed, c.prefix)
-          const pushed = await c.git.network(['push', '--no-recurse-submodules', c.remote, `${merged.tip}:refs/heads/${c.branch}`])
+          const pushed = await c.git.network(['push', '--no-recurse-submodules', c.remote, `${merged.tip}:refs/heads/${c.branch}`], c)
           if (pushed.rejected) { if (retry + 1 === tries) refuse('push-rejected', 'The other copy kept changing. Your writing is safe here; try again shortly.'); continue }
           // These facts remain true even if subsequent local application has to roll back.
           // Preserve attention for a conflict copy already committed on the remote.
@@ -549,8 +571,20 @@ export function createGitVaultSync(options: GitVaultSyncOptions) {
           ...(plan.length && receivedFrom && !kept ? { lastReceived: { at: now(), from } } : {}) }
       }
       return refuse('push-rejected', 'The other copy kept changing. Try again shortly.')
-    } catch (error) { save(c.vault, { ...record(c.vault), warnings }); throw error }
+    } catch (error) {
+      const r = { ...record(c.vault), warnings }
+      if (error instanceof GitSyncFailure && isLargeSyncRefusal(error.reason.code) && retrySnapshot) {
+        r.retryBlock = { ...retrySnapshot(), ...(error.reason.retryAt !== undefined ? { expiresAt: error.reason.retryAt } : {}) }
+        await save(c.vault, r)
+      } else save(c.vault, r)
+      throw error
+    }
     finally { try { await held?.close() } finally { if (scratch) await rm(scratch, { recursive: true, force: true }) } }
+  }
+  async function inspectAfterRefusal(c: Context, r: GitSyncRecord): Promise<GitVaultSyncResult> {
+    const documents = await pending(c, r).catch(() => undefined)
+    const history = await internalPending(c, r).catch(() => undefined)
+    return result(c.vault, r, documents, c, history, documents === undefined || history === undefined)
   }
   async function perform(vaultPath: string, operation: 'status' | 'send' | 'fetch' | 'check-large-files', call: GitSyncCall = {}): Promise<GitVaultSyncResult> {
     const vault = await canonical(vaultPath)
@@ -563,7 +597,10 @@ export function createGitVaultSync(options: GitVaultSyncOptions) {
         if (!enabled(vault)) return result(vault)
         try {
           const gitStop = await gitRenameStop()
-          if (gitStop) { const r = record(vault); r.reason = gitStop; save(vault, r); return result(vault, r, await pending(c!, r).catch(() => []), c) }
+          if (gitStop) {
+            const r = record(vault); r.reason = gitStop; save(vault, r)
+            return await inspectAfterRefusal(c!, r)
+          }
           const initialSelection = await selection(c!, ['HEAD'])
           if (record(vault).reason?.code === 'git-renames') { const r = record(vault); delete r.reason; save(vault, r) }
           if(!started.has(vault)||await lstat(c!.index+'.writeflex-transaction.json').catch(()=>null)){await cleanSyncTemps(vault);started.add(vault)}
@@ -592,41 +629,77 @@ export function createGitVaultSync(options: GitVaultSyncOptions) {
           }
           if(provenanceNotices.length){const r=record(vault);for(const notice of provenanceNotices)warn(r.warnings??=[],notice);await save(vault,r)}
           delete c!.selection
-          return { ...result(vault, record(vault), await pending(c!, record(vault)), c, await internalPending(c!, record(vault))), received, ...(largeChecks ? {largeChecks,held:c!.selection!.candidates.filter(p=>inVault(c!,p.path)).map(p=>({path:localPath(c!,p.path),cause:p.cause,state:largeChecks!.find(check=>check.path===localPath(c!,p.path))?.state==='changed'?'changed' as const:'needs-checking' as const}))} : {}) }
+          return { ...result(vault, record(vault), await pending(c!, record(vault)), c, await internalPending(c!, record(vault))), received, ...(largeChecks ? { largeChecks } : {}) }
         } catch (error) {
           delete c!.selection
           const r = record(vault)
           r.reason = error instanceof GitSyncFailure ? error.reason : { code: 'operation-failed', message: 'Sync could not finish. Your local writing was kept.' }
           save(vault, r)
-          return result(vault, r, await pending(c!, r).catch(() => []), c, await internalPending(c!, r).catch(() => []))
+          return await inspectAfterRefusal(c!, r)
         }
       })
     } catch (error) {
       const r = record(vault)
       r.reason = error instanceof GitSyncFailure ? error.reason : { code: 'operation-failed', message: 'Sync could not inspect this repository. Your writing is safe on this Mac.' }
-      save(vault, r); return result(vault, r, [], c)
+      save(vault, r); return result(vault, r, [], c, [], true)
     }
   }
-  /** Turning sync off: forked private journals rejoin Git's normal live file, their exact history kept. Needs Git. */
-  async function releaseHistory(vault: string): Promise<void> {
-    const c=await context(vault);await serial(c.root,async()=>{const paths=forkedJournals(await entries(c.git,'HEAD')).filter(p=>p.startsWith(c.prefix));await releaseLiveJournals(c,paths,options);if(paths.length){const r=record(vault);r.warnings=[...(r.warnings??[]).filter(w=>!(w.code==='history-kept'&&w.path===localPath(c,paths[0])&&w.message.includes('while sync is off'))),{code:'history-kept',path:localPath(c,paths[0]),message:'Restore points made on this Mac during the fork are kept but not listed while sync is off.'}];await save(vault,r)}})
+  /** Called with the repository queue held. Forked journals rejoin ordinary Git, with their exact history kept. */
+  async function releaseHistory(c: Context): Promise<string | undefined> {
+    const paths = forkedJournals(await entries(c.git, 'HEAD')).filter(path => path.startsWith(c.prefix))
+    await releaseLiveJournals(c, paths, options)
+    return paths[0]
+  }
+  async function noteHistoryRelease(c: Context, released: string | undefined): Promise<void> {
+    if (!released) return
+    const path = localPath(c, released)
+    const r = record(c.vault)
+    r.warnings = (r.warnings ?? []).filter(w => !(w.code === 'history-kept' && w.path === path && w.message.includes('while sync is off')))
+    warn(r.warnings, { code: 'history-kept', path, message: 'Restore points made on this Mac during the fork are kept but not listed while sync is off.' })
+    await save(c.vault, r)
   }
   return {
     checkLargeFiles: (vault: string) => perform(vault, 'check-large-files'),
     status: (vault: string) => perform(vault, 'status'),
     send: (vault: string, call: GitSyncCall = {}) => perform(vault, 'send', call),
     fetchAndIntegrate: (vault: string, call: GitSyncCall = {}) => perform(vault, 'fetch', call),
-    /** The off switch's history release, for an off that was recorded while Git could not run (no Command Line Tools). */
-    // Sync that never ran here (no recorded repository) left no private history to release.
-    releaseHistory: async (vaultPath: string) => { const vault = await canonical(vaultPath); if (record(vault).identity) await releaseHistory(vault) },
-    async setEnabled(vaultPath: string, on: boolean): Promise<GitVaultSyncResult> {
+    /** Completes a turn-off recorded when the Command Line Tools were missing. */
+    releaseHistory: async (vaultPath: string) => {
       const vault = await canonical(vaultPath)
+      if (!record(vault).identity) return
+      const c = await context(vault)
+      await serial(c.root, async () => noteHistoryRelease(c, await releaseHistory(c)))
+    },
+    async setEnabled(vaultPath: string, on: boolean, off?: {
+      finish: (turnOff: () => Promise<void>) => Promise<boolean>
+    }): Promise<GitVaultSyncResult> {
+      const vault = await canonical(vaultPath)
+      const writePreference = (value: boolean) => options.settings.set(key(vault, 'enabled'), value, 'Sync for this vault', { log: false })
       if (on) {
         try { const c = await context(vault, false); const r = record(vault); r.identity = { root: c.root, gitDir: c.gitDir, branch: c.branch }; delete r.reason; r.warnings=(r.warnings??[]).filter(w=>!w.message.includes('while sync is off')); save(vault, r) }
         catch (error) { const r = record(vault); r.reason = error instanceof GitSyncFailure ? error.reason : { code: 'repository-state', message: 'This repository cannot be enabled.' }; return { ...result(vault, r), state: 'stopped', reason: r.reason } }
-      }
-      if(!on && enabled(vault)) await releaseHistory(vault)
-      await options.settings.set(key(vault, 'enabled'), on, 'Sync for this vault', { log: false })
+        await writePreference(true)
+      } else if (enabled(vault)) {
+        const c = await context(vault)
+        let releaseStarted = false
+        try {
+          // The repository queue must precede the editor turns taken by finish and the history writer.
+          await serial(c.root, async () => {
+            const turnOff = async () => {
+              releaseStarted = true
+              const released = await releaseHistory(c)
+              await writePreference(false)
+              await noteHistoryRelease(c, released)
+            }
+            if (off) await off.finish(turnOff)
+            else await turnOff()
+          })
+        } catch (error) {
+          // A failed release can have completed an earlier journal. Re-establish the enabled view after unlocking.
+          if (releaseStarted && enabled(vault)) await perform(vault, 'status')
+          throw error
+        }
+      } else await writePreference(false)
       return perform(vault, 'status')
     },
     async dismissPair(vaultPath: string, id: string) {

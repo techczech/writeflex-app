@@ -228,6 +228,18 @@ test('export claims its target before rendering and never replaces a file put th
   expect((await readdir(outside)).sort()).toEqual(['notes.html', 'second.html', 'third.html'])
 })
 
+test('export refuses a malformed Folio manifest before claiming the destination', async () => {
+  await fx.write('paper/part.md', '# Part')
+  await fx.write('paper/_report-structure.json', '{"files":[{"path":"part.md"}')
+  const target = join(outside, 'paper.html')
+  let aboutToClaim = false
+  exportSeams.beforeClaim = async () => { aboutToClaim = true }
+  const result = await fx.cli(['export', 'paper', '--to', target, '--confirm'])
+  expect(aboutToClaim).toBe(false)
+  expect(result.json.error?.message).toContain('Check the file or restore a complete copy')
+  expect(existsSync(target)).toBe(false)
+})
+
 test('export refuses a target that exists, a link at the target included, before anything is rendered', async () => {
   let rendered = false
   exportSeams.beforeRename = async () => { rendered = true }

@@ -78,7 +78,7 @@ export interface ReaderZoomState {
 }
 
 /**
- * A modified keystroke forwarded out of the reader to the host (ADR-0028). The field set is exactly
+ * A keystroke forwarded out of the reader to the host (ADR-0028). The field set is exactly
  * what a host chord resolver needs, so the host puts it through the same table a window keydown
  * takes and never learns that an iframe was involved.
  */
@@ -279,9 +279,12 @@ interface ReaderKeyEvent {
   altKey?: unknown;
   code?: unknown;
   ctrlKey?: unknown;
+  defaultPrevented?: boolean;
+  isComposing?: boolean;
   key?: unknown;
   metaKey?: unknown;
   shiftKey?: unknown;
+  target?: EventTarget | null;
 }
 
 type ReaderKeyListener = (event: ReaderKeyEvent) => void;
@@ -317,9 +320,8 @@ const MODIFIER_KEY_NAMES = new Set([
 ]);
 
 /**
- * The forwarding rule (ADR-0028): only combinations involving ⌘, ⌃ or ⌥ leave the reader. Every
- * plain keystroke — arrows, page keys, typing into the reader's own find field — returns null and
- * stays entirely with the reader.
+ * The capture-phase forwarding rule (ADR-0028) covers combinations involving ⌘, ⌃ or ⌥.
+ * The PDF viewport offers bare Enter separately, after the reader's handlers.
  */
 function toHostChord(event: ReaderKeyEvent): ReaderHostChord | null {
   const altKey = event.altKey === true;
@@ -734,6 +736,10 @@ export class ReaderEmbed {
         throw new Error("Reader page targets are one-based integers");
       }
       await reader.navigate({ pageIndex: target.page - 1 });
+      if (this.#kind === "pdf") {
+        // A fit-to-width resize can arrive before the scroll event updates the PDF location.
+        readerViewWindow(this.#requireView())?.PDFViewerApplication?.pdfViewer?.update?.();
+      }
       return;
     }
     if ("annotationKey" in target) {
@@ -1033,8 +1039,7 @@ export class ReaderEmbed {
     this.#keyboardDelivery = { hostDocument: false, viewDocument: false };
   }
 
-  /** Capture phase, and deliberately without `preventDefault()`: the reader keeps its own shortcuts,
-   *  and the host acts only on chords its command table actually claims. */
+  /** Offer shortcuts without cancelling native key handling in the reader. */
   #attachKeyboardTarget(
     target: ReaderKeyTarget | undefined,
     slot: keyof ReaderKeyboardDelivery,
@@ -1068,6 +1073,21 @@ export class ReaderEmbed {
     this.#keyboardDetachers.push(() => {
       target.removeEventListener?.("keydown", listener, { capture: true });
     });
+    if (slot === "viewDocument" && this.#kind === "pdf") {
+      // Offer bare Enter only from the PDF viewport, after its own handlers.
+      // The outer reader window owns Find and the reader controls.
+      const offerEnter: ReaderKeyListener = (event) => {
+        const element = event.target as Element | null | undefined;
+        if (event.code !== "Enter" || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
+            event.defaultPrevented || event.isComposing ||
+            !element?.matches?.("body, #viewerContainer, #viewerContainer .textLayer")) return;
+        this.#queueEvent("host-chord", {
+          altKey: false, code: "Enter", ctrlKey: false, key: "Enter", metaKey: false, shiftKey: false,
+        });
+      };
+      target.addEventListener("keydown", offerEnter);
+      this.#keyboardDetachers.push(() => target.removeEventListener?.("keydown", offerEnter));
+    }
   }
 
   #queueEvent<EventName extends ReaderEmbedEventName>(

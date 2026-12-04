@@ -298,7 +298,7 @@ test('an empty save over a changed file is refused as a disk change before the e
 // renderer turns into its banner (an Error's class does not cross IPC).
 const ipcProbe = String.raw`
   import { mock } from 'bun:test'
-  import { electronMainStandIn, settingsForIpcTest } from './tests/helpers/electron-main-stand-in.ts'
+  import { electronMainStandIn, registerIpcForTest, settingsForIpcTest } from './tests/helpers/electron-main-stand-in.ts'
   import { mkdtemp, readFile, writeFile } from 'node:fs/promises'
   import { tmpdir } from 'node:os'
   import { join } from 'node:path'
@@ -319,7 +319,8 @@ const ipcProbe = String.raw`
   // The confirm card is the renderer's now: main asks on confirm:ask, and the writer's yes comes back on confirm:answer.
   const state = registerWindow({ webContents: { id: 23, send: (channel, ask) => { if (channel === 'confirm:ask') void (async () => { await writeFile(join(root, 'clear.md'), 'Written during the dialog.\n'); handlers.get('confirm:answer')(null, ask.id, true) })() } }, on: () => {}, once: () => {}, isDestroyed: () => false })
   state.workspace = new Workspace(root)
-  registerIpc(
+  await registerIpcForTest(
+    registerIpc,
     { openFolder: async () => {}, openFile: async () => {}, recents: () => [], openRecent: async () => {} },
     await settingsForIpcTest(root),
     {},
@@ -494,7 +495,7 @@ test('an empty write over a file with no text commits only over that text: text 
 
 const clearProbe = String.raw`
   import { mock } from 'bun:test'
-  import { electronMainStandIn, settingsForIpcTest } from './tests/helpers/electron-main-stand-in.ts'
+  import { electronMainStandIn, registerIpcForTest, settingsForIpcTest } from './tests/helpers/electron-main-stand-in.ts'
   import { mkdtemp, readFile, readdir, writeFile } from 'node:fs/promises'
   import { writeFileSync } from 'node:fs'
   import { tmpdir } from 'node:os'
@@ -523,7 +524,8 @@ const clearProbe = String.raw`
     ...options, beforeCommit: () => { injected = true; writeFileSync(join(root, path), 'Written while Clear staged.\n'); options.beforeCommit?.() },
   })
   state.workspace = workspace
-  registerIpc(
+  await registerIpcForTest(
+    registerIpc,
     { openFolder: async () => {}, openFile: async () => {}, recents: () => [], openRecent: async () => {} },
     await settingsForIpcTest(root),
     {},

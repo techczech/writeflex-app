@@ -93,7 +93,7 @@ test('the command line\'s own check before filing reads the same way: nothing is
   const run = await fx.cli(['replace', 'talks/york.md', '--target', 'OUTSIDE-TARGET', '--with', 'x'])
   expect(run.code).toBe(1)
   expect(run.json.error!.message).toContain('is a link')
-  expect(await fx.read('.writeflex/changes.jsonl')).toBe('{"change":"fixture"}\n')
+  expect(await fx.read('.writeflex/changes.jsonl')).toBe('\n')
   await rm(join(fx.root, 'talks/york.md'))
   await fx.write('talks/york.md', YORK)
   swapFolderForLink('talks/york.md')

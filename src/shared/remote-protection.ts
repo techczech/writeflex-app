@@ -9,6 +9,8 @@
  * src/main/local-writing.ts; WriteFlex sync's from its own send results. With no backup tool connected nothing is
  * read, and the folder is shown as saved on this Mac only.
  */
+import { heldCount, pendingUnknownSentence } from './git-sync-view'
+
 export type IgnoredGroup = { count: number; examples: string[] }
 /** What the repository's Git ignore rules leave out of every commit in this folder (src/main/backup-coverage.ts). */
 export type IgnoredWriting = { checkedAt: number; notes: IgnoredGroup; recovery: IgnoredGroup; history: IgnoredGroup; /** Where the rules are: ".gitignore line 2", ".git/info/exclude line 1", "global Git excludes line 4". */ sources: string[] }
@@ -52,7 +54,7 @@ export type BackupToolEvidence =
 export type RemoteProtection = { /** Which backup tool the evidence is from, as shown on screen. */ tool: BackupToolInfo; evidence: BackupToolEvidence; ignored: IgnoreAudit; readAt: number }
 
 /** WriteFlex vault sync, as the panel already shows it: on/off, its numbered state (gitState) and its last send. */
-export type WriteFlexRoute = { enabled: boolean; state: number | null; lastSentAt?: number; busy?: boolean }
+export type WriteFlexRoute = { enabled: boolean; state: number | null; lastSentAt?: number; busy?: boolean; held?: number; offline?: boolean; pendingUnknown?: true }
 
 export type ProtectionTone = 'green' | 'amber' | 'red' | 'grey'
 export type RouteStatus = { name: string; tone: ProtectionTone; text: string }
@@ -134,6 +136,11 @@ function writeFlexStatus(route: WriteFlexRoute, now: number): RouteStatus | null
   if (!route.enabled) return null
   const sent = route.lastSentAt ? `last sent ${protectionTime(route.lastSentAt, now)}` : 'nothing sent yet'
   const name = 'WriteFlex sync'
+  if (route.state === 7) return { name, tone: 'grey', text: route.pendingUnknown ? 'Offline. ' + pendingUnknownSentence : route.lastSentAt !== undefined ? 'Offline; everything sent (' + sent + ').' : 'Offline; nothing waiting to send.' }
+  if (route.state === 6 && route.held) return { name, tone: 'amber', text: 'On; ' + heldCount(route.held) +
+    (route.offline ? '. Offline.' : route.pendingUnknown ? '. ' + pendingUnknownSentence : route.lastSentAt !== undefined ? ', other writing sent (' + sent + ').' : '. Nothing else is waiting to be sent.') }
+  if (route.state === 9) return { name, tone: 'amber', text: 'On, with version history waiting to send (' + sent + ').' }
+  if (route.state === 8) return { name, tone: 'amber', text: 'Waiting for another application (' + sent + ').' }
   return route.state === 4 ? { name, tone: 'red', text: `Stopped (${sent}).` }
     : route.state === 3 ? { name, tone: 'amber', text: `On, with writing waiting to send (${sent}).` }
       : route.state === 5 ? { name, tone: 'amber', text: `On; documents need you (${sent}).` }

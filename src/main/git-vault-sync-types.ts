@@ -5,9 +5,9 @@ export type GitSyncDocument = { path: string; kind: 'new' | 'changed' | 'removed
 export type GitSyncHeldFile = { path: string; cause: 'lfs' | 'size'; state: 'needs-checking' | 'changed' }
 export type GitSyncLargeCheck = { path: string; state: 'unchanged' | 'changed' | 'needs-checking' }
 export type GitSyncPair = { id: string; local: string; other: string; from: string; at: number }
-export type GitSyncReasonCode = 'repository-state' | 'repository-changed' | 'unsupported' | 'sibling-changes' | 'local-changes' | 'index-busy' | 'secret-found' | 'scanner-unavailable' | 'auth-refused' | 'network-unavailable' | 'push-rejected' | 'operation-failed' | 'rollback-failed' | 'outside-vault-commits' | 'content-conversion' | 'git-renames' | 'tools-missing' | 'large-file-needs-checking' | 'held-file-in-history' | 'large-file-changed-elsewhere'
+export type GitSyncReasonCode = 'repository-state' | 'repository-changed' | 'unsupported' | 'sibling-changes' | 'local-changes' | 'index-busy' | 'secret-found' | 'scanner-unavailable' | 'auth-refused' | 'network-unavailable' | 'remote-not-found' | 'push-rejected' | 'operation-failed' | 'rollback-failed' | 'outside-vault-commits' | 'content-conversion' | 'git-renames' | 'tools-missing' | 'large-file-needs-checking' | 'held-file-in-history' | 'large-file-changed-elsewhere' | 'large-file-future-time'
 export type GitSyncWarning = { code: 'history-kept' | 'machine-local-tracked' | 'internal-content-mismatch' | 'internal-value-selected' | 'internal-ledger-recovery' | 'internal-write-deferred' | 'local-write-preserved'; path: string; message: string; copy?: string }
-export type GitSyncReason = { code: GitSyncReasonCode; message: string; document?: string }
+export type GitSyncReason = { code: GitSyncReasonCode; message: string; document?: string; place?: string; retryAt?: number; connectionConfirmed?: true }
 export type GitVaultSyncResult = {
   state: 'off' | 'up-to-date' | 'incoming' | 'waiting-to-send' | 'stopped' | 'needs-you' | 'held'
   enabled: boolean
@@ -15,6 +15,8 @@ export type GitVaultSyncResult = {
   held?: GitSyncHeldFile[]
   largeChecks?: GitSyncLargeCheck[]
   pending: GitSyncDocument[]
+  /** At least one of the lists of work waiting to be sent could not be read. */
+  pendingUnknown?: true
   incoming: GitSyncDocument[]
   /** What this send or receive itself brought in (the shown `incoming` list may be an earlier one). */
   received?: GitSyncDocument[]
@@ -28,7 +30,10 @@ export type GitVaultSyncResult = {
   checkedAt?: number
   location?: { host: string; repository: string; branch: string; localPath?: string }
 }
-export type GitSyncRetryBlock = { head:string; index:string; remote:string }
+export const isLargeSyncRefusal = (code?: GitSyncReasonCode) =>
+  code === 'held-file-in-history' || code === 'large-file-changed-elsewhere' || code === 'large-file-future-time'
+
+export type GitSyncRetryBlock = { head:string; index:string; remote:string; expiresAt?: number }
 export type GitSyncRecord = {
   retryBlock?: GitSyncRetryBlock
   warnings?: GitSyncWarning[]; pairs: GitSyncPair[]; incoming: GitSyncDocument[]; remoteTip?: string; checkedAt?: number

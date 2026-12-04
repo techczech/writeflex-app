@@ -120,7 +120,7 @@ test('every requestable operation can be carried out on request', async () => {
   // The app's stores were touched by the version saves alone (the one a create makes to record
   // itself, then the one asked for, then the Folio version's two files): for each, one restore point and one snapshot in the history
   // journal and one record in the version journal; and nothing in the review ledger.
-  expect(await fx.read('.writeflex/changes.jsonl')).toBe('{"change":"fixture"}\n')
+  expect(await fx.read('.writeflex/changes.jsonl')).toBe('\n')
   const history = (await fx.read('.bridle/journal.jsonl')).split('\n').filter(Boolean)
   expect(history[0]).toBe('{"bridle":"fixture"}')
   expect(history.slice(1).map((line) => (JSON.parse(line) as { kind: string }).kind)).toEqual(['restore-point', 'snapshot', 'restore-point', 'snapshot', 'restore-point', 'snapshot', 'restore-point', 'snapshot'])

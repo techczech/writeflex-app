@@ -5,7 +5,8 @@ import { scratchpadHolder } from './scratchpad-holders'
 export { scratchpadHolder, liveScratchpadHolders } from './scratchpad-holders'
 import type { ScratchpadStore } from './scratchpad-store'
 import type { Workspace } from './workspace'
-import type { ScratchExternalResult, ScratchExternalStatus, ScratchItem, ScratchReply, ScratchSnapshot } from '../shared/scratchpad-items'
+import { isLosslessItemId, type ScratchExternalResult, type ScratchExternalStatus, type ScratchItem, type ScratchReply, type ScratchSnapshot } from '../shared/scratchpad-items'
+import { fileMutationPath } from './file-mutation-input'
 import { scratchpadExternalSources, type ScratchpadExternalSources } from './scratchpad-external'
 
 type ScratchpadIpcEvent = { sender: { id: number } }
@@ -116,12 +117,12 @@ export function registerScratchpadIpc(ipc: ScratchpadIpcRegistrar, deps: Scratch
     if (deps.stateForSender(sender).workspace?.root !== root) throw new Error(STALE)
     return result
   })
-  handle('scratchpad:send-text', async ({ store, input }): Promise<{ item: ScratchItem }> => ({
-    item: await store.addText({
-      origin: str(input.origin, 'document'), markdown: str(input.markdown, 'text'), how: 'copy', by: 'writer',
-      heading: typeof input.heading === 'string' ? input.heading : null,
-    }),
-  }))
+  handle('scratchpad:send-text', async ({ store, input }): Promise<{ item: ScratchItem }> => {
+    const origin = fileMutationPath(input.origin, 'the document path')
+    const { markdown, heading } = input
+    if (typeof markdown !== 'string' || markdown === '') throw new Error('Check the text to keep in the Scratchpad.')
+    return { item: await store.addText({ origin, markdown, how: 'copy', by: 'writer', heading: typeof heading === 'string' ? heading : null }) }
+  })
   handle('scratchpad:reserve-cut', async ({ store, input, sender }) => { await store.reserveCut(str(input.id, 'item'), scratchpadHolder(sender)); return {} })
   handle('scratchpad:cancel-cut', async ({ store, input, sender }) => { await store.cancelCut(str(input.id, 'item'), scratchpadHolder(sender)); return {} })
   handle('scratchpad:confirm-cut', async ({ store, input, sender }) => { await store.confirmCut(str(input.id, 'item'), scratchpadHolder(sender)); return {} })
@@ -167,22 +168,30 @@ export function registerScratchpadIpc(ipc: ScratchpadIpcRegistrar, deps: Scratch
   // document asset is re-derived from the live inventory at its exact span first.
   handle('scratchpad:prepare-widget-preview', async ({ workspace, store, root, sender, input }) => {
     let prepared: { html: string; title: string; markdown: string }
-    if (typeof input.id === 'string') {
-      const item = await store.get(input.id)
+    if (input.id !== undefined) {
+      const id = input.id
+      if (typeof id !== 'string' || !isLosslessItemId(id)) throw new Error('Check the Scratchpad item. Refresh the Scratchpad and try again.')
+      const item = await store.get(id)
       if (item.external) {
         // An external widget runs from its checked source bytes (or its recorded local
         // copy), through the external service — the returned page is exactly what passed.
         const external = deps.external ?? scratchpadExternalSources()
         prepared = { ...(await external.prepareWidget(workspace, item)), markdown: item.markdown }
       } else {
-        const result = await store.prepareWidgetPreview(input.id)
+        const result = await store.prepareWidgetPreview(id)
         if (!result.ok) throw new Error(result.error)
         prepared = result
       }
     } else {
-      const origin = str(input.origin, 'document')
+      const origin = fileMutationPath(input.origin, 'the document path')
+      const { markdown, from, to } = input
+      if (typeof markdown !== 'string' || markdown === '' ||
+          typeof from !== 'number' || !Number.isSafeInteger(from) || from < 0 ||
+          typeof to !== 'number' || !Number.isSafeInteger(to) || to <= from) {
+        throw new Error('Check the widget text and selection. Refresh In this document and try again.')
+      }
       const current = await readScratchInventory(workspace, { activePath: origin, scope: 'part' })
-      const source = current.items.find(item => item.kind === 'widget' && item.markdown === input.markdown && item.document?.from === input.from && item.document?.to === input.to)
+      const source = current.items.find(item => item.kind === 'widget' && item.markdown === markdown && item.document?.from === from && item.document?.to === to)
       if (!source) throw new Error('The source changed. Refresh In this document and try again.')
       if (source.problem) throw new Error(source.problem)
       prepared = { ...(await readCheckedScratchWidget(root, origin, source.markdown)), markdown: source.markdown }
@@ -207,10 +216,14 @@ export function registerScratchpadIpc(ipc: ScratchpadIpcRegistrar, deps: Scratch
   }, { announces: false })
   handle('scratchpad:external-search', async ({ store, root, sender, input }): Promise<{ results: ScratchExternalResult[]; status: ScratchExternalStatus; note?: string }> => {
     const source = sourceOf(input.source)
+    const vault = input.vault
+    if (source === 'talkweaver' && vault !== undefined && (typeof vault !== 'string' || !vault.trim() || vault.includes('\0'))) {
+      throw new Error('Check the TalkWeaver vault selected for this search.')
+    }
     const service = externalService()
     const found = await service.search(source, {
       query: typeof input.query === 'string' ? input.query : '',
-      ...(typeof input.vault === 'string' ? { vault: input.vault } : {}),
+      ...(source === 'talkweaver' && typeof vault === 'string' ? { vault } : {}),
       ...(input.mode === 'meaning' || input.mode === 'words' ? { mode: input.mode } : {}),
     })
     if (deps.stateForSender(sender).workspace?.root !== root) throw new Error(STALE)

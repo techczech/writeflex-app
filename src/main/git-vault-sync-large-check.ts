@@ -23,7 +23,7 @@ export async function checkLargeFileContents(c:Context,selection:SyncSelection):
    if(m)pointer={oid:m[1],size:BigInt(m[2])}
   }
   const file=await open(join(c.root,name),constants.O_RDONLY|constants.O_NOFOLLOW)
-  let unchanged=false
+  let unchanged = false, recorded: 'unchanged' | 'changed' | undefined
   try {
    const opened=await file.stat({bigint:true})
    if(opened.ino!==st.ino||opened.dev!==st.dev)refuse('local-changes','The file changed during the large-file check.',name.slice(c.prefix.length))
@@ -33,9 +33,12 @@ export async function checkLargeFileContents(c:Context,selection:SyncSelection):
    const sameFile=evidenceMatches(proof,after,{...entry},entry)
    // A pointer-only checkout and a hydrated payload are both valid unchanged LFS views.
    unchanged=sameFile&&(blobHash.digest('hex')===entry.oid||!!(pointer&&pointer.size===st.size&&payloadHash.digest('hex')===pointer.oid))
-   if(unchanged&&evidenceMatches(proof,st,indexEntries.get(name),entry))verified.set(name,proof)
+   if (sameFile && evidenceMatches(proof, st, indexEntries.get(name), entry)) {
+    recorded = unchanged ? 'unchanged' : 'changed'
+    verified.set(name, unchanged ? proof : { ...proof, state: 'changed' })
+   }
   }finally{await file.close()}
-  checks.push({path:name.slice(c.prefix.length),state:verified.has(name)?'unchanged':unchanged?'needs-checking':'changed'})
+  checks.push({path:name.slice(c.prefix.length),state: recorded ?? (unchanged ? 'needs-checking' : 'changed')})
  }
  if(await c.git.text(['rev-parse','HEAD'])!==head||!(await readFile(c.index)).equals(original))refuse('repository-changed','Git changed during the large-file check. Nothing was sent.')
  for(const [path,proof] of verified){const st=await lstat(join(c.root,path),{bigint:true});if(!evidenceMatches(proof,st,indexEntries.get(path),tree.get(path)))refuse('local-changes','The file changed during the large-file check.',path.slice(c.prefix.length))}

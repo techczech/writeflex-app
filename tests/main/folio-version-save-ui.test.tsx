@@ -126,6 +126,9 @@ describe('the sheet\'s words', () => {
   test('each inserted file names its version, or says a new one is made with this', () => {
     expect(insertedVersionLabel(FACTS.inserted[0])).toBe('version 2, “Outliers removed”')
     expect(insertedVersionLabel(FACTS.inserted[1])).toBe('a new version, saved with this one')
+    expect(insertedVersionLabel({ ...FACTS.inserted[1], hash: null })).toBe(
+      'could not check the version. Make sure the file is available, then try again.',
+    )
   })
 
   test('places are named as the writer knows them', () => {

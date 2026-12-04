@@ -593,29 +593,28 @@ export function copyZoteroDatabaseBeforeWriting(
   // The destination is ReadFlex's own, so the GENERAL guard applies to it with no exception.
   assertNotInZoteroDataDirectory(backupDirectory);
   mkdirSync(backupDirectory, { recursive: true });
-  const backupPath = join(
-    backupDirectory,
-    `zotero-before-${Math.floor(statSync(databasePath).mtimeMs)}.sqlite`,
-  );
+  const backupName = `zotero-before-${Math.floor(statSync(databasePath).mtimeMs)}.sqlite`;
+  const backupPath = join(backupDirectory, backupName);
   if (!existsSync(backupPath)) {
     copyFileSync(databasePath, backupPath);
   }
-  pruneBackups(backupDirectory, keep);
+  pruneBackups(backupDirectory, keep, backupName);
   return backupPath;
 }
 
-function pruneBackups(backupDirectory: string, keep: number): void {
+function pruneBackups(backupDirectory: string, keep: number, currentBackup: string): void {
   if (keep <= 0) {
     return;
   }
   const backups = readdirSync(backupDirectory)
-    .filter((name) => /^zotero-before-\d+\.sqlite$/.test(name))
+    .filter((name) => name !== currentBackup && /^zotero-before-\d+\.sqlite$/.test(name))
     .map((name) => ({
       name,
       stamp: Number(name.replace(/\D/g, "")),
     }))
     .sort((left, right) => right.stamp - left.stamp);
-  for (const stale of backups.slice(keep)) {
+  // A restored library can have an older mtime than any historical backup.
+  for (const stale of backups.slice(keep - 1)) {
     const path = join(backupDirectory, stale.name);
     assertNotInZoteroDataDirectory(path);
     rmSync(path, { force: true });

@@ -113,6 +113,14 @@ export function collectionDir(workspace: Pick<Workspace, 'root'>, input: { dir?:
   return canonicalFolioDir(workspace.root, dir)
 }
 
+/** An omitted folder means the workspace root. A malformed supplied target cannot select it. */
+function checkedPlanDir(workspace: Workspace, value: unknown): string {
+  if (value === undefined || value === '') return ''
+  if (typeof value !== 'string' || value.includes('\0')) throw new Error('Check the Folio folder.')
+  try { assertRelativeWorkspacePath(value.replaceAll('\\', '/')) } catch { throw new Error('Check the Folio folder.') }
+  return canonicalFolioDir(workspace.root, value)
+}
+
 const isDirection = (value: unknown): value is TitleFixDirection => value === 'heading-to-title' || value === 'title-to-heading'
 
 /**
@@ -219,22 +227,22 @@ export function registerPlanIpcHandlers<State>(
     if (!store.setFolioRoomState(key, { ...current, identityLinksAttempted: true })) throw new Error('Could not remember this Folio’s completed chapter-link action.')
   }
   // Only explicit author opening/command calls these. A negative preflight never enters a renderer save queue.
-  ipc.handle('plan:identity-check', async (event, input: { dir?: string; root?: string; force?: boolean }) => {
+  ipc.handle('plan:identity-check', async (event, input: { dir?: unknown; root?: unknown; force?: unknown }) => {
     const { workspace } = context(event)
-    if (input?.root !== workspace.root) throw new Error('The Collection changed. Open the Folio again.')
-    const dir = collectionDir(workspace, input)
-    if (!input.force && attempted(workspace, dir)) return false
+    if (Array.isArray(input) || input?.root !== workspace.root) throw new Error('The Collection changed. Open the Folio again.')
+    const dir = checkedPlanDir(workspace, input.dir)
+    if (input.force !== true && attempted(workspace, dir)) return false
     const qualifies = (await prepareFolioIdentityLinks(workspace, dir)) !== null
     return qualifies
   })
-  ipc.handle('plan:open', async (event, input: { dir?: string; root?: string; force?: boolean }) => {
+  ipc.handle('plan:open', async (event, input: { dir?: unknown; root?: unknown; force?: unknown }) => {
     const { workspace, options, state } = context(event)
-    if (input?.root !== workspace.root) throw new Error('The Collection changed. Open the Folio again.')
-    const dir = collectionDir(workspace, input)
+    if (Array.isArray(input) || input?.root !== workspace.root) throw new Error('The Collection changed. Open the Folio again.')
+    const dir = checkedPlanDir(workspace, input.dir)
     // The lock also makes two windows attempting the same Folio a single automatic attempt.
     const { withPlanLock } = await import('./plan-lock')
     return withPlanLock(workspace, dir, async () => {
-      if (!input.force && attempted(workspace, dir)) return { changed: false }
+      if (input.force !== true && attempted(workspace, dir)) return { changed: false }
       const result = await openFolioFileIdentity(workspace, dir, options)
       if (result.changed && result.indexPath) {
         dependencies.notifyCollectionChanged(state, [result.indexPath])
@@ -364,13 +372,18 @@ export function registerPlanIpcHandlers<State>(
     return outcome.result
   })
 
-  ipc.handle('plan:room-map', async (event, input: { dir?: string; session?: string; stateKey?: string; ops?: unknown; token?: string }) => {
-    if (!input || typeof input !== 'object') throw new Error('Invalid map edit.')
+  ipc.handle('plan:room-map', async (event, input: { dir?: unknown; session?: unknown; stateKey?: unknown; ops?: unknown; token?: unknown }) => {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('Check the map edit.')
+    const { token, session, stateKey } = input
+    if (token !== undefined && (typeof token !== 'string' || !token.trim())) throw new Error('Check the map Undo token.')
     const { workspace, options, state } = context(event)
-    const dir = collectionDir(workspace, input)
-    if (input.stateKey !== roomStateKey(workspace, dir) || typeof input.session !== 'string' || !input.session || input.session.length > 128) throw new Error('The workspace changed. The map was not saved.')
+    const dir = checkedPlanDir(workspace, input.dir)
+    if (stateKey !== roomStateKey(workspace, dir) || typeof session !== 'string' || !session || session.length > 128) throw new Error('The workspace changed. The map was not saved.')
     const ws = new FolioWorkspace(workspace, dir)
-    const answer = typeof input.token === 'string' ? await undoMap(ws, input.token, { beforeWrite: options.beforeIndexWrite, session: input.session, expectedOwner: input.stateKey }) : await writeMap(ws, validateMapOps(input.ops), { beforeWrite: options.beforeIndexWrite, session: input.session, expectedOwner: input.stateKey })
+    const writeOptions = { beforeWrite: options.beforeIndexWrite, session, expectedOwner: stateKey }
+    const answer = token === undefined
+      ? await writeMap(ws, validateMapOps(input.ops), writeOptions)
+      : await undoMap(ws, token, writeOptions)
     if (answer.ok && answer.path) { dependencies.notifyCollectionChanged(state, [answer.path]); dependencies.notifyChangedOnDisk(state, [answer.path]) }
     return answer
   })
@@ -605,9 +618,10 @@ export function registerPlanIpcHandlers<State>(
   // frontmatter). The owner's own click, written directly after a checkpoint. Only a part the Plan lists or knows.
   // `locate: true` (the margin card's "No heading in the text") names no folder: the Folio holding the part is found,
   // and the same Plan-membership check below still applies.
-  ipc.handle('plan:set-heading-mode', async (event, input: { dir?: string; path?: unknown; mode?: unknown; locate?: unknown; basis?: unknown }) => {
-    if (typeof input?.path !== 'string' || (input.mode !== 'own' && input.mode !== 'none')) throw new Error('Invalid heading choice.')
-    assertRelativeWorkspacePath(input.path)
+  ipc.handle('plan:set-heading-mode', async (event, input: { dir?: unknown; path?: unknown; mode?: unknown; locate?: unknown; basis?: unknown }) => {
+    if (Array.isArray(input) || typeof input?.path !== 'string' || input.path.includes('\0')) throw new Error('Check the part’s document path.')
+    if (input.mode !== 'own' && input.mode !== 'none') throw new Error('Check the heading choice.')
+    try { assertRelativeWorkspacePath(input.path) } catch { throw new Error('Check the part’s document path.') }
     // From the open document's owner route (the margin card on the open part): the version its buffer is
     // based on. The answer then carries this call's receipt, as goal:set's does (save fix, parcel 2a).
     if (input.basis !== undefined && !isSaveBasis(input.basis)) throw new SaveWithoutBasis(input.path)
@@ -615,7 +629,7 @@ export function registerPlanIpcHandlers<State>(
     const { state, workspace } = context(event)
     const located = input.locate === true ? await folioContaining(workspace, input.path) : null
     if (input.locate === true && !located) throw new Error('That file is not a part of a Folio.')
-    const dir = collectionDir(workspace, located ? { dir: located.dir } : input)
+    const dir = checkedPlanDir(workspace, located ? located.dir : input.dir)
     // A located part is a piece of its Folio by the Folio's own reading (a Folio with no Index Note has no Plan to list it in).
     if (located) {
       if (!located.pieces.includes(input.path)) throw new Error('That file is not a part of this Folio.')

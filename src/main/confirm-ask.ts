@@ -20,6 +20,10 @@ export function askConfirm(window: BrowserWindow, spec: ConfirmSpec): Promise<bo
 }
 
 export function registerConfirmIpc(): () => void {
-  ipcMain.handle('confirm:answer', (_event, id: number, ok: boolean) => { waiting.get(id)?.(ok === true) })
+  ipcMain.handle('confirm:answer', (_event, id: unknown, ok: unknown) => {
+    if (typeof id !== 'number' || !Number.isSafeInteger(id) || id < 1) throw new Error('Check which confirmation you are answering.')
+    if (typeof ok !== 'boolean') throw new Error('Check the confirmation answer. Choose yes or no.')
+    waiting.get(id)?.(ok)
+  })
   return () => { ipcMain.removeHandler('confirm:answer') }
 }

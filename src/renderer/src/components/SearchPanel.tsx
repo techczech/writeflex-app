@@ -18,10 +18,12 @@ type SearchPanelProps = {
   /** The window's focused folder (ticket 03). While set, search defaults to it and a two-way switch
    *  widens to everywhere, both counts shown; with no focus the switch is absent. */
   focus?: FolderFocus | null
+  /** Changes when the listing adds, removes or renames a path. */
+  filePaths?: string
 }
 
 type ScopeSide = 'folder' | 'everywhere'
-type SearchIdentity = { query: string; folder: string | null; side: ScopeSide }
+type SearchIdentity = { query: string; folder: string | null; side: ScopeSide; filePaths?: string }
 type SearchOutcome = { results: SearchResults; error?: never } | { error: string; results?: never }
 
 /**
@@ -34,7 +36,7 @@ type SearchOutcome = { results: SearchResults; error?: never } | { error: string
  * piece at its best line; a click opens directly. With a focused folder (ticket 03) the search is
  * scoped to it, and a two-way switch — "This folder/folio/collection N" / "Everywhere N" — widens it.
  */
-export default function SearchPanel({ onOpenHit, onClose, focus = null }: SearchPanelProps): JSX.Element {
+export default function SearchPanel({ onOpenHit, onClose, focus = null, filePaths }: SearchPanelProps): JSX.Element {
   const [query, setQuery] = useState('')
   const [reply, setReply] = useState<{ identity: SearchIdentity; outcome: SearchOutcome } | null>(null)
   const [selected, setSelected] = useState(0)
@@ -47,14 +49,14 @@ export default function SearchPanel({ onOpenHit, onClose, focus = null }: Search
   if (scope.folder !== focusPath) setScope({ folder: focusPath, side: 'folder' })
   const side = focusPath === null ? 'everywhere' : scope.side
   const trimmed = query.trim()
-  const identity = useMemo<SearchIdentity>(() => ({ query: trimmed, folder: focusPath, side }), [trimmed, focusPath, side])
+  const identity = useMemo<SearchIdentity>(() => ({ query: trimmed, folder: focusPath, side, filePaths }), [trimmed, focusPath, side, filePaths])
   const current = reply?.identity === identity ? reply.outcome : null
   const results = current?.results
   const pending = Boolean(trimmed && !current)
   const hitCount = results?.matches.length ?? 0
   const selectedHit = results?.matches[selected]
   // Both counts describe the same query and folder, so they can stay visible across a side switch.
-  const counts = reply?.identity.query === trimmed && reply.identity.folder === focusPath && reply.outcome.results?.scope?.folder === focusPath
+  const counts = reply?.identity.filePaths === filePaths && reply?.identity.query === trimmed && reply.identity.folder === focusPath && reply.outcome.results?.scope?.folder === focusPath
     ? reply.outcome.results.scope
     : undefined
 

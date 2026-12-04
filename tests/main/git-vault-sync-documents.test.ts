@@ -22,7 +22,7 @@ testWithSafeSyncGitAndGitleaks('send from Mac A arrives at Mac B; ignored files 
     await f.put(f.a, '.writeflex/state.json', '{"local":true}'); await f.put(f.a, '.bridle/session.json', '{"local":true}')
     expect((await f.A.status(f.av)).state).toBe('waiting-to-send')
     expect((await f.A.send(f.av)).state).toBe('up-to-date')
-    expect(f.git(f.a, 'log', '-1', '--format=%s')).toBe('WriteFlex: 1 documents from Mac A')
+    expect(f.git(f.a, 'log', '-1', '--format=%s')).toBe('WriteFlex: 1 document from Mac A')
     expect(f.git(f.a, 'ls-tree', '-r', '--name-only', 'HEAD')).not.toMatch(/ignored.md|\.writeflex|\.bridle/)
     const result = await f.B.fetchAndIntegrate(f.bv)
     expect(result.state).toBe('incoming'); expect(result.incoming).toContainEqual({ path: 'draft.md', kind: 'changed' })
@@ -222,5 +222,24 @@ testWithSafeSyncGitAndGitleaks('arrivals stay listed through an empty receive un
     await f.put(f.a, 'second.md', 'Writing from A.\n')
     const sent = await f.A.send(f.av)
     expect(sent.incoming).toEqual([]); expect(sent.state).toBe('up-to-date')
+  } finally { await f.close() }
+}, timeout)
+
+testWithSafeSyncGitAndGitleaks('outgoing subjects distinguish one document, several documents and version history', async () => {
+  const f = await fixture()
+  try {
+    const subject = () => f.git(f.remote, 'log', '-1', '--format=%s', 'main')
+    const send = async (expected: string) => {
+      expect((await f.A.send(f.av)).reason).toBeUndefined()
+      expect(subject()).toBe(expected)
+      expect(f.git(f.remote, 'log', '-1', '--format=%B', 'main')).toContain('WriteFlex-Computer: Mac A')
+    }
+    await f.put(f.a, 'draft.md', 'One document.\n')
+    await send('WriteFlex: 1 document from Mac A')
+    await f.put(f.a, 'draft.md', 'First of two.\n')
+    await f.put(f.a, 'second.md', 'Second of two.\n')
+    await send('WriteFlex: 2 documents from Mac A')
+    await f.put(f.a, '.bridle/journal.jsonl', JSON.stringify({ kind: 'restore-point', id: 'subject-check', ts: 1, label: 'History only' }) + '\n')
+    await send('WriteFlex: version history from Mac A')
   } finally { await f.close() }
 }, timeout)

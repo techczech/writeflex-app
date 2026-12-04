@@ -99,7 +99,10 @@ try {
   const lifecycleGit = started.slice(mark).filter(gitRun)
   // The Sync tab: open, status and every action the panel or a command could send.
   const views = [] as any[]
-  for (const action of ['open', 'status', 'enable', 'send', 'fetch', 'disable', 'wait', 'done', 'e2e-idle']) views.push(await handlers.get('git-sync:call')({ sender }, { action, value: action === 'wait' ? 1 : undefined }))
+  for (const action of ['open', 'status', 'enable', 'send', 'fetch', 'disable', 'wait', 'done', 'e2e-idle']) {
+    const value = action === 'wait' ? 1 : action === 'done' ? 'fixture-pair' : undefined
+    views.push(await handlers.get('git-sync:call')({ sender }, { action, value }))
+  }
   await Bun.sleep(500)
   const tabMutating = started.slice(mark).filter(gitRun).filter(c => c.some(a => MUTATING.includes(a)))
   const after = { ...(await snapshot(f)), flags: f.git(f.a, 'ls-files', '-v'), remote: f.git(f.remote, 'rev-parse', 'refs/heads/main'), transaction: existsSync(join(f.a, '.git/index.writeflex-transaction.json')) }

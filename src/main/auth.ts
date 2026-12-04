@@ -1,4 +1,4 @@
-import { AuthFlowBroker, registerAuthIpc, type AuthBrokerIo, type IpcMainLike } from '@bridle/electron/main'
+import { AUTH_CHANNELS, AuthFlowBroker, registerAuthIpc, type AuthBrokerIo, type IpcMainLike } from '@bridle/electron/main'
 import type { BridleAuth } from '@bridle/core'
 
 /**
@@ -21,7 +21,43 @@ export function registerWriteFlexAuth(
 ): { broker: AuthFlowBroker; dispose: () => void } {
   const broker = new AuthFlowBroker(auth, io, { include: [...WRITEFLEX_AUTH_PROVIDERS] })
   const stopChanges = auth.onChange(slotsChanged)
-  const unregister = registerAuthIpc(ipcMain, broker)
+  const unregister = registerAuthIpc({
+    handle(channel, listener) {
+      ipcMain.handle(channel, (event, input: unknown) => listener(event, checkedAuthInput(channel, input)))
+    },
+    removeHandler: channel => ipcMain.removeHandler(channel),
+  }, broker)
   const dispose = (): void => { stopChanges(); unregister() }
   return { broker, dispose }
+}
+
+/** Check interactive fields before the shared broker starts or settles an authentication operation. */
+function checkedAuthInput(channel: string, raw: unknown): unknown {
+  const input = raw !== null && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, unknown> : {}
+  switch (channel) {
+    case AUTH_CHANNELS.login: {
+      const providerId = authProvider(input.providerId)
+      return { providerId, method: typeof input.method === 'string' ? input.method : undefined }
+    }
+    case AUTH_CHANNELS.respond: {
+      const { requestId, value } = input
+      if (typeof requestId !== 'string' || !requestId.trim()) throw new Error('Check which sign-in request you are answering.')
+      if (value !== undefined && typeof value !== 'string') throw new Error('Check the sign-in reply. Enter it as text.')
+      return { requestId, value }
+    }
+    case AUTH_CHANNELS.setApiKey: {
+      const providerId = authProvider(input.providerId)
+      if (typeof input.key !== 'string' || !input.key.trim()) throw new Error('Check the API key. Enter it as text.')
+      return { providerId, key: input.key }
+    }
+    case AUTH_CHANNELS.logout:
+      return authProvider(raw)
+    default:
+      return raw
+  }
+}
+
+function authProvider(value: unknown): string {
+  if (typeof value !== 'string' || !value.trim() || value.includes('\0')) throw new Error('Check the account provider in Settings.')
+  return value
 }
