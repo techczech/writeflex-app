@@ -9,6 +9,32 @@ import { routeForOpenedFile, type PartRoute } from '../../../shared/folio-surfac
 /** What the routing says when it cannot send a part to its workspace's Text tab. The user stays where they were. */
 export const PART_ROUTE_REFUSAL = 'Could not open that part in its Folio. Nothing was changed; try opening it again.'
 
+/**
+ * The Collection a piece belongs to: the nearest ANCESTOR folder the Collection organ recognises as
+ * one, else the piece's own folder. Asked by the wikilink resolver and by the Export sheet — which
+ * must agree, because the sheet offers a bundle of exactly the Collection the links resolve within.
+ */
+export async function resolveCollectionDir(
+  path: string,
+  collectionStatus: (dir: string) => Promise<{ collection: boolean }>,
+  isCurrent?: () => boolean,
+): Promise<string> {
+  const start = path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : ''
+  const ancestors: string[] = []
+  let cursor = start
+  for (;;) {
+    ancestors.push(cursor)
+    if (cursor === '') break
+    cursor = cursor.includes('/') ? cursor.slice(0, cursor.lastIndexOf('/')) : ''
+  }
+  for (const candidate of ancestors) {
+    const status = await collectionStatus(candidate)
+    if (isCurrent?.() === false) break
+    if (status.collection) return candidate
+  }
+  return start
+}
+
 /** Folder identity is read once in main; renderer applies the same answer. */
 export type FolderFolioApi = { readFolioDeclaration: (dir: string) => Promise<{ isFolio: boolean }> }
 export async function folderIsFolio(dir: string, api: FolderFolioApi): Promise<boolean> {

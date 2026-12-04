@@ -143,7 +143,7 @@ export function useFolioRunningOrder({ say, write, refresh, root, openDir, planD
   const touch = useCallback((path: string, order: string[]) => { tick.current += 1; setTouched({ tick: tick.current, path, order }) }, [])
   const tell = useCallback((message: string, action?: FlashAction) => { say(message, action); setAnnouncement(message) }, [say])
 
-  const guarded = useCallback((step: () => Promise<boolean>, linking = false): Promise<boolean> => {
+  const guarded = useCallback((step: () => Promise<boolean>, linking = false, onBusy?: () => void): Promise<boolean> => {
     const run = authorQueue.current(async () => {
       onChangeStart?.()
       try { return await step() } catch (error) {
@@ -151,7 +151,7 @@ export function useFolioRunningOrder({ say, write, refresh, root, openDir, planD
         refresh()
         return false
       }
-    }, linking)
+    }, linking, onBusy)
     return run
   }, [refresh, tell, onChangeStart])
 
@@ -279,7 +279,7 @@ export function useFolioRunningOrder({ say, write, refresh, root, openDir, planD
     setAnnouncement(`${addedAnnouncement(titles, result.order.indexOf(addedPaths[0]) + 1, result.order.length)}${result.note ? ` ${result.note}` : ''}`)
     touch(addedPaths[0], result.order)
     return true
-  }), [guarded, refresh, remember, writeSeen, say, tell, touch, undo])
+  }, false, () => tell('Wait for the current running-order change to finish, then try again.')), [guarded, refresh, remember, writeSeen, say, tell, touch, undo])
 
   const sortPlan = useCallback((dir: string, parts: readonly PlanPartKey[], frontMatter?: readonly boolean[]): Promise<boolean> => guarded(async () => {
     // Front matter and contents are each sorted in place: the sort never moves a part across the boundary (ADR-0046).

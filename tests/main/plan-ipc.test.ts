@@ -281,6 +281,31 @@ test('folio:move-piece, folio:add-pieces and folio:remove-added run the real wri
   expect(api.collectionChanges.at(-1)).toContain('report/_report-structure.json')
 })
 
+test('the Folio Add All request appends Snippets after the separate Add of Glossary', async () => {
+  const chapters = ['Alpha', 'Beta', 'Gamma', 'Delta']
+  const paths = (names: string[]) => names.map(name => `guide/${name}.md`)
+  const manifest = `guide/${MANIFEST_NAME}`
+  const index = 'guide/_guide_INDEX.md'
+  await write(manifest, JSON.stringify({
+    schema_version: 1, content_root: '', files: chapters.map(name => ({ path: `${name}.md` })),
+  }))
+  await write(index, `# Guide\n\n## Running order\n\n${chapters.map(name => `- [[${name}]]\n`).join('')}`)
+  for (const name of [...chapters, 'Glossary', 'Snippets', '_hidden']) await write(`guide/${name}.md`, `# ${name}\n`)
+
+  const api = harness()
+  const afterAdd = [...chapters, 'Glossary']
+  expect(await api.invoke('folio:add-pieces', {
+    dir: 'guide', paths: ['guide/Glossary.md'], expected: paths(chapters),
+  })).toMatchObject({ ok: true, order: paths(afterAdd) })
+  expect(await api.invoke('folio:add-pieces', {
+    dir: 'guide', paths: ['guide/Snippets.md'], expected: paths(afterAdd),
+  })).toMatchObject({ ok: true, order: paths([...afterAdd, 'Snippets']) })
+  expect(JSON.parse(await read(manifest)).files.map((file: { path: string }) => file.path)).toEqual(
+    [...afterAdd, 'Snippets'].map(name => `${name}.md`),
+  )
+  expect(await read(index)).toContain('- [[./Glossary.md|Glossary]]\n- [[./Snippets.md|Snippets]]')
+})
+
 test('a refused folio change publishes nothing and checkpoints nothing', async () => {
   await folioFixture()
   const api = harness()

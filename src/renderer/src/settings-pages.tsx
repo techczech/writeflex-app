@@ -224,7 +224,7 @@ function GitSyncPreferences({ view, showSection }: { view: SettingsView; showSec
     return () => { active = false; ++toolsRequest.current }
   }, [askTools])
   const change = (id: string, value: { enabled?: boolean; wait?: number }): void => {
-    void window.writeflexSettings.gitSync(id, value).then(() => setProblem(null), e => setProblem(String(e.message ?? e)))
+    void window.writeflexSettings.gitSync(id, value).then(() => setProblem(null), e => setProblem(humanReadableError(e, stopSentences['operation-failed'])))
   }
   const note = running === null ? null
     : enabled && running ? "Git sync is set per vault on this Mac. Turn it on in a vault's Sync tab; the vaults you have turned it on for are listed here."

@@ -1,6 +1,6 @@
 import { folioOpenTarget, type FolioOpenPart } from '../components/FolioOpenButton'
 
-type FolderOpenReads = {
+export type FolderOpenReads = {
   declaration: (dir: string) => Promise<{ isFolio: boolean }>
   parts: (dir: string) => Promise<readonly FolioOpenPart[]>
   rememberedPath: (dir: string) => Promise<string | null | undefined>

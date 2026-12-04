@@ -736,6 +736,10 @@ export class ReaderEmbed {
         throw new Error("Reader page targets are one-based integers");
       }
       await reader.navigate({ pageIndex: target.page - 1 });
+      if (this.#kind === "pdf") {
+        // A fit-to-width resize can arrive before the scroll event updates the PDF location.
+        readerViewWindow(this.#requireView())?.PDFViewerApplication?.pdfViewer?.update?.();
+      }
       return;
     }
     if ("annotationKey" in target) {

@@ -23,9 +23,9 @@ export class SendProgress {
  changed() {this.stalled=undefined}
 }
 
-/** A refusal waits for repository movement, not more full selections of unchanged ancestry. */
-export const isLargeSyncRefusal=(code?:string)=>code==='held-file-in-history'||code==='large-file-changed-elsewhere'
+/** A large-file refusal waits for repository movement. */
 export async function retryBlockChanged(root:string,block:import('./git-vault-sync-types').GitSyncRetryBlock,gitEnv:Record<string,string>={}):Promise<boolean> {
+ if (block.expiresAt !== undefined && Date.now() >= block.expiresAt) return true
  const {inspectGitVault}=await import('./git-vault-discovery')
  const d=await inspectGitVault(root,{gitEnv,timeoutMs:5000})
  if(d.state!=='ready')return true
@@ -33,5 +33,5 @@ export async function retryBlockChanged(root:string,block:import('./git-vault-sy
  const head=await git.text(['rev-parse','HEAD']),indexPath=await git.text(['rev-parse','--path-format=absolute','--git-path','index'])
  if(head!==block.head||createHash('sha256').update(await readFile(indexPath)).digest('hex')!==block.index)return true
  // Query the branch identity only: this neither fetches blobs nor walks the working folder.
- try{const remote=(await git.network(['ls-remote','--heads',d.remote,`refs/heads/${d.branch}`])).out.toString().split(/\s/)[0];return remote!==block.remote}catch{return false}
+ try{const remote=(await git.network(['ls-remote','--heads',d.remote,`refs/heads/${d.branch}`], d)).out.toString().split(/\s/)[0];return remote!==block.remote}catch{return false}
 }

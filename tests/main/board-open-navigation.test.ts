@@ -1,35 +1,9 @@
 import { expect, test } from 'bun:test'
-import { readFileSync } from 'node:fs'
-import ts from 'typescript'
 import { createDocumentOwner } from '../../src/renderer/src/app/document-owner'
 import { folderIsFolio } from '../../src/renderer/src/app/folio-routing'
+import { createNavigationActions, type NavigationRoute } from '../../src/renderer/src/app/navigation-actions'
 import { createUnsavedRegistry } from '../../src/renderer/src/app/unsaved-registry'
 import type { WriteAnswer } from '../../src/renderer/src/app/write-buffer'
-
-// Drive App's actual Board entry, tab activation and outgoing flush without an Electron window.
-const app = ts.createSourceFile('App.tsx', readFileSync(new URL('../../src/renderer/src/app/App.tsx', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX)
-const component = app.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'App') as ts.FunctionDeclaration
-const names = new Set([
-  'pendingPaletteSkill', 'retirePaletteSkill',
-  'queuedFolderOpen', 'folderOpenRequest', 'collectionRenameFollow',
-  'boardOpenRequest', 'pendingBoardOpen', 'retireOpenBoard', 'createFollowUp',
-  'queuedPlanOpen', 'planOpenRequest', 'retirePlanOpen', 'navigationGeneration',
-  'editorRef', 'retireBoardAndCollectionOpens', 'retireFolderOpen', 'activate', 'flushPaths',
-  'startBoardOpen', 'openBoard', 'resumeBoardOpen',
-])
-const callbacks = component.body!.statements
-  .filter(node => ts.isVariableStatement(node) && node.declarationList.declarations.some(decl => names.has(decl.name.getText(app))))
-  .map(node => node.getText(app)).join('\n')
-const boardEntry = ts.transpile(`
-  let tabsHydrated = initiallyHydrated
-  ${callbacks}
-  return {
-    openBoard, activate, resumeBoardOpen,
-    armSkill: (id) => { pendingPaletteSkill.current = { id } },
-    bind: (nextRoot) => { root = nextRoot; documentWorkspaceRef.current = {}; resumeBoardOpen() },
-    hydrate: (active) => { activeRef.current = active; tabsHydrated = true; resumeBoardOpen() },
-  }
-`, { target: ts.ScriptTarget.ES2022 })
 
 const A = 'a/draft.md'
 const B = 'b/draft.md'
@@ -55,8 +29,6 @@ function harness(initiallyHydrated = true) {
   const resolution = barrier<{ collection: boolean }>()
   const persist = barrier<void>()
   const save = barrier<WriteAnswer>()
-  const activeRef = { current: initiallyHydrated ? A : null as string | null }
-  const documentWorkspaceRef = { current: initiallyHydrated ? {} : null }
   const refused = (message: string, announce = true) => {
     calls.push('save refused')
     if (announce) calls.push(`status:${message}`)
@@ -73,9 +45,7 @@ function harness(initiallyHydrated = true) {
       refusedByMain: (_path, message, announce = true) => refused(message, announce),
     },
   })
-  const retiredSkills: string[] = []
   const writeflex = {
-    threads: { retirePaletteSkill: async (id: string) => { retiredSkills.push(id) } },
     collection: {
       status: (dir: string) => {
         calls.push(`resolve:${dir}`)
@@ -93,50 +63,68 @@ function harness(initiallyHydrated = true) {
       },
     },
   }
-  let scratchpadRetirements = 0
   let holdPersistence = false
   let holdResolution = false
-  const ports = {
-    window: { writeflex, dispatchEvent: (event: CustomEvent) => calls.push(`focus:${event.detail}`) },
-    useCallback: (callback: unknown) => callback,
-    useRef: (current: unknown) => ({ current }),
-    folioOpenNavigation: { retire: noop },
-    retireScratchpadVersionOpen: () => { scratchpadRetirements += 1 },
-    pendingEditorJump: { current: null },
-    filesActivation: { current: null },
-    initiallyHydrated, root: initiallyHydrated ? '/workspace' : undefined, activeRef, documentWorkspaceRef,
-    owner, cancelAutosaveFor: noop,
-    activeCollectionDir: '', boardActive: false, boardDir: 'old-board', collectionDir: null,
-    setCollectionDir: (dir: string | null) => calls.push(`collection:${dir}`),
-    setOpenPlanRequested: (open: boolean) => calls.push(`plan:${open}`),
-    setSelectedFolderPiece: () => calls.push('clear selection'),
-    flash: (message: string) => calls.push(`status:${message}`),
-    collectionDirFor: async (path: string) => {
-      const dir = path.split('/')[0]
-      await writeflex.collection.status(dir)
-      return dir
+  let route: NavigationRoute = {
+    workspace: initiallyHydrated ? {} : undefined,
+    hydrated: initiallyHydrated,
+    activeTab: initiallyHydrated ? A : null,
+    piece: initiallyHydrated ? A : null,
+    folder: null,
+    fallbackFolder: '',
+    folderFocus: null,
+    collection: null,
+    room: null,
+    roomText: null,
+    surface: {},
+  }
+  const actions = createNavigationActions()
+  const effects = {
+    flushPiece: async (path: string, mayAnnounceSaveFailure: () => boolean) =>
+      (await owner.flush([path], { mayAnnounceSaveFailure })).status === 'saved',
+    collectionStatus: writeflex.collection.status,
+    folioDirOf: async (dir: string) => dir,
+    isFolio: (dir: string) => folderIsFolio(dir, writeflex),
+    writeRoomPreference: writeflex.folioRoom.setState,
+    openPlan: (dir: string, view: string) => {
+      calls.push(`plan:${dir}:${view}`)
+      commit({ folder: dir, surface: {} })
     },
-    folderIsFolio,
-    ROOM_VIEW_EVENT: 'writeflex:folio-room-view',
-    BOARD_TAB_ID: BOARD,
-    tabsRef: { current: [A, B, BOARD] },
-    boardSeenStatusesRef: { current: new Set() },
-    setBoardFilter: () => calls.push('clear filter'),
-    setBoardDir: (dir: string) => calls.push(`board folder:${dir}`),
-    openTab: (id: string) => calls.push(`focus:${id}`),
-    activateTab: (path: string) => { activeRef.current = path; calls.push(`tab:${path}`) },
+    openBoard: (dir: string) => {
+      calls.push(`board folder:${dir}`, `focus:${BOARD}`)
+      commit({ activeTab: BOARD, piece: null, folder: dir, surface: {} })
+    },
+    openFolioCards: (dir: string) => {
+      calls.push('clear selection', 'plan:true', `collection:${dir}`)
+      commit({ folder: dir, surface: {} })
+    },
+    folderReads: { declaration: writeflex.readFolioDeclaration, parts: async () => [], rememberedPath: async () => null },
+    openFolder: noop,
+    reportFolderFailure: noop,
+    writeFollowUps: {
+      isListed: () => false, openCreated: noop, openRenamed: noop,
+      keepRenameFocus: noop, followTurnBack: noop, reportCreateFailure: noop,
+    },
+    reportSaveRefusal: () => calls.push('status:Could not save the current Piece — the Board stayed closed.'),
   }
-  const entry = new Function(...Object.keys(ports), boardEntry)(...Object.values(ports)) as {
-    openBoard: () => void
-    armSkill: (id: string) => void
-    activate: (path: string) => void
-    bind: (root: string) => void
-    hydrate: (active: string) => void
-    resumeBoardOpen: () => void
+  function commit(patch: Partial<NavigationRoute> = {}) {
+    route = { ...route, ...patch }
+    actions.observe({ kind: 'route-committed', route, effects })
   }
+  commit()
   return {
-    ...entry, calls, declaration, resolution, persist, save, retiredSkills,
-    scratchpadRetirements: () => scratchpadRetirements,
+    calls, declaration, resolution, persist, save, commit,
+    openBoard: () => actions.request({ kind: 'board' }),
+    openPlan: () => actions.request({ kind: 'plan', view: 'outline' }),
+    choose: (choice: 'tab' | 'collection' | 'room' | 'scratchpad') => actions.observe({ kind: 'writer-choice', choice }),
+    activate: (path: string) => {
+      actions.observe({ kind: 'writer-choice', choice: 'tab' })
+      calls.push(`tab:${path}`)
+      commit({ activeTab: path, piece: path })
+    },
+    bind: () => commit({ workspace: {}, hydrated: false }),
+    hydrate: (path: string) => commit({ hydrated: true, activeTab: path, piece: path }),
+    dispose: () => actions.observe({ kind: 'window-disposed' }),
     holdFolioPersistence: () => { holdPersistence = true },
     holdFolderResolution: () => { holdResolution = true },
     editA: () => { owner.activated(A, 'A', () => 'A'); owner.edited(A, 'A updated') },
@@ -176,11 +164,12 @@ test('returning to A is a new navigation lifetime for its earlier Board request'
 
 test('a second Board command supersedes the first in the same navigation', async () => {
   const h = harness()
-  h.openBoard()
+  const first = h.openBoard()
   await h.declaration.started
-  h.openBoard()
+  const second = h.openBoard()
+  expect(await first).toBe('superseded')
   h.declaration.resolve({ isFolio: true })
-  await afterReply()
+  expect(await second).toBe('opened')
 
   expect(h.calls.filter(call => call.startsWith('persist:'))).toHaveLength(1)
   expect(h.calls.filter(call => call === 'collection:a')).toHaveLength(1)
@@ -192,11 +181,11 @@ test('a retired Board command stops after resolving its folder', async () => {
   h.openBoard()
   await h.resolution.started
   h.activate(B)
-  h.resolution.resolve({ collection: true })
+  h.resolution.resolve({ collection: false })
   await afterReply()
   h.declaration.resolve({ isFolio: false })
   await afterReply()
-  expect(h.calls).toEqual(['resolve:a', 'collection:null', 'plan:false', 'clear selection', `tab:${B}`])
+  expect(h.calls).toEqual(['resolve:a', `tab:${B}`])
 })
 
 test('a Folio preference write admitted before a later tab change cannot then navigate or focus', async () => {
@@ -268,18 +257,17 @@ for (const result of [saveFirst, refusal]) {
 
 test('a launch Board command waits for root binding and opens from the restored tab once', async () => {
   const h = harness(false)
-  h.openBoard()
-  expect(h.scratchpadRetirements()).toBe(1)
-  h.bind('/workspace')
+  const result = h.openBoard()
+  h.bind()
   expect(h.calls).toEqual([])
 
   h.hydrate(A)
-  h.resumeBoardOpen()
+  h.commit()
   await h.declaration.started
   h.declaration.resolve({ isFolio: false })
   await afterReply()
 
-  expect(h.scratchpadRetirements()).toBe(1)
+  expect(await result).toBe('opened')
   expect(h.calls.filter(call => call.startsWith('detect:'))).toEqual(['detect:a'])
   expect(h.calls.filter(call => call === `focus:${BOARD}`)).toHaveLength(1)
   expect(h.calls).toContain('board folder:a')
@@ -287,12 +275,9 @@ test('a launch Board command waits for root binding and opens from the restored 
 
 test('navigation before tab hydration retires a waiting Board command', async () => {
   const h = harness(false)
-  h.bind('/workspace')
+  h.bind()
   h.openBoard()
-  h.armSkill('skill-for-a')
   h.activate(B)
-  expect(h.scratchpadRetirements()).toBe(2)
-  expect(h.retiredSkills).toEqual(['skill-for-a'])
   const beforeHydration = [...h.calls]
 
   h.hydrate(B)
@@ -302,11 +287,85 @@ test('navigation before tab hydration retires a waiting Board command', async ()
 
 test('a waiting Board command cannot open in a different workspace', async () => {
   const h = harness(false)
-  h.bind('/workspace')
+  h.bind()
   h.openBoard()
-  h.bind('/another-workspace')
+  h.bind()
 
   h.hydrate(B)
   await afterReply()
   expect(h.calls).toEqual([])
+})
+
+for (const choice of ['collection', 'room', 'scratchpad'] as const) {
+  test(`a ${choice} choice supersedes Board before the next route commit`, async () => {
+    const h = harness()
+    const result = h.openBoard()
+    await h.declaration.started
+    h.choose(choice)
+    h.declaration.resolve({ isFolio: true })
+    expect(await result).toBe('superseded')
+    await afterReply()
+    expect(h.calls).toEqual(['resolve:a', 'detect:a'])
+  })
+}
+
+test('an unrelated committed surface supersedes a running Board request', async () => {
+  const h = harness()
+  const result = h.openBoard()
+  await h.declaration.started
+  h.commit({ surface: {} })
+  h.declaration.resolve({ isFolio: false })
+  expect(await result).toBe('superseded')
+  await afterReply()
+  expect(h.calls).toEqual(['resolve:a', 'detect:a'])
+})
+
+test('closing and reopening a vault cannot revive its waiting Board request', async () => {
+  const h = harness(false)
+  h.bind()
+  const waiting = h.openBoard()
+  h.commit({ workspace: null })
+  expect(await h.openBoard()).toBe('unavailable')
+  h.bind()
+  h.hydrate(A)
+
+  expect(await waiting).toBe('superseded')
+  expect(h.calls).toEqual([])
+})
+
+test('window teardown retires both waiting and running Board requests', async () => {
+  const boot = harness(false)
+  const waiting = boot.openBoard()
+  boot.dispose()
+  boot.bind()
+  boot.hydrate(A)
+  expect(await waiting).toBe('superseded')
+  expect(boot.calls).toEqual([])
+  expect(await boot.openBoard()).toBe('unavailable')
+
+  const ready = harness()
+  const running = ready.openBoard()
+  await ready.declaration.started
+  ready.dispose()
+  ready.declaration.resolve({ isFolio: true })
+  expect(await running).toBe('superseded')
+  await afterReply()
+  expect(ready.calls).toEqual(['resolve:a', 'detect:a'])
+})
+
+test('the navigation owner opens the launch Plan from the hydrated tab exactly once', async () => {
+  const h = harness(false)
+  const result = h.openPlan()
+  h.bind()
+  expect(h.calls).toEqual([])
+
+  h.hydrate(A)
+  h.commit()
+  await afterReply()
+
+  expect(h.calls).toEqual([
+    'persist:a:{"view":"outline","split":false,"selected":{"title":"","path":"a/draft.md"}}',
+    'plan:a:outline',
+  ])
+  expect(await result).toBe('opened')
 })

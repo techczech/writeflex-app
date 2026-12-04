@@ -108,3 +108,45 @@ test('explicit checking reads stale large files once, records local equality evi
   expect(await large.calls()).toEqual([])
  }finally{await f.close()}
 },240000)
+
+test('a large change committed only on this Mac tells you to push it with Git', async () => {
+ const f = await fixture()
+ try {
+  await f.put(f.a, '.gitattributes', '*.lfs filter=lfs -text\n')
+  await f.put(f.a, 'inspection.lfs', 'Initial record.\n')
+  f.git(f.a, 'add', '.'); f.git(f.a, 'commit', '-m', 'Large-file baseline'); f.git(f.a, 'push')
+  const remote = f.git(f.remote, 'rev-parse', 'main')
+  await f.put(f.a, 'inspection.lfs', 'Changed record.\n')
+  f.git(f.a, 'commit', '-am', 'Change the inspection record')
+  await f.put(f.a, 'draft.md', 'Prose to send after the record.\n')
+  for (const run of [f.A.fetchAndIntegrate, f.A.send]) {
+   const stopped = await run(f.av)
+   expect(stopped.reason).toEqual({ code: 'held-file-in-history', document: 'inspection.lfs',
+    message: 'inspection.lfs is in an unsent commit. Nothing is being sent. Send that commit with Git and Git LFS, then try again.' })
+   expect(f.git(f.remote, 'rev-parse', 'main')).toBe(remote)
+  }
+  f.git(f.a, 'push')
+  expect((await f.A.send(f.av)).reason).toBeUndefined()
+  expect((await f.B.fetchAndIntegrate(f.bv)).reason?.code).toBe('large-file-changed-elsewhere')
+  expect(f.git(f.remote, 'show', 'main:draft.md')).toBe('Prose to send after the record.')
+ } finally { await f.close() }
+}, 120000)
+
+test('reading large-file evidence removes only old temporary files from its writer', async () => {
+ const f = await fixture()
+ try {
+  const { readLargeEvidence } = await import('../../src/main/git-vault-sync-large-evidence')
+  const { syncGit } = await import('../../src/main/git-vault-sync-git')
+  const dir = join(f.a, '.git')
+  const old = join(dir, 'writeflex-large-files.json.00000000-0000-4000-8000-000000000000.tmp')
+  const fresh = join(dir, 'writeflex-large-files.json.00000000-0000-4000-8000-000000000001.tmp')
+  const unrelated = join(dir, 'another-tool.tmp')
+  await Promise.all([old, fresh, unrelated].map(path => writeFile(path, '{}')))
+  const past = new Date(Date.now() - 61_000)
+  await Promise.all([old, unrelated].map(path => utimes(path, past, past)))
+  expect(await readLargeEvidence(syncGit(f.a, f.gitEnv))).toEqual(new Map())
+  expect(await fs.readdir(dir)).toContain(fresh.split('/').at(-1)!)
+  expect(await fs.readdir(dir)).toContain('another-tool.tmp')
+  await expect(lstat(old)).rejects.toMatchObject({ code: 'ENOENT' })
+ } finally { await f.close() }
+}, 120000)
