@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.29.0-alpha.14] — 2026-12-05
+
+Git sync is experimental and off by default.
+
+### Added
+- WriteFlex brings its own Git. Experimental Git sync works without Apple’s Command Line Tools or Homebrew.
+- The Sync tab’s Recent activity list shows what sync did on this Mac. The `writeflex sync-report` command shows the same record.
+
+### Fixed
+- Renaming, using Turn back and creating a document now stay with the document or folder where you started, even if you move on before they finish.
+
 ## [0.29.0-alpha.13] — 2026-12-04
 
 An alpha: early, and it can break.

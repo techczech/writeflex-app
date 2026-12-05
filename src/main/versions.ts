@@ -27,7 +27,7 @@ import { runBounded, type BoundedOptions } from './bounded-child'
 import { appendStoreLine, StoreAppendRefused } from './checked-store-append'
 import { isReplicaVersionId } from './replica-versions'
 import { FOLIO_SAVE_COMMITS_JOURNAL_REL, folioSaveCommitLine, withoutUnfinishedFolioSaves } from './folio-save-commit'
-import { systemGit } from './developer-tools'
+import { bundledGitEnvironment, developerToolsSeams, systemGit } from './developer-tools'
 
 export const WRITEFLEX_AGENT_AUTHOR: AuthorIdentity = { name: 'WriteFlex Agent' }
 
@@ -204,7 +204,7 @@ export const GIT_CONFIG_WAIT_MS = 3_000
 
 /** Git, by its own path: never looked up on `PATH`, which the command line inherits from the agent
  *  that runs it and which may name a folder inside the Collection first. On macOS this is Apple's stub, so the
- *  author lookup runs the concrete Git it stands for (`systemGit`, developer-tools.ts), never this path itself. */
+ *  author lookup runs WriteFlex's own Git (`systemGit`, developer-tools.ts), never this path itself. */
 export const GIT_PATH = '/usr/bin/git'
 
 /** @internal Test seams: another program in place of `git`, and the limit without the clock. */
@@ -213,10 +213,11 @@ export type AuthorSeams = { command?: string; expired?: BoundedOptions['expired'
 /** One value from git's configuration, or null when there is none, git is not there, or it did not
  *  answer in time (the child is then killed: bounded-child.ts). */
 async function gitConfig(root: string, key: string, seams: AuthorSeams): Promise<string | null> {
-  // The concrete Git inside the developer tools; without them, no Git at all (`GIT_PATH` would open Apple's installer).
+  // WriteFlex's own Git on macOS; without it, no Git at all (`GIT_PATH` would open Apple's installer).
   const command = seams.command ?? await systemGit()
   if (!command) return null
-  const run = await runBounded(command, ['-C', root, 'config', '--get', key], { timeoutMs: GIT_CONFIG_WAIT_MS, ...(seams.expired ? { expired: seams.expired } : {}) })
+  const env = developerToolsSeams.platform === 'darwin' ? bundledGitEnvironment() : process.env
+  const run = await runBounded(command, ['-C', root, 'config', '--get', key], { timeoutMs: GIT_CONFIG_WAIT_MS, env, ...(seams.expired ? { expired: seams.expired } : {}) })
   if (run.kind !== 'exited' || run.code !== 0) return null
   const value = run.stdout.trim()
   return value === '' ? null : value

@@ -9,7 +9,7 @@ import { SnapshotStore } from '@bridle/core'
 import { ChangeStore } from '../../src/main/changes'
 import { VersionStore } from '../../src/main/versions'
 import { Workspace } from '../../src/main/workspace'
-import { systemGit } from '../../src/main/developer-tools'
+import { bundledGitEnv, systemGit } from '../../src/main/developer-tools'
 // This import fails first until the main-process module exists; no Electron or installed app is involved.
 const { createGitVaultSync } = await import('../../src/main/git-vault-sync')
 const { SettingsStore } = await import('../../src/main/settings')
@@ -21,11 +21,12 @@ export const mergesWithoutRenames = async () => ({ honoured: true, version: 'not
 
 export async function fixture(subfolder = false, enabled = true, template?: string) {
   const gitPath = await systemGit()
-  if (!gitPath) throw new Error('The Git sync fixture requires real Git')
+  if (!gitPath) throw new Error('The Git sync fixture requires WriteFlex\'s own Git: run bun scripts/fetch-git-tools.ts')
   const base = await realpath(await mkdtemp(join(tmpdir(), 'writeflex-two-macs-')))
   const remote = join(base, 'remote.git'), a = join(base, 'mac-a'), b = join(base, 'mac-b')
   const gitEnv = { HOME: base, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' }
-  const env = { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_'))), ...gitEnv, GIT_TERMINAL_PROMPT: '0' }
+  // The bundled Git, as sync runs it: its own helpers and templates (developer-tools.ts).
+  const env = { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_'))), ...bundledGitEnv(), ...gitEnv, GIT_TERMINAL_PROMPT: '0' }
   const git = (root: string, ...args: string[]) => execFileSync(gitPath, args, { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'] }).toString().trimEnd()
   const put = async (root: string, path: string, text: string) => { await mkdir(dirname(join(root, path)), { recursive: true }); await writeFile(join(root, path), text) }
   const prefix = subfolder ? 'vault/' : ''
@@ -172,7 +173,7 @@ export function largeFixtureForFile(sizes = LARGE_FIXTURE_SIZES) {
 }
 
 /** Run real LFS clean, smudge, and local transfer once before copying a large baseline. */
-async function prepareLargeFiles(f: Fixture, sizes: number[]) {
+export async function prepareLargeFiles(f: Fixture, sizes: number[]) {
   const paths = ['inspection.lfs', 'large.bin']
   const log = join(f.base, 'lfs-calls.txt'), filter = join(f.base, 'lfs-filter')
   const quote = (s: string) => "'" + s.replaceAll("'", "'\\''") + "'"

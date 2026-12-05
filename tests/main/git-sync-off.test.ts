@@ -21,3 +21,11 @@ testWithSafeSyncGit('switched off: a vault with an interrupted receive is left b
 test('switched off: a vault with a forked journal is left byte for byte, and app and command-line history saves only append', async () => {
   expect(await probe('forked')).toEqual({ ...expected, history: ['app', 'cli'] })
 }, 120000)
+
+test.skipIf(process.platform !== 'darwin')('with no scanner, turning sync off returns forked history to ordinary Git', async () => {
+  expect(await probe('turn-off-no-scanner')).toEqual({ tool: 'gitleaks', verified: true })
+}, 120000)
+
+test.skipIf(process.platform !== 'darwin')('with no Git, both turn-off routes refuse and preserve forked history', async () => {
+  expect(await probe('turn-off-no-git')).toEqual({ tool: 'git', verified: true })
+}, 120000)

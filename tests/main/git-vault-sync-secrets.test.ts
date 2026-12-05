@@ -238,3 +238,18 @@ test('S7 packed recovery bytes still fail closed under the secret scan',async()=
   expect(result.reason?.code).toBe('secret-found');expect(await snapshot(f)).toEqual(before)
  }finally{await f.close()}
 },120000)
+
+test.skipIf(process.platform !== 'darwin')('a failed scanner names bundled gitleaks in the stopped send', async () => {
+  const { stopSentence } = await import('../../src/shared/git-sync-view')
+  const f = await fixture()
+  try {
+    await f.put(f.a, 'draft.md', 'Unsent after the scanner timed out.\n')
+    const before = await snapshot(f), remote = f.git(f.remote, 'rev-parse', 'main')
+    const engine = f.engineA({ scanner: async () => ({ unavailable: 'gitleaks did not finish in time' }) })
+    const stopped = await engine.send(f.av)
+    expect(stopped.reason?.code).toBe('scanner-unavailable')
+    expect(stopSentence(stopped.reason!)).toBe("WriteFlex's own copy of gitleaks could not finish the password and key safety check. Reinstall or update WriteFlex.")
+    expect(f.git(f.remote, 'rev-parse', 'main')).toBe(remote)
+    expect(await snapshot(f)).toEqual(before)
+  } finally { await f.close() }
+}, timeout)

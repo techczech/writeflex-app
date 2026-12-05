@@ -91,6 +91,7 @@ jobs:
         shell: bash
         run: test "${GITHUB_REF_NAME}" = "v$(node -p "require('./package.json').version")"
       - run: bun install --frozen-lockfile
+      - run: bun run fetch:git-tools
       - run: bun run build
       # The zip is also the file the app downloads to update itself in place (ADR-0054). Its name carries no
       # version (build.mac.artifactName), so the feed's releases/download/v<version>/WriteFlex-mac-arm64.zip holds.

@@ -205,12 +205,12 @@ function GitSyncPreferences({ view, showSection }: { view: SettingsView; showSec
   const enabled = experimentalGitSyncOn(view.state.settings[EXPERIMENTAL_GIT_SYNC_KEY])
   const [running, setRunning] = useState<boolean | null>(null)
   const [problem, setProblem] = useState<string | null>(null)
-  const [tools, setTools] = useState<boolean | null>(null)
+  const [tools, setTools] = useState<{ present: boolean; message?: string } | null>(null)
   const toolsRequest = useRef(0)
-  const askTools = useCallback((action: 'status' | 'install' | 'check'): void => {
+  const askTools = useCallback((action: 'status'): void => {
     const request = ++toolsRequest.current
     void window.writeflexSettings.gitTools(action).then(
-      ({ present }) => { if (request === toolsRequest.current) setTools(present) },
+      (answer) => { if (request === toolsRequest.current) setTools(answer) },
       () => { if (request === toolsRequest.current) setTools(null) },
     )
   }, [])
@@ -235,10 +235,8 @@ function GitSyncPreferences({ view, showSection }: { view: SettingsView; showSec
     <div className="wf-page">
       {note && <p className="wf-page-note">{note}</p>}
       <p className="wf-related-settings">Git sync sends a vault to the repository it already belongs to and brings in changes from your other Macs. It is separate from <button type="button" className="git-link" onClick={() => showSection('backup')}>Backup</button>. A backup program outside WriteFlex is connected in <button type="button" className="git-link" onClick={() => showSection('advanced')}>Advanced</button>.</p>
-      {tools === false && <div className="wf-page-row" role="status">
-        <span className="grow">{stopSentences['tools-missing']}</span>
-        <button type="button" onClick={() => askTools('install')}>Install Command Line Tools</button>
-        <button type="button" onClick={() => askTools('check')}>Check again</button>
+      {tools?.present === false && <div className="wf-page-row" role="status">
+        <span className="grow">{tools.message ?? stopSentences['tools-missing']}</span>
       </div>}
       {running && entries.length === 0 && <p className="wf-page-note">No vault on this Mac has sync turned on.</p>}
       {entries.map(([id, entry]) => {
@@ -246,7 +244,7 @@ function GitSyncPreferences({ view, showSection }: { view: SettingsView; showSec
         const name = path?.split('/').filter(Boolean).at(-1) ?? `Vault ${id.slice(0, 8)}`
         return <div className="wf-page-row wf-sync-vault" key={id}>
           <div className="grow">
-            <strong>{name}</strong>{tools === false && entry.enabled && ' (paused)'}
+            <strong>{name}</strong>{tools?.present === false && entry.enabled && ' (paused)'}
             {path && <div className="wf-sync-vault-path" title={path}>{path}</div>}
           </div>
           <label className="wf-sync-vault-control">

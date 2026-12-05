@@ -10,6 +10,7 @@ import { join } from 'node:path'
 import { EventEmitter } from 'node:events'
 import { electronMainStandIn } from '../helpers/electron-main-stand-in'
 import { trackProbeAuditDeadlines } from './git-sync-probe-deadlines'
+import { bundledGit, bundledEnv, linkBundledHelpers } from '../helpers/bundled-git'
 
 const handlers = new Map<string, (...args: any[]) => any>()
 let scratch = ''
@@ -35,7 +36,7 @@ try {
   if (mode === 'stale') { const st = await fs.lstat(payloads[0]); await fs.utimes(payloads[0], st.atime, new Date(st.mtimeMs - 2000)) }
   const before = await Promise.all(payloads.map(p => fs.lstat(p, { bigint: true })))
   const objects = [f.a, f.b].map(root => f.git(root, 'ls-files', '-s', '--', ...large.paths))
-  const realGit = join(execFileSync('/usr/bin/xcode-select', ['-p']).toString().trim(), 'usr/bin/git')
+  const realGit = bundledGit
   const profile = join(f.base, 'no-payload-reads.sb'), metadataProfile = join(f.base, 'metadata-only.sb')
   const largeOid = f.git(f.a, 'rev-parse', 'HEAD:large.bin')
   const blobs = [f.a, f.b].map(root => join(root, '.git/objects', largeOid.slice(0, 2), largeOid.slice(2)))
@@ -51,14 +52,13 @@ try {
   expect(controlDenied).toBe(true)
   const unpackControl = spawnSync('/usr/bin/sandbox-exec', ['-f', profile, realGit, '-C', f.a, 'cat-file', 'blob', largeOid], { encoding: 'utf8' })
   expect(unpackControl.status).not.toBe(0)
-  const developer = join(f.base, 'Developer'), wrapper = join(developer, 'usr/bin/git'), select = join(f.base, 'xcode-select')
-  await fs.mkdir(join(developer, 'usr/bin'), { recursive: true })
+  const developer = join(f.base, 'Developer'), wrapper = join(developer, 'bin/git')
+  await linkBundledHelpers(developer)
   const q = (s: string) => "'" + s.replaceAll("'", "'\\''") + "'"
   await fs.writeFile(wrapper, `#!/bin/sh\nprofile=${q(profile)}\nfor arg do\n  if [ "$arg" = '--batch-check=%(objectname) %(objecttype) %(objectsize)' ]; then profile=${q(metadataProfile)}; fi\ndone\nGIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 exec /usr/bin/sandbox-exec -f "$profile" ${q(realGit)} "$@"\n`)
-  await fs.writeFile(select, `#!/bin/sh\nprintf '%s\\n' ${q(developer)}\n`)
-  await fs.chmod(wrapper, 0o755); await fs.chmod(select, 0o755)
+  await fs.chmod(wrapper, 0o755)
   const { developerToolsSeams, recheckDeveloperTools } = await import('../../src/main/developer-tools')
-  developerToolsSeams.command = select; developerToolsSeams.platform = 'darwin'; await recheckDeveloperTools()
+  developerToolsSeams.git = developer; developerToolsSeams.platform = 'darwin'; await recheckDeveloperTools()
   Object.assign(process.env, f.gitEnv, { GIT_TERMINAL_PROMPT: '0' })
   let nodePayloadReads = 0
   const read = fs.readFile

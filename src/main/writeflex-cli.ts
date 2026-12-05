@@ -56,6 +56,7 @@ export async function runCommandLine(args: string[]): Promise<number> {
         ...(process.env.WRITEFLEX_DATA_DIR?.trim() ? { keyFolders: [join(profile, REPLY_KEY_FOLDER)] } : {})
       },
       cwd: process.cwd(),
+      profile,
       stdout: (text) => process.stdout.write(text),
       stderr: (text) => process.stderr.write(text),
       // Read once, before any lock, and never past the limit (cli/stdin.ts).

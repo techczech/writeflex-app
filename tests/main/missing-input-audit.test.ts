@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, spyOn, test } from 'bun:test'
+import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -34,7 +35,7 @@ test('failed inserted-file reads cannot match a saved version of an empty file',
   const path = 'chart.png'
   await writeFile(join(root, path), 'this image is not empty')
   const workspace = new Workspace(root)
-  const emptyHash = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'
+  const emptyHash = createHash('sha256').digest('hex')
   const stores = {
     workspace,
     changes: { list: async () => [] },

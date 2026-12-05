@@ -1,8 +1,17 @@
 import type { GitVaultSyncResult, GitSyncReasonCode, GitSyncReason, GitSyncHeldFile, GitSyncLargeCheck } from '../main/git-vault-sync-types'
 import type { GitVaultDiscovery } from '../main/git-vault-discovery'
-import type { BackupToolInfo, RemoteProtection } from './remote-protection'
+import type { BackupToolInfo, RemoteProtection, WriteFlexRoute } from './remote-protection'
+import type { SyncEndRecord } from '../main/git-sync-events'
 export const remoteNotFoundSentence = (place: string) =>
   'WriteFlex could not find ' + place + ', or no longer has access to it. Nothing can be sent or received until that is put right. Your writing is saved on this Mac.'
+/** The tools WriteFlex carries for sync on macOS (ticket 13). */
+export type BundledTool = 'Git' | 'Git LFS' | 'gitleaks'
+/** The fault when one of them is missing or cannot run: no other Git is used, and nothing is installed for it. */
+export function bundledToolSentence(tool: BundledTool): string {
+  return "WriteFlex's own copy of " + (tool === 'gitleaks' ? 'gitleaks, the password and key safety check,' : tool) + ' is missing or cannot run: reinstall or update WriteFlex.'
+}
+export const macHttpsAuthSentence = 'WriteFlex sync cannot read a password stored only in the macOS Keychain, so sign in with gh auth login followed by gh auth setup-git, or use an SSH address.'
+export const bundledScannerFailureSentence = "WriteFlex's own copy of gitleaks could not finish the password and key safety check. Reinstall or update WriteFlex."
 export const stopSentences: Record<GitSyncReasonCode, string> = {
   'held-file-in-history': 'An unsent commit contains a large file. Nothing is being sent. Send that commit with Git, then try again.',
   'large-file-future-time': 'The recorded time for a large file is in the future. Nothing is being sent. Correct the file\'s date, or wait until then; sync then carries on.',
@@ -24,12 +33,13 @@ export const stopSentences: Record<GitSyncReasonCode, string> = {
   'rollback-failed': 'WriteFlex could not finish restoring the update. Keep this folder here and check it with Git before trying again.',
   'outside-vault-commits': 'This repository has changes of your own outside this vault waiting to be sent. Send them with Git, then try again.',
   'content-conversion': 'This repository changes file contents or line endings when receiving them. Update it with Git before syncing here.',
-  'git-renames': "This Mac's Git handles renames in a way WriteFlex cannot sync safely. Update Xcode or its Command Line Tools in Software Update, then try again.",
-  'tools-missing': "Git sync needs Apple's Command Line Tools, which are not installed on this Mac.",
+  'git-renames': "WriteFlex's Git handles renames in a way WriteFlex cannot sync safely. Update WriteFlex, then try again.",
+  'tools-missing': bundledToolSentence('Git'),
 }
-export type GitView = { root: string; result: GitVaultSyncResult; discovery: GitVaultDiscovery; gitFolder: boolean; busy: boolean; /** Sync is switched on but cannot run: no Command Line Tools. */ paused?: boolean; /** Vault sync with Git was switched off at launch (Settings › Advanced): none of it runs. */ experimentalOff?: boolean; restartPending?: 'on' | 'off'; unsentAtDisable?: UnsentWriting; turnOffProblem?: string; /** Switched off, and this vault carries a sync marker (its preference or sync's own files). */ syncMarker?: boolean; wait: number; editedAt?: number; failedAt?: number; nextBusyRetryAt?: number; edits?: Record<string, number>; /** Writing the last quit could not send: being sent on this opening, then sent. */ leftAtQuit?: 'sending' | 'waiting' | 'sent'; /** Issue 257: what the backup tool's records and Git's ignore rules say about this folder's remote copy. */ protection?: RemoteProtection; /** Issue 257: the backup tool those records come from, named before they are first read. */ backupTool?: BackupToolInfo }
+export type GitView = { root: string; result: GitVaultSyncResult; discovery: GitVaultDiscovery; gitFolder: boolean; busy: boolean; toolFault?: string; /** Sync is switched on but cannot run: one of WriteFlex's own sync tools is missing or cannot run. */ paused?: boolean; /** Vault sync with Git was switched off at launch (Settings › Advanced): none of it runs. */ experimentalOff?: boolean; restartPending?: 'on' | 'off'; unsentAtDisable?: UnsentWriting; turnOffProblem?: string; /** Switched off, and this vault carries a sync marker (its preference or sync's own files). */ syncMarker?: boolean; wait: number; editedAt?: number; failedAt?: number; nextBusyRetryAt?: number; edits?: Record<string, number>; /** Writing the last quit could not send: being sent on this opening, then sent. */ leftAtQuit?: 'sending' | 'waiting' | 'sent'; /** Issue 257: what the backup tool's records and Git's ignore rules say about this folder's remote copy. */ protection?: RemoteProtection; /** Issue 257: the backup tool those records come from, named before they are first read. */ backupTool?: BackupToolInfo; /** Ticket 11/13: when WriteFlex first sent from this vault (kept per vault); a backup tool upload verified after it means the tool still uploads the folder. */ firstSentAt?: number; /** Plan ticket 08 / check ticket 08: the newest lines of the sync event log, newest first (five, or the last week). */ activity?: SyncActivity[]; /** The last week was asked for (action `activity-week`). */ activityWeek?: boolean; /** With the week: the log holds nothing before this time. */ activityNoRecordBefore?: number; /** With the week: a gap or unreadable line in the log within it. */ activityGap?: boolean }
 
 export function gitState(view: GitView, now = Date.now()) {
+  if (view.toolFault) return 4
   const r = view.result
   const waiting = r.pending.length > 0 || r.internalPending.length > 0
   const withinGrace = view.failedAt === undefined || now - view.failedAt < 900_000
@@ -83,9 +93,9 @@ export const nothingWaiting = 'Nothing is waiting to be sent.'
 export const historyHeading = 'Version history waiting to be sent'
 export const historyLabel = 'History to send'
 export const historySentence = 'Your documents are sent. The record of their versions goes with the next send.'
-export type UnsentWriting = { documents: string[]; history: boolean; held: string[] }
+export type UnsentWriting = { documents: string[]; history: boolean; held: string[]; /** The waiting list could not be confirmed before turn-off. */ unknown?: boolean }
 export function unsentWriting(result: GitVaultSyncResult): UnsentWriting {
-  return { documents: result.pending.map(d => d.path), history: result.internalPending.length > 0, held: result.held?.map(f => f.path) ?? [] }
+  return { documents: result.pending.map(d => d.path), history: result.internalPending.length > 0, held: result.held?.map(f => f.path) ?? [], ...(result.pendingUnknown ? { unknown: true } : {}) }
 }
 export function hasUnsentWriting(result: GitVaultSyncResult): boolean {
   return Boolean(result.pending.length || result.internalPending.length || result.held?.length || result.pendingUnknown)
@@ -96,6 +106,9 @@ export function unsentNames(names: string[]): string {
 }
 export const documents = (n: number) => `${n} document${n === 1 ? '' : 's'}`
 export function stopSentence(reason: GitSyncReason): string {
+  if (reason.code === 'tools-missing') return reason.message || stopSentences['tools-missing']
+  if (reason.code === 'auth-refused' && reason.message === macHttpsAuthSentence) return macHttpsAuthSentence
+  if (reason.code === 'scanner-unavailable' && [bundledScannerFailureSentence, bundledToolSentence('gitleaks')].includes(reason.message)) return reason.message
   // These refusals already name the relevant file or Git version.
   if (reason.code === 'held-file-in-history' || reason.code === 'large-file-changed-elsewhere') return reason.message || stopSentences[reason.code]+(reason.document?` Document or folder: ${reason.document}.`:'')
   if (reason.code === 'git-renames' && reason.message) return reason.message
@@ -116,7 +129,7 @@ export function stopSentence(reason: GitSyncReason): string {
 export const shortPath = (path: string) => path.length > 40 ? path.slice(0, 17) + '…' + path.slice(-22) : path
 
 
-export type GitSyncAction = 'open' | 'status' | 'enable' | 'disable' | 'disable-keep' | 'send-and-disable' | 'send' | 'fetch' | 'done' | 'wait' | 'e2e-idle' | 'install-tools' | 'check-tools' | 'check-large-files'
+export type GitSyncAction = 'open' | 'status' | 'enable' | 'disable' | 'disable-keep' | 'send-and-disable' | 'send' | 'fetch' | 'done' | 'wait' | 'e2e-idle' | 'check-large-files' | 'activity-week'
 export interface GitSyncAppPort {
   call(input: { action: GitSyncAction; value?: unknown }): Promise<GitView | null>
   buffers(input: { id: string; root: string; paths: string[] }): Promise<void>
@@ -144,3 +157,79 @@ export function heldSentence(file:GitSyncHeldFile, canSync=true):string {
 export function largeCheckSentence(check:GitSyncLargeCheck):string {
  return check.state==='unchanged'?`${check.path} matches its committed contents. WriteFlex saved the check on this Mac. This check sent nothing.`:check.state==='changed'?`${check.path} has changed and stays held back. This file is not being sent. Other writing is sent automatically.`:`${check.path} could not be confirmed as unchanged and stays held back. This file is not being sent. Other writing is sent automatically.`
 }
+
+/** WriteFlex's sync route as the Remote copy section reads it (the one derivation, shared with tests). Sync switched on but paused (a bundled tool is missing) is still WriteFlex's vault: stopped, never the backup tool's row. */
+export const routeOf = (v: GitView): WriteFlexRoute => ({ enabled: v.result.enabled || v.paused === true, state: v.paused ? 4 : v.result.enabled ? gitState(v) : null, lastSentAt: v.result.lastSentAt, ...(v.result.checkedAt !== undefined ? { checked: true } : {}), firstSentAt: v.firstSentAt, busy: v.busy, held: v.result.held?.length, offline: v.result.reason?.code === 'network-unavailable', pendingUnknown: v.result.pendingUnknown })
+
+/** One line of "Recent activity", chosen from an event record's fields (never from its text). */
+export type SyncActivity =
+  | { kind: 'sent'; id: string; at: number; count: number; paths: string[]; quit?: true; foreign?: { count: number; authors: string[] } }
+  | { kind: 'already-sent'; id: string; at: number }
+  | { kind: 'received'; id: string; at: number; count: number; from: string }
+  | { kind: 'kept-both'; id: string; at: number; count: number; paths: string[] }
+  | { kind: 'failed'; id: string; at: number; op: 'send' | 'fetch'; reason: GitSyncReasonCode; sentAt?: number }
+/** What a failed send left waiting, when the record lists all of it; otherwise nothing can later be shown as sent. */
+const waitingOf = (r: SyncEndRecord): string[] | undefined =>
+  r.op === 'send' && r.waiting && r.waiting.count > 0 && r.waiting.paths.length === r.waiting.count ? r.waiting.paths : undefined
+/**
+ * The ended operations of one vault, oldest first, as activity lines, newest first. One line per operation, the most
+ * important of its facts: a failure (never hidden, also after a push that reached the remote), then kept both, then
+ * sent, received, already on the remote. An operation that did nothing visible (a check that found nothing, a send of
+ * version history alone) has no line. Consecutive failures of the same operation with the same reason are one line at
+ * the first. A failed send is marked "sent at" only when a later successful send's recorded paths include every path
+ * it recorded as waiting.
+ */
+export function syncActivity(records: readonly SyncEndRecord[]): SyncActivity[] {
+  const items: SyncActivity[] = []
+  const open: Array<{ item: Extract<SyncActivity, { kind: 'failed' }>; waiting?: string[] }> = []
+  let run: (typeof open)[number] | undefined
+  for (const r of records) {
+    const at = Date.parse(r.at)
+    if (r.sent && r.outcome === 'ok') {
+      for (const failed of open) if (failed.item.sentAt === undefined && failed.waiting?.every(path => r.sent!.paths.includes(path))) failed.item.sentAt = at
+    }
+    if (r.outcome === 'failed') {
+      const reason = r.reason ?? 'operation-failed', waiting = waitingOf(r)
+      if (run && run.item.reason === reason && run.item.op === r.op) {
+        run.waiting = run.waiting && waiting ? [...new Set([...run.waiting, ...waiting])] : undefined
+        continue
+      }
+      const item: Extract<SyncActivity, { kind: 'failed' }> = { kind: 'failed', id: r.id, at, op: r.op, reason }
+      items.push(item); run = { item, waiting }
+      if (r.op === 'send') open.push(run)
+      continue
+    }
+    run = undefined
+    if (r.pairs?.length) items.push({ kind: 'kept-both', id: r.id, at, count: Math.max(r.pairCount ?? 0, r.pairs.length), paths: r.pairs.map(p => p.path) })
+    else if (r.sent && r.sent.count > 0) items.push({ kind: 'sent', id: r.id, at, count: r.sent.count, paths: r.sent.paths, ...(r.trigger === 'quit' ? { quit: true as const } : {}), ...(r.sent.foreign ? { foreign: r.sent.foreign } : {}) })
+    else if (r.received?.count) items.push({ kind: 'received', id: r.id, at, count: r.received.count, from: r.received.from })
+    else if (r.alreadySent) items.push({ kind: 'already-sent', id: r.id, at })
+  }
+  return items.reverse()
+}
+const firstTwo = (paths: string[], count: number) => paths.slice(0, 2).join(', ') + (count > 2 ? ' and ' + (count - 2) + ' more' : '')
+const clock = (time: number) => new Date(time).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })
+const day = (time: number) => new Date(time).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' }).replace(',', '')
+/** The time column: protectionTime's short form ("today 09:14", "Wed 2 Dec 18:40"). Not imported from
+ *  remote-protection.ts, which imports this module. */
+export const activityTime = (at: number, now = Date.now()) => (new Date(at).toDateString() === new Date(now).toDateString() ? 'today' : day(at)) + ' ' + clock(at)
+export function activitySentence(item: SyncActivity): string {
+  switch (item.kind) {
+    case 'sent': return 'Sent ' + documents(item.count) + (item.quit ? ' when you quit' : '') + ': ' + firstTwo(item.paths, item.count)
+    case 'already-sent': return 'Already on the remote: sent by another tool.'
+    case 'received': return 'Received ' + documents(item.count) + ' from ' + (!item.from || item.from === 'other copy' ? 'another computer' : item.from)
+    case 'kept-both': return 'Kept both versions of ' + item.paths[0] + (item.count > 1 ? ' and ' + (item.count - 1) + ' more' : '')
+    case 'failed': {
+      const made = item.sentAt === undefined ? '' : ' · sent at ' + (new Date(item.sentAt).toDateString() === new Date(item.at).toDateString() ? clock(item.sentAt) : day(item.sentAt) + ' ' + clock(item.sentAt))
+      return 'Could not ' + (item.op === 'send' ? 'send' : 'receive') + ': ' + (shortReason[item.reason] ?? 'needs attention') + made
+    }
+  }
+}
+/** The second, quieter line under a send that carried commits WriteFlex did not make. */
+export function activityDetail(item: SyncActivity): string | undefined {
+  if (item.kind !== 'sent' || !item.foreign?.count) return undefined
+  const { count, authors } = item.foreign
+  return 'Included ' + count + (count === 1 ? ' change' : ' changes') + ' committed by ' + (authors.length > 1 ? 'other tools' : 'another tool') + (authors.length ? ' (' + authors.join(', ') + ')' : '') + '.'
+}
+export const noRecordBeforeSentence = (time: number) => 'No record before ' + day(time) + '.'
+export const activityGapSentence = 'Some activity in this period was not recorded.'

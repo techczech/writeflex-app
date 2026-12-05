@@ -14,7 +14,7 @@ import { systemGit } from './developer-tools'
 export type RenameProbe = { honoured: boolean; version: string }
 export type ProbeGit = Pick<SyncGit, 'run' | 'ok' | 'text'>
 
-/** The stub that names Git on macOS. The transport runs the concrete Git it stands for (`developer-tools.ts`); PATH is never consulted. */
+/** The key used when no bundled Git is in place. The transport runs WriteFlex's own Git on macOS (`developer-tools.ts`); PATH is never consulted. */
 export const SYNC_GIT_PATH = '/usr/bin/git'
 const IDENTITY = {
   GIT_AUTHOR_NAME: 'WriteFlex', GIT_AUTHOR_EMAIL: 'writeflex@localhost', GIT_AUTHOR_DATE: '2000-01-01T00:00:00Z',
@@ -75,7 +75,7 @@ export async function measureSyncGitRenames(): Promise<RenameProbe> {
 const verdicts = new Map<string, Promise<RenameProbe>>()
 
 /**
- * Before every operation: read the version again (the active developer tools can change while the app runs), then
+ * Before every operation: read the version again (the Git in use can change while the app runs), then
  * reuse the verdict for that binary and version or measure it once. The measurement reports the version of the Git
  * that actually ran it; a verdict is accepted, and cached, only for the version it was keyed on. A measurement that
  * throws, or that ran a different Git (the tools changed in between), is not cached and counts as not checked.
@@ -98,5 +98,5 @@ export async function syncGitRenameVerdict(
 }
 
 export function renameStopMessage(version: string): string {
-  return `This Mac's Git (version ${version}) handles renames in a way WriteFlex cannot sync safely. Update Xcode or its Command Line Tools in Software Update, then try again.`
+  return `WriteFlex's Git (version ${version}) handles renames in a way WriteFlex cannot sync safely. Update WriteFlex, then try again.`
 }

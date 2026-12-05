@@ -244,23 +244,35 @@ testWithSafeSyncGitAndGitleaks('off notice is unique through repeated off on cyc
 
 testWithSafeSyncGitAndGitleaks('without ownership proof receiving leaves the existing view and reports kept history',async()=>{const {f,a}=await seeded();try{f.git(f.b,'pull','--ff-only');f.git(f.a,'update-index','--no-skip-worktree',J);f.git(f.a,'add','-A');f.git(f.a,'commit','-m','ordinary publish');f.git(f.a,'push');f.git(f.b,'pull','--ff-only');const r=await f.B.send(f.bv);expect(r.reason).toBeUndefined();expect(await text(f.b,J)).toBe(a);expect(r.warnings.some(w=>w.message.includes('computer could not be confirmed'))).toBe(true)}finally{await f.close()}},120000)
 
-testWithSafeSyncGitAndGitleaks('restore points saved while sync is off and the Command Line Tools are missing stay in the reader after rejoin',async()=>{
+testWithSafeSyncGitAndGitleaks('restore points saved while sync is off and WriteFlex\'s own Git is missing stay in the reader after rejoin',async()=>{
  const {developerToolsSeams,recheckDeveloperTools}=await import('../../src/main/developer-tools')
- const {mkdtemp,writeFile,chmod}=await import('node:fs/promises'),{tmpdir}=await import('node:os')
+ const {mkdtemp}=await import('node:fs/promises'),{tmpdir}=await import('node:os')
  const {f,sa}=await seeded()
- const missing=join(await mkdtemp(join(tmpdir(),'wf-no-tools-')),'xcode-select')
- await writeFile(missing,'#!/bin/sh\necho "xcode-select: error: unable to get active developer directory" >&2\nexit 2\n');await chmod(missing,0o755)
- const saved=developerToolsSeams.command
+ // A Git folder with nothing in it: the bundled Git is missing.
+ const missing=await mkdtemp(join(tmpdir(),'wf-no-tools-'))
+ const saved=developerToolsSeams.git
  try{
   await f.A.setEnabled(f.av,false)
-  // The tools go missing: the restore point is saved through the app with no Git available.
-  developerToolsSeams.command=missing;expect(await recheckDeveloperTools()).toBe(false)
+  // The bundled Git goes missing: the restore point is saved through the app with no Git available.
+  developerToolsSeams.git=missing;expect(await recheckDeveloperTools()).toBe(false)
   const store=gatedSnapshots(f.a,sa);await store.beginRestorePoint('A without tools','no-tools');await store.snapshotFile(join(f.a,'draft.md'),{sessionId:'no-tools'})
-  developerToolsSeams.command=saved;expect(await recheckDeveloperTools()).toBe(true)
+  developerToolsSeams.git=saved;expect(await recheckDeveloperTools()).toBe(true)
   f.git(f.a,'add','-A');f.git(f.a,'commit','-m','Auto-commit while off');f.git(f.a,'push')
   await f.A.setEnabled(f.av,true)
   expect(await labels(f.a)).toEqual(['Shared','A own','A without tools'])
   expect((await f.A.send(f.av)).reason).toBeUndefined()
   expect(await labels(f.a)).toEqual(['Shared','A own','A without tools'])
- }finally{developerToolsSeams.command=saved;await recheckDeveloperTools();await f.close()}
+ }finally{developerToolsSeams.git=saved;await recheckDeveloperTools();await f.close()}
 },120000)
+
+test.skipIf(process.platform !== 'darwin')('a protected restore point still saves when the bundled scanner disappears', async () => {
+  const { developerToolsSeams } = await import('../../src/main/developer-tools')
+  const { f, sa } = await seeded()
+  const original = developerToolsSeams.gitleaks
+  try {
+    developerToolsSeams.gitleaks = join(f.base, 'missing-scanner')
+    await gatedSnapshots(f.a, sa).beginRestorePoint('Saved without scanner', 'scanner-out')
+    expect(await labels(f.a)).toContain('Saved without scanner')
+    expect((await f.A.send(f.av)).reason?.code).toBe('tools-missing')
+  } finally { developerToolsSeams.gitleaks = original; await f.close() }
+}, limit)

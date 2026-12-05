@@ -59,8 +59,10 @@ export type GitVaultSyncOptions = {
   checkpoint?: (phase: 'before-push' | 'before-apply' | 'after-write' | 'after-index-install') => Promise<void>
   /** Main-only test seam: whether this Mac's Git merges without detecting renames (default: measured, cached). */
   renameProbe?: () => Promise<import('./git-vault-sync-rename-probe').RenameProbe>
+  /** The machine-local sync event log (git-sync-events.ts): one record as each send or receive begins and ends. */
+  events?: import('./git-sync-events').SyncEventSink
 }
-export type GitSyncCall = { unsavedPaths?: readonly string[]; clashFrom?: string }
+export type GitSyncCall = { unsavedPaths?: readonly string[]; clashFrom?: string; /** For the event log only. */ trigger?: import('./git-sync-events').SyncTrigger }
 export class GitSyncFailure extends Error {
   clash?: {document:string;from:string}
   constructor(readonly reason: GitSyncReason) { super(reason.message) }

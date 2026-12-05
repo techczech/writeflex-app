@@ -2,7 +2,7 @@
 // Guards ADR-0055 parcel 1c and parcel 4: rejected pushes retry within a bound, unreachable remotes stop without change, network calls have their own time limit, and identical no-progress work is not retried.
 // Real `git`, a bare remote and two clones through the shared fixture; no Electron.
 import { test, expect } from 'bun:test'
-import { writeFile, chmod, rename, mkdir } from 'node:fs/promises'
+import { writeFile, chmod, rename, mkdir, link, symlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fixtureForFile, tree, snapshot, text } from './git-vault-sync-fixture'
 import { testWithSafeSyncGit, testWithSafeSyncGitAndGitleaks } from './git-sync-prerequisites'
@@ -92,4 +92,61 @@ testWithSafeSyncGitAndGitleaks('a failed pending inspection is distinct from an 
     expect(r.pendingUnknown).toBe(true)
     expect(f.git(f.remote, 'rev-parse', 'HEAD')).toBe(remote)
   } finally { await f.close() }
+}, timeout)
+
+test.skipIf(process.platform !== 'darwin')('a missing bundled HTTPS helper is a named Git fault before sending', async () => {
+  const { developerToolsSeams } = await import('../../src/main/developer-tools')
+  const { bundledGit, bundledGitFolder } = await import('../helpers/bundled-git')
+  const f = await fixture()
+  const original = developerToolsSeams.git
+  try {
+    const incomplete = join(f.base, 'incomplete-git'), core = join(incomplete, 'libexec', 'git-core')
+    await mkdir(core, { recursive: true })
+    await mkdir(join(incomplete, 'bin'))
+    await link(bundledGit, join(incomplete, 'bin', 'git'))
+    for (const name of ['git', 'git-lfs']) await link(join(bundledGitFolder, 'libexec', 'git-core', name), join(core, name))
+    await symlink('git-remote-http', join(core, 'git-remote-https'))
+    f.git(f.a, 'remote', 'set-url', 'origin', 'https://127.0.0.1:1/fixture.git')
+    developerToolsSeams.git = incomplete
+    const stopped = await f.A.send(f.av)
+    expect(stopped.reason).toMatchObject({ code: 'tools-missing', message: expect.stringContaining("WriteFlex's own copy of Git") })
+    await symlink(join(bundledGitFolder, 'libexec/git-core/git-remote-http'), join(core, 'git-remote-http'))
+    expect((await f.A.send(f.av)).reason).toEqual(stopped.reason)
+  } finally { developerToolsSeams.git = original; await f.close() }
+}, timeout)
+
+test.skipIf(process.platform !== 'darwin')('an HTTPS authentication refusal explains Keychain and the supported sign-in routes', async () => {
+  const { developerToolsSeams } = await import('../../src/main/developer-tools')
+  const { bundledGit, standInGitFolder } = await import('../helpers/bundled-git')
+  const { stopSentence } = await import('../../src/shared/git-sync-view')
+  const f = await fixture()
+  const original = developerToolsSeams.git
+  try {
+    const shell = '#!/bin/sh\nfor arg do\n  if [ "$arg" = fetch ]; then echo "fatal: Authentication failed" >&2; exit 128; fi\ndone\nexec "' + bundledGit + '" "$@"\n'
+    const { folder } = await standInGitFolder(join(f.base, 'auth-refusal'), shell)
+    f.git(f.a, 'remote', 'set-url', 'origin', 'https://example.invalid/vault.git')
+    developerToolsSeams.git = folder
+    const failed = await f.A.fetchAndIntegrate(f.av)
+    expect(failed.reason?.code).toBe('auth-refused')
+    expect(stopSentence(failed.reason!)).toBe("WriteFlex sync cannot read a password stored only in the macOS Keychain, so sign in with gh auth login followed by gh auth setup-git, or use an SSH address.")
+  } finally { developerToolsSeams.git = original; await f.close() }
+}, timeout)
+
+test.skipIf(process.platform !== 'darwin')('a signed-in account without access, or a local permission error, does not blame the Keychain', async () => {
+  const { developerToolsSeams } = await import('../../src/main/developer-tools')
+  const { bundledGit, standInGitFolder } = await import('../helpers/bundled-git')
+  const { stopSentence, stopSentences } = await import('../../src/shared/git-sync-view')
+  const f = await fixture()
+  const original = developerToolsSeams.git
+  try {
+    f.git(f.a, 'remote', 'set-url', 'origin', 'https://example.invalid/vault.git')
+    const refusals = ['fatal: unable to access \'https://example.invalid/vault.git/\': The requested URL returned error: 403', 'error: cannot open .git/FETCH_HEAD: Permission denied']
+    for (const [index, line] of refusals.entries()) {
+      const shell = '#!/bin/sh\nfor arg do\n  if [ "$arg" = fetch ]; then echo "' + line + '" >&2; exit 128; fi\ndone\nexec "' + bundledGit + '" "$@"\n'
+      developerToolsSeams.git = (await standInGitFolder(join(f.base, 'refusal-' + index), shell)).folder
+      const failed = await f.A.fetchAndIntegrate(f.av)
+      expect(failed.reason?.code).toBe('auth-refused')
+      expect(stopSentence(failed.reason!)).toBe(stopSentences['auth-refused'])
+    }
+  } finally { developerToolsSeams.git = original; await f.close() }
 }, timeout)

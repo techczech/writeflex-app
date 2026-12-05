@@ -1,0 +1,36 @@
+{
+  "about": "The Git, Git LFS and gitleaks WriteFlex carries for vault sync on macOS (ticket 13, docs/plans/disk-writes-2026-11/tickets/13-writeflex-ships-its-own-git.md). scripts/fetch-git-tools.ts downloads each archive over HTTPS, refuses any SHA-256 mismatch, and stages it in node_modules/.cache/writeflex/<tool>/mac-<arch>. Raising a version: change its version, URLs and checksums here, then run the checks in the ticket.",
+  "pinned": "2026-12-04",
+  "tools": {
+    "git": {
+      "version": "2.56.1",
+      "build": "dugite-native v2.56.1 (desktop/dugite-native at 238326e93b09), the Git that GitHub Desktop ships",
+      "releasePage": "https://github.com/desktop/dugite-native/releases/tag/v2.56.1",
+      "gitSource": "https://github.com/git/git/tree/v2.56.1",
+      "gitLfsVersion": "3.8.1",
+      "gitLfsSource": "https://github.com/git-lfs/git-lfs/tree/v3.8.1",
+      "archives": {
+        "mac-arm64": {
+          "url": "https://github.com/desktop/dugite-native/releases/download/v2.56.1/dugite-native-v2.56.1-238326e-macOS-arm64.tar.gz",
+          "sha256": "a882ec6882416b57d212a22bac845ae27944f96cf73453a864f6a12c17863a79"
+        }
+      },
+      "licences": [
+        { "file": "COPYING", "url": "https://raw.githubusercontent.com/git/git/v2.56.1/COPYING", "sha256": "5b2198d1645f767585e8a88ac0499b04472164c0d2da22e75ecf97ef443ab32e" },
+        { "file": "GIT-LFS-LICENSE.md", "url": "https://raw.githubusercontent.com/git-lfs/git-lfs/v3.8.1/LICENSE.md", "sha256": "4fae9062ab5cdd5fb15486b728534d8aded8b4ae9d84b6d66a956f5162c366b6" }
+      ]
+    },
+    "gitleaks": {
+      "version": "8.30.1",
+      "releasePage": "https://github.com/gitleaks/gitleaks/releases/tag/v8.30.1",
+      "source": "https://github.com/gitleaks/gitleaks/tree/v8.30.1",
+      "archives": {
+        "mac-arm64": {
+          "url": "https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_darwin_arm64.tar.gz",
+          "sha256": "b40ab0ae55c505963e365f271a8d3846efbc170aa17f2607f13df610a9aeb6a5"
+        }
+      },
+      "licences": []
+    }
+  }
+}

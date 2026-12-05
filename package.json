@@ -1,11 +1,12 @@
 {
   "name": "writeflex-app",
-  "version": "0.29.0-alpha.13",
+  "version": "0.29.0-alpha.14",
   "private": true,
   "type": "module",
   "main": "./out/main/bootstrap.js",
   "scripts": {
-    "postinstall": "node scripts/build-vendored.mjs",
+    "postinstall": "node scripts/build-vendored.mjs && bun run fetch:git-tools",
+    "fetch:git-tools": "bun scripts/fetch-git-tools.ts",
     "build:packages": "node scripts/build-vendored.mjs",
     "dev": "electron-vite dev",
     "typecheck": "node node_modules/typescript/bin/tsc --noEmit && node node_modules/typescript/bin/tsc --noEmit -p sharing-service/tsconfig.json",
@@ -15,7 +16,7 @@
     "build:zotero-plugin": "bun scripts/build-zotero-plugin.ts",
     "build:agent-skill": "bun scripts/build-agent-skill.mjs",
     "build:backup-helper": "bun scripts/build-backup-helper.ts",
-    "dist:mac": "bun run build && electron-builder --mac --publish never",
+    "dist:mac": "bun run build && bun run fetch:git-tools && electron-builder --mac --publish never",
     "dist:win": "bun run build && electron-builder --win --publish never && node scripts/verify-electron-security.cjs release/win-unpacked/WriteFlex.exe"
   },
   "dependencies": {
@@ -195,6 +196,24 @@
       ],
       "category": "public.app-category.productivity",
       "sign": "scripts/sign-electron-package.cjs",
+      "extraResources": [
+        {
+          "from": "node_modules/.cache/writeflex/git/${os}-${arch}",
+          "to": "git",
+          "filter": [
+            "**/*",
+            "!.staged.json"
+          ]
+        },
+        {
+          "from": "node_modules/.cache/writeflex/gitleaks/${os}-${arch}",
+          "to": "gitleaks",
+          "filter": [
+            "**/*",
+            "!.staged.json"
+          ]
+        }
+      ],
       "hardenedRuntime": true,
       "gatekeeperAssess": false,
       "entitlements": "build/entitlements.mac.plist",

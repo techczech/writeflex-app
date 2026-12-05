@@ -23,7 +23,6 @@ const probe = String.raw`
     mock.module('./src/main/developer-tools.ts', () => ({
       ...tools,
       developerToolsPresent: async () => { effect('tools'); return true },
-      installDeveloperTools: () => effect('install'),
     }))
     mock.module('./src/main/git-vault-discovery.ts', () => ({
       inspectGitVault: async () => ({ state: 'unavailable' }),
@@ -123,10 +122,10 @@ test('Git sync does not save a wait value received as a list', async () => {
   expect(onWait.effects).toContainEqual(['save wait', 10])
 })
 
-test('Git sync still reports status and routes a valid install request', async () => {
+test('Git sync still reports status and has no installer to route to (ticket 13)', async () => {
   const { offStatus, offInstall } = await outcomes()
   expect(offStatus.wait).toBe(3)
-  expect(offInstall.effects).toContainEqual(['install'])
+  expect(offInstall).toEqual({ error: expect.stringContaining('Check the Git sync action'), effects: [], wait: undefined })
 })
 
 test('an ill-typed confirmation does not consume the pending decision', async () => {

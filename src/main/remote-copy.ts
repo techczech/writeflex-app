@@ -1,18 +1,20 @@
 /** Issue 257: the remote-copy status of a Git vault, kept per vault and refreshed off every reply. Read-only: the
- *  backup tool's records (src/main/backup-tool.ts) and offline Git. Used whether vault sync is on or off. */
+ *  backup tool's records (src/main/backup-tool.ts) and offline Git. With vault sync off the records are the source.
+ *  With sync on, the folder's status comes only from WriteFlex's own sync state (src/shared/remote-protection.ts); the
+ *  records are read then for one purpose: to warn that the backup tool is also uploading the folder. */
 import { toolSays, type RemoteProtection, type BackupToolEvidence, type IgnoreAudit } from '../shared/remote-protection'
 import { BACKUP_TOOL_RECORDS_KEY } from '../shared/git-sync-settings'
 import { OFFLINE_GIT_ENV, localCoverage } from './local-writing'
 import { NOT_CONNECTED, backupToolInfo, backupToolRecords, readBackupToolEvidence, readingForSource, singleFlight } from './backup-tool'
 import { BACKUP_TOOL_READER } from './backup-tool-adapter'
 import { ignoredWriting } from './backup-coverage'
-import { developerToolsPresent } from './developer-tools'
+import { systemGit } from './developer-tools'
 import { syncGit } from './git-vault-sync-git'
 import type { SettingsStore } from './settings'
 
 /** What the remote-copy status reads and keeps per vault (issue 257): read-only Git and the backup tool's records. */
 export type ProtectionHolder = { protection?: RemoteProtection; /** The records folder `protection` was read from (null: none set). */ protectionSource?: string | null; /** Bumped whenever that folder changes: a read started under an older selection never publishes. */ selection?: number; /** The last ignore-rule audit: Git's answer for the folder, whatever the records source. */ ignored?: IgnoreAudit; saves?: number[]; gitFolder: boolean; discovery: { state: string } }
-export function createRemoteCopy(settings: Pick<SettingsStore, 'get'>, toolsPresent = developerToolsPresent) {
+export function createRemoteCopy(settings: Pick<SettingsStore, 'get'>, toolsPresent = async () => Boolean(await systemGit())) {
   // Issue 257. The backup tool's records (plus Git's comparison of this checkout with them) are re-read at most every
   // 30 s, and Git's ignore answer at most every 5 min or when asked on open/turn on/turn off. Neither is awaited by
   // any reply: each publishes into the slot on its own, and the next 1 s status poll shows it. The renderer expires a

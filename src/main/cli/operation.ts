@@ -52,6 +52,8 @@ export type OperationContext = {
   /** True when the app on this computer has this Collection open and the operation runs here all the
    *  same, with no write access, because it changes nothing in the Collection (export). */
   appOwnsCollection?: boolean
+  /** The app profile this command line belongs to (release, beta, or WRITEFLEX_DATA_DIR), for `sync-report`. */
+  profile?: string
 }
 
 /** `data` is the typed result (printed under `--json`); `text` is the plain rendering. `verbatim`

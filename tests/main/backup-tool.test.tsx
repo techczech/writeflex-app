@@ -111,10 +111,10 @@ describe('one reading of both routes', () => {
     expect(none).toMatchObject({ tone: 'grey', label: 'Backup not verified' })
     expect(none.lines.join(' ')).toContain('That alone is not a backup.')
   })
-  test('review P2: WriteFlex sync and the backup tool each keep their own colour; a red backup tool is never hidden', () => {
+  test('check 13: with sync on the section shows WriteFlex sync only, whatever the backup tool says', () => {
     const view = presentProtection(ev({ state: 'excluded', unit: 'u', machine: 'DomAir' }), { enabled: true, state: 1, lastSentAt: NOW - 120_000 }, NOW)
     expect(view.tone).toBe('green')
-    expect(view.routes.map(r => [r.name, r.tone])).toEqual([['WriteFlex sync', 'green'], ['Example backup', 'red']])
+    expect(view.routes.map(r => [r.name, r.tone])).toEqual([['WriteFlex sync', 'green']])
     expect(presentProtection(ev({ state: 'excluded', unit: 'u', machine: 'DomAir' }), { enabled: true, state: 4, lastSentAt: NOW - 120_000 }, NOW).tone).toBe('red')
   })
   test('review P2: gaps, a pending audit and an unavailable audit are told apart', () => {
