@@ -14,7 +14,7 @@ import { BACKUP_TOOL_READER } from '../../src/main/backup-tool-adapter'
 
 const GAPS: IgnoreAudit = { checkedAt: Date.now(), notes: { count: 1, examples: ['draft.notes.md'] }, recovery: { count: 0, examples: [] }, history: { count: 0, examples: [] }, sources: ['.gitignore line 1'] }
 test('known ignored-file gaps survive a change of records folder, to none and to another', async () => {
-  const a = await home(), b = await home()
+  const a = await home({ now: Date.now() }), b = await home({ now: Date.now() })
   try {
     let folder: string | null = a.records
     const copy = createRemoteCopy({ get: key => key === BACKUP_TOOL_RECORDS_KEY ? folder : null }, async () => false)
@@ -40,7 +40,7 @@ test('known ignored-file gaps survive a change of records folder, to none and to
 })
 
 test('a read started under an earlier selection never publishes, even after A → B → A', async () => {
-  const a = await home(), b = await home()
+  const a = await home({ now: Date.now() }), b = await home({ now: Date.now() })
   try {
     let folder: string | null = a.records
     const coverageReached = Promise.withResolvers<void>()
