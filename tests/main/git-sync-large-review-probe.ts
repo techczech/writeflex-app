@@ -5,6 +5,7 @@ import { mkdir, writeFile, chmod } from 'node:fs/promises'
 import { join } from 'node:path'
 import { electronMainStandIn } from '../helpers/electron-main-stand-in'
 import { trackProbeAuditDeadlines } from './git-sync-probe-deadlines'
+import { bundledGit, linkBundledHelpers } from '../helpers/bundled-git'
 
 const handlers=new Map<string, (...args:any[])=>any>();let scratch=''
 mock.module('electron',()=>({...electronMainStandIn,app:{getPath:()=>scratch,getVersion:()=> 'test',isPackaged:false},ipcMain:{handle:(name:string,fn:(...args:any[])=>any)=>handlers.set(name,fn)}}))
@@ -25,10 +26,9 @@ try{
  if(mode==='history'){await f.put(f.a,'small.lfs','Committed held edit.\n');f.git(f.a,'commit','-am','Unsent LFS');f.git(f.a,'revert','--no-edit','HEAD')}
  else {await f.put(f.b,'small.lfs','Remote held edit.\n');f.git(f.b,'commit','-am','Remote LFS');f.git(f.b,'push')}
  await f.put(f.a,'draft.md','Waiting prose.\n')
- const developer=join(f.base,'Developer'),selector=join(f.base,'xcode-select'),realGit=join(execFileSync('/usr/bin/xcode-select',['-p']).toString().trim(),'usr/bin/git'),q=(s:string)=>"'"+s.replaceAll("'","'\\''")+"'"
- await mkdir(join(developer,'usr/bin'),{recursive:true});await writeFile(join(developer,'usr/bin/git'),`#!/bin/sh\nGIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 exec ${q(realGit)} "$@"\n`);await chmod(join(developer,'usr/bin/git'),0o755)
- await writeFile(selector,`#!/bin/sh\nprintf '%s\\n' ${q(developer)}\n`);await chmod(selector,0o755)
- const {developerToolsSeams,recheckDeveloperTools}=await import('../../src/main/developer-tools');developerToolsSeams.command=selector;developerToolsSeams.platform='darwin';await recheckDeveloperTools();Object.assign(process.env,f.gitEnv,{GIT_TERMINAL_PROMPT:'0'})
+ const developer=join(f.base,'Developer'),q=(s:string)=>"'"+s.replaceAll("'","'\\''")+"'"
+ await linkBundledHelpers(developer);await writeFile(join(developer,'bin/git'),`#!/bin/sh\nGIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 exec ${q(bundledGit)} "$@"\n`);await chmod(join(developer,'bin/git'),0o755)
+ const {developerToolsSeams,recheckDeveloperTools}=await import('../../src/main/developer-tools');developerToolsSeams.git=developer;developerToolsSeams.platform='darwin';await recheckDeveloperTools();Object.assign(process.env,f.gitEnv,{GIT_TERMINAL_PROMPT:'0'})
  setSystemTime(now);globalThis.setInterval=((fn:()=>void)=>{tick=fn;return{unref(){}}}) as typeof setInterval;globalThis.clearInterval=(()=>{}) as typeof clearInterval
  const {registerWindow}=await import('../../src/main/state'),{registerGitSync}=await import('../../src/main/git-sync-app')
  const sender=Object.assign(new EventEmitter(),{id:919,send(channel:string,input:any){if(channel==='git-sync:prepare')queueMicrotask(()=>handlers.get('git-sync:buffers')!({sender},{...input,paths:[]}))}})

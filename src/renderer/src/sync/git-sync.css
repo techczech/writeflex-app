@@ -36,3 +36,9 @@
 .git-panel .git-routes li{display:flex;gap:8px;align-items:baseline;font:12px/1.6 var(--ui);color:var(--ink-2);overflow-wrap:anywhere}
 .git-panel .git-routes .sync-dot{flex:none;transform:translateY(-1px)}
 .git-panel .git-routes strong{font-weight:600;color:var(--ink)}
+.git-panel .git-activity-heading{font-size:13px}
+.git-panel .git-activity-list{list-style:none;margin:0 0 10px;padding:0}
+.git-panel .git-activity-list span{overflow-wrap:anywhere}
+.git-panel .git-activity-list li{display:grid;grid-template-columns:auto 1fr;gap:10px;padding:4px 0;font-size:12px;line-height:1.4}
+.git-panel .git-activity-list time{color:var(--ink-3);white-space:nowrap;font-variant-numeric:tabular-nums}
+.git-panel .git-activity-list small{display:block;color:var(--ink-3);font-size:11px}

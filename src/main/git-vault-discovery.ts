@@ -1,13 +1,14 @@
 /** Read-only discovery. Never fetches, stages, writes configuration or returns remote credentials. */
 import { syncGit } from './git-vault-sync-git'
-import { developerToolsPresent, MISSING_TOOLS_MESSAGE } from './developer-tools'
+import { systemGit } from './developer-tools'
+import { bundledToolSentence } from '../shared/git-sync-view'
 import { fileURLToPath } from 'node:url'
 import { access, realpath } from 'node:fs/promises'
 import { basename, isAbsolute, relative, resolve, sep } from 'node:path'
 
 export type GitVaultDiscovery =
-  | { state: 'ready'; root: string; vault: string; prefix: string; branch: string; remote: string; host: string; repository: string; localPath?: string }
-  /** No Git process was run: this Mac has no Command Line Tools, so `/usr/bin/git` would open Apple's install dialog. */
+  | { state: 'ready'; root: string; vault: string; prefix: string; branch: string; remote: string; host: string; repository: string; localPath?: string; protocol?: 'https' }
+  /** No Git process was run: one of WriteFlex's own sync tools is missing or cannot run (`reason` names it). */
   | { state: 'tools-missing'; reason: string }
   | { state: 'unavailable' | 'unsupported' | 'detached' | 'operation-in-progress' | 'no-remote' | 'ambiguous-remote'; reason: string }
 
@@ -15,13 +16,13 @@ async function exists(path: string): Promise<boolean> {
   try { await access(path); return true } catch { return false }
 }
 
-function remoteLabel(value: string, root: string): { host: string; repository: string; localPath?: string } | null {
+function remoteLabel(value: string, root: string): { host: string; repository: string; localPath?: string; protocol?: 'https' } | null {
   try {
     if (/^https:\/\//i.test(value) || /^ssh:\/\//i.test(value)) {
       const url = new URL(value)
       if ((url.protocol === 'https:' && url.username) || url.password || url.search || url.hash) return null
       const repository = url.pathname.replace(/^\//, '').replace(/\.git$/, '')
-      return url.hostname && repository ? { host: url.hostname, repository } : null
+      return url.hostname && repository ? { host: url.hostname, repository, ...(url.protocol === 'https:' ? { protocol: 'https' as const } : {}) } : null
     }
     const ssh = /^(?:[a-zA-Z0-9._-]+@)?([a-zA-Z0-9.-]+):([a-zA-Z0-9._/-]+)$/.exec(value)
     if (ssh) return { host: ssh[1], repository: ssh[2].replace(/\.git$/, '') }
@@ -34,7 +35,7 @@ function remoteLabel(value: string, root: string): { host: string; repository: s
 }
 
 export async function inspectGitVault(folder: string, options: { gitEnv?: Record<string, string>; timeoutMs?: number } = {}): Promise<GitVaultDiscovery> {
-  if (!(await developerToolsPresent())) return { state: 'tools-missing', reason: MISSING_TOOLS_MESSAGE }
+  if (!(await systemGit())) return { state: 'tools-missing', reason: bundledToolSentence('Git') }
   const readGit = (cwd: string, args: string[]) => syncGit(cwd, options.gitEnv, options.timeoutMs ?? 5000).text(args)
   try {
     const vault = await realpath(folder)

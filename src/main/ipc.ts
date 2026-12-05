@@ -1,6 +1,6 @@
 import { sweepSyncedSnapshots as sweepSnapshots } from './git-vault-sync-retention'
-import { registerGitSync, gitSyncSaved, changeGitSyncPreference, recheckGitTools, type GitSyncLifecycle } from './git-sync-app'
-import { developerToolsPresent, installDeveloperTools } from './developer-tools'
+import { registerGitSync, gitSyncSaved, changeGitSyncPreference, type GitSyncLifecycle } from './git-sync-app'
+import { developerToolsPresent, missingToolsMessage } from './developer-tools'
 import { requireSettingsPagePreference } from './main-window-settings'
 import { receiveCommandMenu, invokeNativeMenuCommand } from './menu'
 import type { MenuCommand, MenuFocus } from '../shared/command-menu'
@@ -3849,9 +3849,9 @@ export function registerIpc(
     return { ok: true }
   })
   settingsWindowOnly('wf-settings-window:git-tools', async (_event, action: unknown) => {
-    if (action !== 'status' && action !== 'install' && action !== 'check') throw new Error('Check the Git tools action and try again.')
-    if (action === 'install') installDeveloperTools()
-    return { present: action === 'check' ? await recheckGitTools() : await developerToolsPresent() }
+    if (action !== 'status') throw new Error('Check the Git tools action and try again.')
+    // WriteFlex's own sync tools (developer-tools.ts): when one is missing or cannot run, the sentence names it.
+    return await developerToolsPresent() ? { present: true } : { present: false, message: await missingToolsMessage() }
   })
   settingsWindowOnly('wf-settings-window:set', async (_event, input: unknown) => {
     const request = requireSettingsPagePreference(input)

@@ -54,7 +54,7 @@ export type BackupToolEvidence =
 export type RemoteProtection = { /** Which backup tool the evidence is from, as shown on screen. */ tool: BackupToolInfo; evidence: BackupToolEvidence; ignored: IgnoreAudit; readAt: number }
 
 /** WriteFlex vault sync, as the panel already shows it: on/off, its numbered state (gitState) and its last send. */
-export type WriteFlexRoute = { enabled: boolean; state: number | null; lastSentAt?: number; busy?: boolean; held?: number; offline?: boolean; pendingUnknown?: true }
+export type WriteFlexRoute = { enabled: boolean; /** A send or receive pass has completed here (it found what there was to send; with state 1 or 2, nothing). */ checked?: boolean; /** When WriteFlex first sent from this vault: a backup tool upload verified after it means the tool still uploads this folder. */ firstSentAt?: number; state: number | null; lastSentAt?: number; busy?: boolean; held?: number; offline?: boolean; pendingUnknown?: true }
 
 export type ProtectionTone = 'green' | 'amber' | 'red' | 'grey'
 export type RouteStatus = { name: string; tone: ProtectionTone; text: string }
@@ -63,12 +63,14 @@ export type ProtectionView = {
   label: string
   tone: ProtectionTone
   heading: string
-  /** One status per route (WriteFlex sync, the backup tool), each with its own colour. */
+  /** The one route that owns this folder: WriteFlex sync when it is on, otherwise the backup tool. */
   routes: RouteStatus[]
   /** Sentences after the routes. */
   lines: string[]
   /** Ignored-file lines. */
   gaps: string[]
+  /** Sync on only (ticket 13): an amber note that the backup tool is also uploading this folder. */
+  caution?: string
 }
 
 const MINUTE = 60_000, DAY = 86_400_000
@@ -144,29 +146,68 @@ function writeFlexStatus(route: WriteFlexRoute, now: number): RouteStatus | null
   return route.state === 4 ? { name, tone: 'red', text: `Stopped (${sent}).` }
     : route.state === 3 ? { name, tone: 'amber', text: `On, with writing waiting to send (${sent}).` }
       : route.state === 5 ? { name, tone: 'amber', text: `On; documents need you (${sent}).` }
-        : { name, tone: route.lastSentAt ? 'green' : 'grey', text: `On and up to date (${sent}).` }
+        : !route.lastSentAt && route.checked && (route.state === 1 || route.state === 2) ? { name, tone: 'green', text: 'On and up to date (nothing has needed sending from this Mac yet).' }
+          : { name, tone: route.lastSentAt ? 'green' : 'grey', text: `On and up to date (${sent}).` }
 }
 
 /**
- * The one reading of both routes. WriteFlex sync, when on and up to date, speaks for the headline; the backup tool
- * is always reported beside it with its own colour. A red or amber backup tool route is never hidden, and nothing
- * turns green because of a save. `tool` names the backup tool before its first evidence arrives.
+ * One route per vault. Sync on: WriteFlex's own route speaks for the heading in every state and the backup tool has
+ * no row (its records matter only for the "also uploading" note). Sync off: the backup tool's records, with their
+ * own colour. Nothing turns green because of a save. `tool` names the backup tool before its first evidence arrives.
  */
 export function presentProtection(protection: RemoteProtection | null | undefined, route: WriteFlexRoute, now = Date.now(), tool: BackupToolInfo = protection?.tool ?? NO_BACKUP_TOOL): ProtectionView {
+  if (route.enabled) return writeFlexOnly(protection, route, now)
   if (!protection) {
-    const wf = writeFlexStatus(route, now)
-    return { label: 'Checking backup…', tone: 'grey', heading: 'Checking the remote copy', routes: [...(wf ? [wf] : []), { name: tool.name, tone: 'grey', text: `Reading ${toolNamed(tool)}’s records…` }], lines: [], gaps: [] }
+    return { label: 'Checking backup…', tone: 'grey', heading: 'Checking the remote copy', routes: [{ name: tool.name, tone: 'grey', text: `Reading ${toolNamed(tool)}’s records…` }], lines: [], gaps: [] }
   }
-  const wf = writeFlexStatus(route, now)
   const rs = backupToolStatus(protection.evidence, now, protection.tool)
   const gaps = ignoredLines(protection.ignored)
-  const writeflexOk = route.enabled && route.state !== null && route.state <= 2 && route.lastSentAt !== undefined
-  let { label, tone, heading } = writeflexOk ? { label: `Sent ${short(route.lastSentAt!, now)}`, tone: 'green' as ProtectionTone, heading: 'Sent to the remote by WriteFlex sync' } : rs
+  let { label, tone, heading } = rs
   const lines: string[] = []
-  if (!route.enabled && rs.tone !== 'green') lines.push('WriteFlex saves your writing on this Mac. That alone is not a backup.')
+  if (rs.tone !== 'green') lines.push('WriteFlex saves your writing on this Mac. That alone is not a backup.')
   if (tone === 'green' && hasGaps(protection.ignored)) { tone = 'amber'; label = 'Backed up, with gaps'; heading = `${heading}, except ignored files` }
   else if (tone === 'green' && protection.ignored === 'unavailable') { tone = 'amber'; label = `${label} · ignore rules not checked` }
   // A completed audit is the only one that can confirm nothing is left out: until then the badge says so.
   else if (tone === 'green' && protection.ignored === 'pending') { label = 'Backed up · still checking'; heading = `${heading}, still checking ignore rules` }
-  return { label, tone, heading, routes: [...(wf ? [wf] : []), { name: rs.name, tone: rs.tone, text: rs.text }], lines, gaps }
+  return { label, tone, heading, routes: [{ name: rs.name, tone: rs.tone, text: rs.text }], lines, gaps }
+}
+
+/** Ticket 13: the backup tool's evidence says it uploads this folder from this Mac, judged only from a verified upload (`protected`). */
+const toolUploads = (e: BackupToolEvidence): e is Extract<BackupToolEvidence, { state: 'protected' }> => e.state === 'protected'
+/** Sync on: the tool is still uploading the folder when its verified upload is newer than WriteFlex's first send here. */
+export function alsoUploadingNote(protection: RemoteProtection | null | undefined, firstSentAt: number | undefined): string | undefined {
+  if (!protection || firstSentAt === undefined || !toolUploads(protection.evidence) || protection.evidence.verifiedAt <= firstSentAt) return undefined
+  return `${toolSays(protection.tool)} is also uploading this folder from this Mac. Only one of the two should. Set this folder to app-owned in ${protection.tool.name}.`
+}
+/** Sync off: the caution above "Turn on sync for this vault" when the backup tool uploads the folder from this Mac now. */
+export function turnOnCaution(protection: RemoteProtection | null | undefined): string | undefined {
+  if (!protection || !toolUploads(protection.evidence)) return undefined
+  return `${toolSays(protection.tool)} uploads this folder from this Mac now. Set the folder to app-owned in ${protection.tool.name} before turning this on, so that only one of them sends it.`
+}
+
+/** With sync on, the section shows WriteFlex's route only: its own heading and dot in every state, never the backup tool's. */
+function writeFlexOnly(protection: RemoteProtection | null | undefined, route: WriteFlexRoute, now: number): ProtectionView {
+  const wf = writeFlexStatus(route, now)
+  const sent = route.lastSentAt !== undefined
+  const state = route.state
+  let h: { label: string; tone: ProtectionTone; heading: string }
+  if (state === 4) h = { label: 'Sync has stopped', tone: 'red', heading: 'Sync has stopped' }
+  else if (state === 3 || state === 9) h = { label: 'Writing waiting to be sent', tone: 'amber', heading: 'Writing waiting to be sent' }
+  else if (state === 5) h = { label: 'Documents need you', tone: 'amber', heading: 'Documents need you' }
+  else if (state === 6) h = { label: 'Some files held back', tone: 'amber', heading: 'Some files held back' }
+  else if (state === 7) h = { label: 'Offline', tone: 'grey', heading: 'Offline' }
+  else if (state === 8) h = { label: 'Waiting for another application', tone: 'grey', heading: 'Waiting for another application' }
+  else if (sent) h = { label: `Sent ${short(route.lastSentAt!, now)}`, tone: 'green', heading: 'Sent to the remote by WriteFlex sync' }
+  // Sync on and a completed pass found nothing to send: everything is already there, though WriteFlex sent none of it.
+  else if (route.checked && (state === 1 || state === 2)) h = { label: 'Up to date', tone: 'green', heading: 'Everything here is on the remote' }
+  else h = { label: 'Nothing sent yet', tone: 'grey', heading: 'Nothing sent to the remote yet' }
+  const was = sent ? 'Sent' : 'Up to date'
+  const gaps = protection ? ignoredLines(protection.ignored) : []
+  // No reading yet: the ignore rules are still being checked, so green says so.
+  if (!protection && h.tone === 'green') h = { ...h, label: `${was} · still checking`, heading: `${h.heading}, still checking ignore rules` }
+  else if (protection && h.tone === 'green' && hasGaps(protection.ignored)) { h = { label: `${was}, with gaps`, tone: 'amber', heading: `${h.heading}, except ignored files` } }
+  else if (protection && h.tone === 'green' && protection.ignored === 'unavailable') h = { ...h, tone: 'amber', label: `${h.label} · ignore rules not checked` }
+  else if (protection && h.tone === 'green' && protection.ignored === 'pending') h = { ...h, label: `${was} · still checking`, heading: `${h.heading}, still checking ignore rules` }
+  const caution = alsoUploadingNote(protection, route.firstSentAt)
+  return { ...h, routes: wf ? [wf] : [], lines: [], gaps, ...(caution ? { caution } : {}) }
 }

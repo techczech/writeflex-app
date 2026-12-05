@@ -74,6 +74,11 @@ function verifyMac(app, { fusesOnly, adhoc }) {
   const files = [...machoFiles(contents)]
   if (!files.includes(backup)) throw new Error('backup executable missing from the Mach-O inventory')
   if (!files.includes(main)) throw new Error('main executable missing from the Mach-O inventory')
+  // gitleaks embeds a WebAssembly engine that makes native code at start; under the hardened runtime it is killed
+  // at launch without this one entitlement. No other file may carry it, and gitleaks may carry nothing else.
+  const gitleaks = join(contents, 'Resources', 'gitleaks', 'gitleaks')
+  const executableMemory = 'com.apple.security.cs.allow-unsigned-executable-memory'
+  if (!files.includes(gitleaks)) throw new Error('bundled gitleaks missing from the Mach-O inventory')
   const renderers = files.filter(file => /\/Frameworks\/[^/]+ \(Renderer\)\.app\/Contents\/MacOS\//.test(file))
   if (renderers.length !== 1) throw new Error('expected one Electron renderer helper')
   for (const file of files) {
@@ -92,12 +97,17 @@ function verifyMac(app, { fusesOnly, adhoc }) {
     if (!values || typeof values !== 'object' || Array.isArray(values)) throw new Error(`invalid entitlement dictionary: ${label}`)
     const electronHelper = /\/Frameworks\/[^/]+ Helper(?: \([^)]+\))?\.app\/Contents\/MacOS\//.test(file)
     for (const [name, value] of Object.entries(values)) {
-      if (name !== jit || value !== true || (file !== main && !electronHelper)) {
+      const allowed = file === gitleaks ? name === executableMemory && value === true
+        : name === jit && value === true && (file === main || electronHelper)
+      if (!allowed) {
         throw new Error(`unexpected entitlement ${name} on ${label}`)
       }
     }
     if ((file === main || renderers.includes(file)) && values[jit] !== true) {
       throw new Error(`missing JIT entitlement on ${label}`)
+    }
+    if (file === gitleaks && values[executableMemory] !== true) {
+      throw new Error(`missing executable-memory entitlement on ${label}`)
     }
   }
   const proof = adhoc ? 'ad-hoc signatures and entitlements' : `team ${team} signatures, hardened runtime and entitlements`

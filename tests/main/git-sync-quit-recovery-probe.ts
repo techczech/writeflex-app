@@ -11,6 +11,7 @@ import { EventEmitter } from 'node:events'
 import { chmod, mkdir, mkdtemp, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { bundledGit, bundledEnv, linkBundledHelpers } from '../helpers/bundled-git'
 
 import { trackGitSyncAttempts } from './git-sync-attempts'
 import { trackProbeAuditDeadlines } from './git-sync-probe-deadlines'
@@ -24,23 +25,20 @@ process.env.GIT_CONFIG_NOSYSTEM = '1'
 process.env.GIT_TERMINAL_PROMPT = '0'
 await mkdir(home)
 process.env.HOME = home
-const git = (cwd: string, ...args: string[]) => execFileSync('/usr/bin/git', args, { cwd, stdio: 'pipe' }).toString().trim()
+const git = (cwd: string, ...args: string[]) => execFileSync(bundledGit, args, { cwd, env: { ...process.env, ...bundledEnv }, stdio: 'pipe' }).toString().trim()
 const developer = join(scratch, 'Developer')
-const wrapper = join(developer, 'usr', 'bin', 'git')
-const realGit = join(execFileSync('/usr/bin/xcode-select', ['-p']).toString().trim(), 'usr', 'bin', 'git')
-const xcodeSelect = join(scratch, 'xcode-select')
+const wrapper = join(developer, 'bin', 'git')
+const gitFolder = developer
 const denyPush = join(scratch, 'deny-push')
-await mkdir(join(developer, 'usr', 'bin'), { recursive: true })
-await writeFile(wrapper, `#!/bin/sh\nif [ -e '${denyPush}' ]; then for arg do [ "$arg" = push ] && exit 1; done; fi\nexec '${realGit}' "$@"\n`)
-await writeFile(xcodeSelect, `#!/bin/sh\necho '${developer}'\n`)
+await linkBundledHelpers(developer)
+await writeFile(wrapper, `#!/bin/sh\nif [ -e '${denyPush}' ]; then for arg do [ "$arg" = push ] && exit 1; done; fi\nexec '${bundledGit}' "$@"\n`)
 await chmod(wrapper, 0o755)
-await chmod(xcodeSelect, 0o755)
 
 const { electronMainStandIn } = await import(join(root, 'tests/helpers/electron-main-stand-in.ts'))
 const handlers = new Map()
 mock.module('electron', () => ({ ...electronMainStandIn, app: { getPath: () => scratch, getVersion: () => '0.0.0-test', isPackaged: false }, ipcMain: { handle: (name, fn) => handlers.set(name, fn), removeHandler: (name) => handlers.delete(name) } }))
 const { developerToolsSeams } = await import(join(root, 'src/main/developer-tools.ts'))
-developerToolsSeams.command = xcodeSelect
+developerToolsSeams.git = gitFolder
 developerToolsSeams.platform = 'darwin'
 const { SettingsStore } = await import(join(root, 'src/main/settings.ts'))
 const { registerWindow } = await import(join(root, 'src/main/state.ts'))

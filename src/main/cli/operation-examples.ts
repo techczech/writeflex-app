@@ -33,6 +33,7 @@ export const EXAMPLES: Record<string, string> = {
   move: 'writeflex move talks/budget.md archive/budget-2026.md',
   'move-folder': 'writeflex move-folder talks/2025 archive/2025',
   'check-large-files': 'writeflex check-large-files',
+  'sync-report': 'writeflex --root ~/writing --json sync-report --since 2026-11-27T00:00:00Z',
   trash: 'writeflex trash drafts/old-outline.md',
   undo: 'writeflex undo --list',
   replace: 'writeflex --source claude-code replace talks/york.md --target "Intro about assessment." --with "A sharper opening." --note "Tighter first line"',

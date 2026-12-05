@@ -75,64 +75,104 @@ async function forked(f: any) {
   assert.match(f.git(f.a, 'ls-files', '-v', '--', JOURNAL), /^S /)
 }
 
+async function turnOffWithMissingTool(f: Awaited<ReturnType<typeof fixture>>, tool: 'git' | 'gitleaks') {
+  const { readFile } = await import('node:fs/promises')
+  const { developerToolsSeams } = await load('src/main/developer-tools.ts')
+  const { bundledToolSentence } = await load('src/shared/git-sync-view.ts')
+  await forked(f)
+  const journal = join(f.a, JOURNAL), privateBytes = await readFile(journal, 'utf8')
+  const canonical = f.git(f.a, 'show', 'HEAD:' + JOURNAL)
+  const id = createHash('sha256').update(f.av).digest('hex')
+  const sender = Object.assign(new EventEmitter(), { id: 78, send() {} })
+  const state = registerWindow({ webContents: sender, on() {}, isDestroyed: () => false, isFocused: () => true })
+  state.workspace = { root: f.av, recordOwnWrite() {}, exclusiveAll: (work: () => unknown) => work() }
+  await f.settingsA.set('experimental.gitVaultSync', true, 'Fixture')
+  await f.settingsA.updateSyncVault(id, { path: f.av, enabled: true })
+  const lifecycle = registerGitSync(f.settingsA, () => {})
+  const call = (action: string) => handlers.get('git-sync:call')({ sender }, { action })
+  await call('status')
+  const original = developerToolsSeams[tool]
+  developerToolsSeams[tool] = join(f.base, 'missing-tool')
+  try {
+    const turnedOff = await call('disable')
+    if (tool === 'git') {
+      assert.equal(turnedOff.turnOffProblem, bundledToolSentence('Git'), 'Sync tab refuses turn-off when Git is missing')
+      await assert.rejects(() => changeGitSyncPreference(id, { enabled: false }), { message: bundledToolSentence('Git') })
+      assert.equal(f.settingsA.get('git-vault-sync.enabled.' + id), true)
+      assert.match(f.git(f.a, 'ls-files', '-v', '--', JOURNAL), /^S /)
+      assert.equal(await readFile(journal, 'utf8'), privateBytes)
+    } else {
+      assert.equal(turnedOff.result.enabled, false, 'turn-off completes with the scanner missing')
+      assert.match(f.git(f.a, 'ls-files', '-v', '--', JOURNAL), /^H /, 'turn-off clears skip-worktree')
+      assert.equal((await readFile(journal, 'utf8')).trimEnd(), canonical)
+    }
+  } finally { developerToolsSeams[tool] = original; await lifecycle.stop() }
+  return { tool, verified: true }
+}
+
 const name = process.argv[2]!
 const f = await fixture()
 try {
-  await ({ interrupted, forked } as Record<string, (f: any) => Promise<void>>)[name]!(f)
-  profile = f.base
-  // A later edit on this Mac, saved while vault sync is switched off.
-  await f.put(f.a, 'draft.md', 'Written with vault sync switched off.\n')
-  const before = { ...(await snapshot(f)), flags: f.git(f.a, 'ls-files', '-v'), remote: f.git(f.remote, 'rev-parse', 'refs/heads/main'), transaction: existsSync(join(f.a, '.git/index.writeflex-transaction.json')) }
-  assert.notEqual(f.settingsA.get('experimental.gitVaultSync'), true)
-  const mark = started.length, engines = built
-  // Startup, the periodic check, a save, a refused turn-on in Settings, and quit.
-  const sender = Object.assign(new EventEmitter(), { id: 77, send: () => {} })
-  const state = registerWindow({ webContents: sender, on() {}, isDestroyed: () => false, isFocused: () => true })
-  state.workspace = { root: f.av, recordOwnWrite() {}, exclusiveAll: (work: () => unknown) => work() }
-  const lifecycle = registerGitSync(f.settingsA, () => {})
-  lifecycle.start()
-  gitSyncSaved(f.av, 'draft.md')
-  await Bun.sleep(1300)
-  let refused = ''
-  try { await changeGitSyncPreference(createHash('sha256').update(f.av).digest('hex'), { enabled: true }) } catch (error) { refused = (error as Error).message }
-  await lifecycle.stop()
-  const lifecycleGit = started.slice(mark).filter(gitRun)
-  // The Sync tab: open, status and every action the panel or a command could send.
-  const views = [] as any[]
-  for (const action of ['open', 'status', 'enable', 'send', 'fetch', 'disable', 'wait', 'done', 'e2e-idle']) {
-    const value = action === 'wait' ? 1 : action === 'done' ? 'fixture-pair' : undefined
-    views.push(await handlers.get('git-sync:call')({ sender }, { action, value }))
-  }
-  await Bun.sleep(500)
-  const tabMutating = started.slice(mark).filter(gitRun).filter(c => c.some(a => MUTATING.includes(a)))
-  const after = { ...(await snapshot(f)), flags: f.git(f.a, 'ls-files', '-v'), remote: f.git(f.remote, 'rev-parse', 'refs/heads/main'), transaction: existsSync(join(f.a, '.git/index.writeflex-transaction.json')) }
-  assert.deepEqual(lifecycleGit, [], 'startup, save, check and quit start no Git process')
-  assert.deepEqual(tabMutating, [], 'the Sync tab runs no Git command that writes')
-  assert.equal(built, engines, 'no sync engine is built')
-  assert.deepEqual(after, before, 'files, index, HEAD, history flags, remote and transaction unchanged')
-  assert(views.every(v => v.experimentalOff === true && v.result.enabled === false && v.syncMarker === true))
-  assert.match(refused, /switched off \(experimental\)/)
-  // A forked vault: a history save in a fresh app process and in a fresh command line, both with sync switched off,
-  // starting from the canonical journal live and a distinct private safety copy.
-  const history: string[] = []
-  if (name === 'forked') {
-    const { readFile, writeFile } = await import('node:fs/promises')
-    const journal = join(f.a, JOURNAL)
-    const safety = join(f.a, '.git/writeflex-live-history', createHash('sha256').update(JOURNAL).digest('hex') + '.jsonl')
-    const safetyBytes = await readFile(safety)
-    const canonical = real.execFileSync('/usr/bin/git', ['show', 'HEAD:' + JOURNAL], { cwd: f.a })
-    assert(!canonical.equals(safetyBytes))
-    for (const mode of ['app', 'cli']) {
-      await writeFile(safety, safetyBytes)
-      await writeFile(journal, canonical)
-      const run = Bun.spawnSync([process.execPath, 'tests/main/git-sync-off-history-child.ts', mode, f.a, f.base], { env: { ...process.env, ...f.gitEnv } })
-      assert.equal(run.exitCode, 0, mode + ': ' + run.stderr.toString() + run.stdout.toString())
-      assert.equal(f.git(f.remote, 'rev-parse', 'refs/heads/main'), before.remote)
-      assert.equal(f.git(f.a, 'ls-files', '-v'), before.flags)
-      history.push(mode)
+  if (name === 'turn-off-no-git' || name === 'turn-off-no-scanner') {
+    profile = f.base
+    console.log(JSON.stringify({ result: await turnOffWithMissingTool(f, name === 'turn-off-no-git' ? 'git' : 'gitleaks') }))
+  } else {
+    await ({ interrupted, forked } as Record<string, (f: any) => Promise<void>>)[name]!(f)
+    profile = f.base
+    // A later edit on this Mac, saved while vault sync is switched off.
+    await f.put(f.a, 'draft.md', 'Written with vault sync switched off.\n')
+    const before = { ...(await snapshot(f)), flags: f.git(f.a, 'ls-files', '-v'), remote: f.git(f.remote, 'rev-parse', 'refs/heads/main'), transaction: existsSync(join(f.a, '.git/index.writeflex-transaction.json')) }
+    assert.notEqual(f.settingsA.get('experimental.gitVaultSync'), true)
+    const mark = started.length, engines = built
+    // Startup, the periodic check, a save, a refused turn-on in Settings, and quit.
+    const sender = Object.assign(new EventEmitter(), { id: 77, send: () => {} })
+    const state = registerWindow({ webContents: sender, on() {}, isDestroyed: () => false, isFocused: () => true })
+    state.workspace = { root: f.av, recordOwnWrite() {}, exclusiveAll: (work: () => unknown) => work() }
+    const lifecycle = registerGitSync(f.settingsA, () => {})
+    lifecycle.start()
+    gitSyncSaved(f.av, 'draft.md')
+    await Bun.sleep(1300)
+    let refused = ''
+    try { await changeGitSyncPreference(createHash('sha256').update(f.av).digest('hex'), { enabled: true }) } catch (error) { refused = (error as Error).message }
+    await lifecycle.stop()
+    const lifecycleGit = started.slice(mark).filter(gitRun)
+    // The Sync tab: open, status and every action the panel or a command could send.
+    const views = [] as any[]
+    for (const action of ['open', 'status', 'enable', 'send', 'fetch', 'disable', 'wait', 'done', 'e2e-idle']) {
+      const value = action === 'wait' ? 1 : action === 'done' ? 'fixture-pair' : undefined
+      views.push(await handlers.get('git-sync:call')({ sender }, { action, value }))
     }
+    await Bun.sleep(500)
+    const tabMutating = started.slice(mark).filter(gitRun).filter(c => c.some(a => MUTATING.includes(a)))
+    const after = { ...(await snapshot(f)), flags: f.git(f.a, 'ls-files', '-v'), remote: f.git(f.remote, 'rev-parse', 'refs/heads/main'), transaction: existsSync(join(f.a, '.git/index.writeflex-transaction.json')) }
+    assert.deepEqual(lifecycleGit, [], 'startup, save, check and quit start no Git process')
+    assert.deepEqual(tabMutating, [], 'the Sync tab runs no Git command that writes')
+    assert.equal(built, engines, 'no sync engine is built')
+    assert.deepEqual(after, before, 'files, index, HEAD, history flags, remote and transaction unchanged')
+    assert(views.every(v => v.experimentalOff === true && v.result.enabled === false && v.syncMarker === true))
+    assert.match(refused, /switched off \(experimental\)/)
+    // A forked vault: a history save in a fresh app process and in a fresh command line, both with sync switched off,
+    // starting from the canonical journal live and a distinct private safety copy.
+    const history: string[] = []
+    if (name === 'forked') {
+      const { readFile, writeFile } = await import('node:fs/promises')
+      const journal = join(f.a, JOURNAL)
+      const safety = join(f.a, '.git/writeflex-live-history', createHash('sha256').update(JOURNAL).digest('hex') + '.jsonl')
+      const safetyBytes = await readFile(safety)
+      const canonical = Buffer.from(f.git(f.a, 'show', 'HEAD:' + JOURNAL) + '\n')
+      assert(!canonical.equals(safetyBytes))
+      for (const mode of ['app', 'cli']) {
+        await writeFile(safety, safetyBytes)
+        await writeFile(journal, canonical)
+        const run = Bun.spawnSync([process.execPath, 'tests/main/git-sync-off-history-child.ts', mode, f.a, f.base], { env: { ...process.env, ...f.gitEnv } })
+        assert.equal(run.exitCode, 0, mode + ': ' + run.stderr.toString() + run.stdout.toString())
+        assert.equal(f.git(f.remote, 'rev-parse', 'refs/heads/main'), before.remote)
+        assert.equal(f.git(f.a, 'ls-files', '-v'), before.flags)
+        history.push(mode)
+      }
+    }
+    console.log(JSON.stringify({ scenario: name, result: { gitProcesses: lifecycleGit.length, writes: tabMutating.length, engines: built - engines, unchanged: true, marker: true, ...(history.length ? { history } : {}) } }))
   }
-  console.log(JSON.stringify({ scenario: name, result: { gitProcesses: lifecycleGit.length, writes: tabMutating.length, engines: built - engines, unchanged: true, marker: true, ...(history.length ? { history } : {}) } }))
 } catch (error) { console.error(error); process.exitCode = 1 }
 finally { await f.close() }
 process.exit()

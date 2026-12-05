@@ -16,10 +16,11 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { GitMark, GitPanel } from '../../src/renderer/src/sync/GitSync'
 import { leftAtQuitSentence, type GitView } from '../../src/shared/git-sync-view'
 import { testWithSafeSyncGitAndGitleaks } from './git-sync-prerequisites'
+import { bundledGit, bundledEnv, linkBundledHelpers } from '../helpers/bundled-git'
 
+const macTest = process.platform === 'darwin' ? testWithSafeSyncGitAndGitleaks : test.skip
 const gitEnv = { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_'))), GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_TERMINAL_PROMPT: '0' }
-const git = (cwd: string, ...args: string[]) => execFileSync('/usr/bin/git', args, { cwd, env: gitEnv, stdio: 'pipe' }).toString().trim()
-const realGit = () => join(execFileSync('/usr/bin/xcode-select', ['-p']).toString().trim(), 'usr', 'bin', 'git')
+const git = (cwd: string, ...args: string[]) => execFileSync(bundledGit, args, { cwd, env: { ...gitEnv, ...bundledEnv }, stdio: 'pipe' }).toString().trim()
 
 const probe = String.raw`
   import assert from 'node:assert/strict'
@@ -30,11 +31,11 @@ const probe = String.raw`
   import { join } from 'node:path'
   import { electronMainStandIn } from './tests/helpers/electron-main-stand-in.ts'
   import { trackGitSyncAttempts } from './tests/main/git-sync-attempts.ts'
-  const { scratch, vault, xcodeSelect, mode, text } = JSON.parse(process.env.WF_PROBE)
+  const { scratch, vault, gitFolder, mode, text } = JSON.parse(process.env.WF_PROBE)
   const handlers = new Map()
   mock.module('electron', () => ({ ...electronMainStandIn, app: { getPath: () => scratch, getVersion: () => '0.0.0-test', isPackaged: false }, ipcMain: { handle: (name, fn) => handlers.set(name, fn), removeHandler: (name) => handlers.delete(name) } }))
   const tools = await import('./src/main/developer-tools.ts')
-  tools.developerToolsSeams.command = xcodeSelect
+  tools.developerToolsSeams.git = gitFolder
   tools.developerToolsSeams.platform = 'darwin'
   const { SettingsStore } = await import('./src/main/settings.ts')
   const { registerWindow } = await import('./src/main/state.ts')
@@ -105,17 +106,17 @@ const probe = String.raw`
   process.exit(0)
 `
 
-async function launch(scratch: string, vault: string, xcodeSelect: string, mode: 'quit' | 'quit-complete' | 'reopen' | 'nested', text = '') {
+async function launch(scratch: string, vault: string, gitFolder: string, mode: 'quit' | 'quit-complete' | 'reopen' | 'nested', text = '') {
   const child = Bun.spawn([process.execPath, '-e', probe], {
     cwd: new URL('../..', import.meta.url).pathname, stdout: 'pipe', stderr: 'pipe',
-    env: { ...gitEnv, HOME: join(scratch, 'home'), TMPDIR: scratch, WF_PROBE: JSON.stringify({ scratch, vault, xcodeSelect, mode, text }) },
+    env: { ...gitEnv, HOME: join(scratch, 'home'), TMPDIR: scratch, WF_PROBE: JSON.stringify({ scratch, vault, gitFolder, mode, text }) },
   })
   const [out, err, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited])
   if (code !== 0) throw new Error(`Probe ${mode} failed (${code}): ${err}`)
   return JSON.parse(out.trim().split('\n').pop()!) as { openedLeftAtQuit: string | null; stopMs?: number; resume: unknown; sent?: { leftAtQuit: string; pending: number; state: string } }
 }
 
-testWithSafeSyncGitAndGitleaks('a quit that cannot send in time leaves the last save to the next opening, which sends it and tells the writer', async () => {
+macTest('a quit that cannot send in time leaves the last save to the next opening, which sends it and tells the writer', async () => {
   const scratch = await realpath(await mkdtemp(join(tmpdir(), 'wf-quit-send-')))
   try {
     const vault = join(scratch, 'vault'), remote = join(scratch, 'remote.git'), developer = join(scratch, 'Developer')
@@ -125,20 +126,19 @@ testWithSafeSyncGitAndGitleaks('a quit that cannot send in time leaves the last 
     git(vault, 'config', 'user.name', 'Test Mac'); git(vault, 'config', 'user.email', 'test@example.invalid')
     await writeFile(join(vault, 'draft.md'), '# Draft\n\nEarlier writing.\n'); git(vault, 'add', '.'); git(vault, 'commit', '-m', 'Initial'); git(vault, 'push', '-u', 'origin', 'main')
     // The Git stand-in: `push` never finishes while the flag file exists (the quit's network stall).
-    const wrapper = join(developer, 'usr', 'bin', 'git'), xcodeSelect = join(scratch, 'xcode-select'), flag = join(scratch, 'hang-push')
-    await mkdir(join(developer, 'usr', 'bin'), { recursive: true })
-    await writeFile(wrapper, `#!/bin/sh\nif [ -e "${flag}" ]; then for a in "$@"; do [ "$a" = push ] && exec /bin/sleep 30; done; fi\nexec "${realGit()}" "$@"\n`); await chmod(wrapper, 0o755)
-    await writeFile(xcodeSelect, `#!/bin/sh\n[ "$1" = "-p" ] || exit 0\necho "${developer}"\n`); await chmod(xcodeSelect, 0o755)
+    const wrapper = join(developer, 'bin', 'git'), gitFolder = developer, flag = join(scratch, 'hang-push')
+    await linkBundledHelpers(developer)
+    await writeFile(wrapper, `#!/bin/sh\nif [ -e "${flag}" ]; then for a in "$@"; do [ "$a" = push ] && exec /bin/sleep 30; done; fi\nexec "${bundledGit}" "$@"\n`); await chmod(wrapper, 0o755)
 
     const last = '# Draft\n\nSaved just before quitting.\n'
-    const quit = await launch(scratch, vault, xcodeSelect, 'quit', last)
+    const quit = await launch(scratch, vault, gitFolder, 'quit', last)
     // The quit stayed within its bound, did not send, and left its next-open mark.
     expect(quit.stopMs!).toBeLessThan(3500)
     expect(git(remote, 'show', 'main:draft.md')).toBe('# Draft\n\nEarlier writing.')
     expect(quit.resume).toBe(true)
 
     await unlink(flag)
-    const reopened = await launch(scratch, vault, xcodeSelect, 'reopen')
+    const reopened = await launch(scratch, vault, gitFolder, 'reopen')
     // Opening the vault again tells the writer at once, sends the save, then says it was sent.
     expect(reopened.openedLeftAtQuit).toBe('sending')
     expect(reopened.sent).toEqual({ leftAtQuit: 'sent', pending: 0, state: 'up-to-date' })
@@ -147,7 +147,7 @@ testWithSafeSyncGitAndGitleaks('a quit that cannot send in time leaves the last 
   } finally { await rm(scratch, { recursive: true, force: true }) }
 }, 120000)
 
-testWithSafeSyncGitAndGitleaks('a quit mark whose writing did reach the other copy is cleared without a notice', async () => {
+macTest('a quit mark whose writing did reach the other copy is cleared without a notice', async () => {
   const scratch = await realpath(await mkdtemp(join(tmpdir(), 'wf-quit-sent-')))
   try {
     const vault = join(scratch, 'vault'), remote = join(scratch, 'remote.git'), developer = join(scratch, 'Developer')
@@ -156,12 +156,11 @@ testWithSafeSyncGitAndGitleaks('a quit mark whose writing did reach the other co
     git(scratch, 'clone', remote, vault)
     git(vault, 'config', 'user.name', 'Test Mac'); git(vault, 'config', 'user.email', 'test@example.invalid')
     await writeFile(join(vault, 'draft.md'), '# Draft\n'); git(vault, 'add', '.'); git(vault, 'commit', '-m', 'Initial'); git(vault, 'push', '-u', 'origin', 'main')
-    const wrapper = join(developer, 'usr', 'bin', 'git'), xcodeSelect = join(scratch, 'xcode-select')
-    await mkdir(join(developer, 'usr', 'bin'), { recursive: true })
-    await writeFile(wrapper, `#!/bin/sh\nexec "${realGit()}" "$@"\n`); await chmod(wrapper, 0o755)
-    await writeFile(xcodeSelect, `#!/bin/sh\n[ "$1" = "-p" ] || exit 0\necho "${developer}"\n`); await chmod(xcodeSelect, 0o755)
+    const wrapper = join(developer, 'bin', 'git'), gitFolder = developer
+    await linkBundledHelpers(developer)
+    await writeFile(wrapper, `#!/bin/sh\nexec "${bundledGit}" "$@"\n`); await chmod(wrapper, 0o755)
     // Complete the quit send, then seed the stale intent to simulate exiting after delivery.
-    const quit = await launch(scratch, vault, xcodeSelect, 'quit-complete', '# Draft\n\nSent at quit.\n')
+    const quit = await launch(scratch, vault, gitFolder, 'quit-complete', '# Draft\n\nSent at quit.\n')
     expect(quit.resume).toBe(false)
     expect(git(remote, 'show', 'main:draft.md')).toBe('# Draft\n\nSent at quit.')
     const { SettingsStore } = await import('../../src/main/settings')
@@ -174,10 +173,10 @@ testWithSafeSyncGitAndGitleaks('a quit mark whose writing did reach the other co
       import { join } from 'node:path'
       import { electronMainStandIn } from './tests/helpers/electron-main-stand-in.ts'
       import { trackGitSyncAttempts } from './tests/main/git-sync-attempts.ts'
-      const { scratch, vault, xcodeSelect } = JSON.parse(process.env.WF_PROBE)
+      const { scratch, vault, gitFolder } = JSON.parse(process.env.WF_PROBE)
       const handlers = new Map()
       mock.module('electron', () => ({ ...electronMainStandIn, app: { getPath: () => scratch, getVersion: () => '0.0.0-test', isPackaged: false }, ipcMain: { handle: (name, fn) => handlers.set(name, fn), removeHandler: () => {} } }))
-      const tools = await import('./src/main/developer-tools.ts'); tools.developerToolsSeams.command = xcodeSelect; tools.developerToolsSeams.platform = 'darwin'
+      const tools = await import('./src/main/developer-tools.ts'); tools.developerToolsSeams.git = gitFolder; tools.developerToolsSeams.platform = 'darwin'
       const { SettingsStore } = await import('./src/main/settings.ts'); const { registerWindow } = await import('./src/main/state.ts'); const { registerGitSync } = await import('./src/main/git-sync-app.ts')
       const settings = new SettingsStore(join(scratch, 'settings.json'))
       const sender = Object.assign(new EventEmitter(), { id: 8, send: (channel, input) => { if (channel === 'git-sync:prepare') setTimeout(() => handlers.get('git-sync:buffers')({ sender }, { ...input, paths: [] }), 5) } })
@@ -192,7 +191,7 @@ testWithSafeSyncGitAndGitleaks('a quit mark whose writing did reach the other co
       console.log(JSON.stringify({ leftAtQuit: view.leftAtQuit ?? later.leftAtQuit ?? null, resume: settings.get(process.env.WF_KEY) }))
       process.exit(0)
     `], { cwd: new URL('../..', import.meta.url).pathname, stdout: 'pipe', stderr: 'pipe',
-      env: { ...gitEnv, HOME: join(scratch, 'home'), TMPDIR: scratch, WF_KEY: 'git-sync.wait.' + createHash('sha256').update(vault).digest('hex') + '.resume', WF_PROBE: JSON.stringify({ scratch, vault, xcodeSelect }) } })
+      env: { ...gitEnv, HOME: join(scratch, 'home'), TMPDIR: scratch, WF_KEY: 'git-sync.wait.' + createHash('sha256').update(vault).digest('hex') + '.resume', WF_PROBE: JSON.stringify({ scratch, vault, gitFolder }) } })
     const [out, err, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited])
     if (code !== 0) throw new Error(err)
     expect(JSON.parse(out.trim().split('\n').pop()!)).toEqual({ leftAtQuit: null, resume: false })
@@ -213,7 +212,7 @@ test('the Sync tab and its mark say when writing from the last quit is being sen
   expect(renderToStaticMarkup(<GitPanel controller={controller(view('waiting', 1))} open={() => {}} />)).toContain(leftAtQuitSentence.waiting)
 })
 
-testWithSafeSyncGitAndGitleaks('the last save in a nested Collection window before quitting is sent by the vault that contains it', async () => {
+macTest('the last save in a nested Collection window before quitting is sent by the vault that contains it', async () => {
   const scratch = await realpath(await mkdtemp(join(tmpdir(), 'wf-quit-nested-')))
   try {
     const vault = join(scratch, 'vault'), remote = join(scratch, 'remote.git'), developer = join(scratch, 'Developer')
@@ -223,11 +222,10 @@ testWithSafeSyncGitAndGitleaks('the last save in a nested Collection window befo
     git(vault, 'config', 'user.name', 'Test Mac'); git(vault, 'config', 'user.email', 'test@example.invalid')
     await mkdir(join(vault, 'chapter')); await writeFile(join(vault, 'chapter', 'note.md'), 'Earlier note.\n')
     git(vault, 'add', '.'); git(vault, 'commit', '-m', 'Initial'); git(vault, 'push', '-u', 'origin', 'main')
-    const wrapper = join(developer, 'usr', 'bin', 'git'), xcodeSelect = join(scratch, 'xcode-select')
-    await mkdir(join(developer, 'usr', 'bin'), { recursive: true })
-    await writeFile(wrapper, `#!/bin/sh\nexec "${realGit()}" "$@"\n`); await chmod(wrapper, 0o755)
-    await writeFile(xcodeSelect, `#!/bin/sh\n[ "$1" = "-p" ] || exit 0\necho "${developer}"\n`); await chmod(xcodeSelect, 0o755)
-    const quit = await launch(scratch, vault, xcodeSelect, 'nested', 'Note saved in the Collection window just before quitting.\n')
+    const wrapper = join(developer, 'bin', 'git'), gitFolder = developer
+    await linkBundledHelpers(developer)
+    await writeFile(wrapper, `#!/bin/sh\nexec "${bundledGit}" "$@"\n`); await chmod(wrapper, 0o755)
+    const quit = await launch(scratch, vault, gitFolder, 'nested', 'Note saved in the Collection window just before quitting.\n')
     expect(quit.resume).toBe(false)
     expect(git(remote, 'show', 'main:chapter/note.md')).toBe('Note saved in the Collection window just before quitting.')
   } finally { await rm(scratch, { recursive: true, force: true }) }
@@ -236,7 +234,7 @@ testWithSafeSyncGitAndGitleaks('the last save in a nested Collection window befo
 // PR 298 review: a failed inspection keeps the quit marker; an intent settings cannot store stays in memory only (no
 // second storage place); a save reaches an enabled vault nested inside the saving window; each receive refreshes only
 // its own arrivals; opt-out retires only its own vault's intent; recovery is reported after its cleanup. The probe asserts each and prints one OK line per case.
-testWithSafeSyncGitAndGitleaks('quit recovery survives failed inspection and unwritable settings; saves reach nested vaults; every arrival refreshes', async () => {
+macTest('quit recovery survives failed inspection and unwritable settings; saves reach nested vaults; every arrival refreshes', async () => {
   const child = Bun.spawn([process.execPath, 'tests/main/git-sync-quit-recovery-probe.ts'], {
     cwd: new URL('../..', import.meta.url).pathname, stdout: 'pipe', stderr: 'pipe', env: { ...gitEnv },
   })

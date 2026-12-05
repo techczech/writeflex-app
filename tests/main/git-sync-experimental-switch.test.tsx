@@ -15,10 +15,11 @@ import { GitPanel } from '../../src/renderer/src/sync/GitSync'
 import type { GitView } from '../../src/shared/git-sync-view'
 import { EXPERIMENTAL_GIT_SYNC_OFF } from '../../src/shared/git-sync-settings'
 import { testWithSafeSyncGitAndGitleaks } from './git-sync-prerequisites'
+import { bundledGit, bundledEnv, bundledGitFolder } from '../helpers/bundled-git'
 
+const macTest = process.platform === 'darwin' ? testWithSafeSyncGitAndGitleaks : test.skip
 const gitEnv = { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_'))), GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_TERMINAL_PROMPT: '0' }
-const git = (cwd: string, ...args: string[]) => execFileSync('/usr/bin/git', args, { cwd, env: gitEnv, stdio: 'pipe' }).toString().trim()
-const developerFolder = () => execFileSync('/usr/bin/xcode-select', ['-p']).toString().trim()
+const git = (cwd: string, ...args: string[]) => execFileSync(bundledGit, args, { cwd, env: { ...gitEnv, ...bundledEnv }, stdio: 'pipe' }).toString().trim()
 
 const probe = String.raw`
   import { mock } from 'bun:test'
@@ -29,7 +30,7 @@ const probe = String.raw`
   import { writeFileSync } from 'node:fs'
   import { join } from 'node:path'
   import { electronMainStandIn } from './tests/helpers/electron-main-stand-in.ts'
-  const { scratch, vault, xcodeSelect } = JSON.parse(process.env.WF_PROBE)
+  const { scratch, vault, gitFolder } = JSON.parse(process.env.WF_PROBE)
   const started = [], marks = {}
   const spy = (name) => (...args) => { started.push([String(args[0]), ...(Array.isArray(args[1]) ? args[1].map(String) : [])]); return real[name](...args) }
   const child = { ...real, spawn: spy('spawn'), spawnSync: spy('spawnSync'), execFile: spy('execFile'), execFileSync: spy('execFileSync'), exec: spy('exec'), execSync: spy('execSync') }
@@ -38,7 +39,7 @@ const probe = String.raw`
   const handlers = new Map()
   mock.module('electron', () => ({ ...electronMainStandIn, app: { getPath: () => scratch, getVersion: () => '0.0.0-test', isPackaged: false }, ipcMain: { handle: (name, fn) => handlers.set(name, fn), removeHandler: (name) => handlers.delete(name) } }))
   const tools = await import('./src/main/developer-tools.ts')
-  tools.developerToolsSeams.command = xcodeSelect
+  tools.developerToolsSeams.git = gitFolder
   tools.developerToolsSeams.platform = 'darwin'
   const { SettingsStore } = await import('./src/main/settings.ts')
   const { registerWindow } = await import('./src/main/state.ts')
@@ -82,19 +83,18 @@ const probe = String.raw`
 type Probe = { started: string[][]; marks: Record<string, number>; views: Record<string, { enabled: boolean; experimentalOff: boolean; marker: boolean }>; turnOn: string }
 
 // Sending (the switched-on half) runs the secret check, so the journey needs gitleaks, like the other sync journeys.
-testWithSafeSyncGitAndGitleaks('switched off at launch: nothing sends or fetches and the vault shows its marker; on at the next launch it sends', async () => {
+macTest('switched off at launch: nothing sends or fetches and the vault shows its marker; on at the next launch it sends', async () => {
   const scratch = await realpath(await mkdtemp(join(tmpdir(), 'wf-sync-switch-')))
   try {
-    const vault = join(scratch, 'vault'), remote = join(scratch, 'remote.git'), xcodeSelect = join(scratch, 'xcode-select')
+    const vault = join(scratch, 'vault'), remote = join(scratch, 'remote.git'), gitFolder = bundledGitFolder
     git(scratch, 'init', '--bare', '--initial-branch=main', remote)
     git(scratch, 'clone', remote, vault)
     git(vault, 'config', 'user.name', 'Test Mac'); git(vault, 'config', 'user.email', 'test@example.invalid')
     await writeFile(join(vault, 'draft.md'), '# Draft\n'); git(vault, 'add', '.'); git(vault, 'commit', '-m', 'Initial'); git(vault, 'push', '-u', 'origin', 'main')
     await writeFile(join(vault, 'draft.md'), '# Draft\n\nUnsent writing.\n')
-    await writeFile(xcodeSelect, `#!/bin/sh\n[ "$1" = "-p" ] || exit 0\necho "${developerFolder()}"\n`, { mode: 0o755 })
     const child = Bun.spawn([process.execPath, '-e', probe], {
       cwd: new URL('../..', import.meta.url).pathname, stdout: 'pipe', stderr: 'pipe',
-      env: { ...gitEnv, HOME: join(scratch, 'home'), TMPDIR: scratch, WF_PROBE: JSON.stringify({ scratch, vault, xcodeSelect }) },
+      env: { ...gitEnv, HOME: join(scratch, 'home'), TMPDIR: scratch, WF_PROBE: JSON.stringify({ scratch, vault, gitFolder }) },
     })
     const [out, err, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited])
     if (code !== 0) throw new Error(`Probe failed (${code}): ${err}`)

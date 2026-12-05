@@ -25,13 +25,11 @@ const probe = String.raw`
     mock.module('./src/main/git-sync-app.ts', () => ({
       ...sync,
       changeGitSyncPreference: async (id, value) => { effect('sync', id, value) },
-      recheckGitTools: async () => { effect('recheck'); return true },
     }))
     const tools = await import('./src/main/developer-tools.ts')
     mock.module('./src/main/developer-tools.ts', () => ({
       ...tools,
       developerToolsPresent: async () => { effect('status'); return true },
-      installDeveloperTools: () => { effect('install') },
     }))
     const folio = await import('./src/main/requested-folio-version-save.ts')
     mock.module('./src/main/requested-folio-version-save.ts', () => ({
@@ -99,6 +97,7 @@ const probe = String.raw`
       scratchOptions: ['scratchpad:send-text', { root, origin: 'note.md', markdown: 'Text', heading: 7 }],
       shareOptions: ['sharing:make', { path: 'note.md', comments: true, name: 7, notes: 'unknown' }],
       syncWait: ['wf-settings-window:git-sync', { id, value: { wait: 3 } }],
+      toolsStatus: ['wf-settings-window:git-tools', 'status'],
       toolsCheck: ['wf-settings-window:git-tools', 'check'],
     }
     const results = {}
@@ -156,7 +155,9 @@ test('valid requests retain existing routes, optional defaults and Folio matchin
   expect((await resultFor('scratchOptions')).effects).toEqual([['addText', { origin: 'note.md', markdown: 'Text', how: 'copy', by: 'writer', heading: null }], ['announce']])
   expect((await resultFor('shareOptions')).effects).toEqual([['make', { name: null, comments: true, notes: 'private' }]])
   expect((await resultFor('syncWait')).effects).toEqual([['sync', 'a'.repeat(64), { wait: 3 }]])
-  expect((await resultFor('toolsCheck')).effects).toEqual([['recheck']])
+  expect((await resultFor('toolsStatus')).effects).toEqual([['status']])
+  // Ticket 13: no installer and no Check again; a fault clears only with a reinstalled or updated WriteFlex.
+  expect((await resultFor('toolsCheck')).error).toContain('Check the Git tools action')
 })
 
 test('widget previews refuse a bad match or span before reading document inventory', async () => {

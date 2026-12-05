@@ -7,6 +7,7 @@ import * as fs from 'node:fs'
 import { chmod, mkdir, readFile, utimes, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { electronMainStandIn } from '../helpers/electron-main-stand-in'
+import { bundledGit, bundledEnv, linkBundledHelpers } from '../helpers/bundled-git'
 
 import { trackProbeAuditDeadlines } from './git-sync-probe-deadlines'
 
@@ -67,19 +68,17 @@ const writes = spyOn(fs, 'writeFileSync').mockImplementation(((...args: Paramete
   return realWrite(...args)
 }) as typeof fs.writeFileSync)
 const log = join(scratch, 'git-processes.txt')
-const developer = join(scratch, 'Developer'), wrapper = join(developer, 'usr/bin/git'), select = join(scratch, 'xcode-select')
-const realGit = join(execFileSync('/usr/bin/xcode-select', ['-p']).toString().trim(), 'usr/bin/git')
+const developer = join(scratch, 'Developer'), wrapper = join(developer, 'bin/git')
 const quote = (s: string) => "'" + s.replaceAll("'", "'\\''") + "'"
 let lifecycle: { start(): void; stop(): Promise<void> } | undefined
 let proof: unknown
 const finishAuditDeadlines = trackProbeAuditDeadlines()
 try {
-  await mkdir(join(developer, 'usr/bin'), { recursive: true })
-  await writeFile(wrapper, `#!/bin/sh\nprintf 'git\\n' >> ${quote(log)}\nGIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 exec ${quote(realGit)} "$@"\n`)
-  await writeFile(select, `#!/bin/sh\nprintf '%s\\n' ${quote(developer)}\n`)
-  await chmod(wrapper, 0o755); await chmod(select, 0o755)
+  await linkBundledHelpers(developer)
+  await writeFile(wrapper, `#!/bin/sh\nprintf 'git\\n' >> ${quote(log)}\nGIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 exec ${quote(bundledGit)} "$@"\n`)
+  await chmod(wrapper, 0o755)
   const { developerToolsSeams, recheckDeveloperTools } = await import('../../src/main/developer-tools')
-  developerToolsSeams.command = select; developerToolsSeams.platform = 'darwin'
+  developerToolsSeams.git = developer; developerToolsSeams.platform = 'darwin'
   // The fixture already asked for Git. Forget that cached executable so the controller uses the recorder.
   await recheckDeveloperTools()
   process.env.HOME = scratch; process.env.GIT_CONFIG_GLOBAL = '/dev/null'; process.env.GIT_CONFIG_NOSYSTEM = '1'; process.env.GIT_TERMINAL_PROMPT = '0'

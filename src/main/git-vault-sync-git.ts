@@ -1,25 +1,23 @@
-import { remoteNotFoundSentence } from '../shared/git-sync-view'
+import { bundledToolSentence, macHttpsAuthSentence, remoteNotFoundSentence } from '../shared/git-sync-view'
 /** Argument-array Git transport, bounded in time/output. Raw stderr never leaves this module. */
 import { spawn } from 'node:child_process'
 import { mkdtemp, readFile, writeFile, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { refuse, GitSyncFailure } from './git-vault-sync-types'
-import { systemGit, MISSING_TOOLS_MESSAGE } from './developer-tools'
-export type GitOutput = { code: number; out: Buffer; rejected: boolean; auth: boolean; remoteMissing?: boolean; connectionFailed?: boolean }
+import { systemGit, bundledGitEnvironment, bundledHttpsAvailable, bundledToolFault, developerToolsSeams, inheritedGitEnvironment, nonInteractiveGitEnv } from './developer-tools'
+export type GitOutput = { code: number; out: Buffer; rejected: boolean; auth: boolean; /** No usable sign-in reached the host: nothing stored that Git could read, or the host refused it. */ signIn?: boolean; remoteMissing?: boolean; connectionFailed?: boolean }
 class GitCommandTimeout extends Error {}
-type RemoteLocation = { host: string; repository: string; localPath?: string }
+type RemoteLocation = { host: string; repository: string; localPath?: string; protocol?: 'https' }
 
 export type SyncGit = ReturnType<typeof syncGit>
 export function syncGit(cwd: string, trustedEnv: Record<string, string> = {}, timeoutMs = 20_000, networkTimeoutMs = 180_000) {
-  const inherited = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')))
-  const env = { ...inherited, ...trustedEnv, GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '/usr/bin/false', SSH_ASKPASS: '/usr/bin/false',
-    GCM_INTERACTIVE: 'never', GIT_SSH_COMMAND: '/usr/bin/ssh -o BatchMode=yes -o ConnectTimeout=5 -o ConnectionAttempts=1 -o StrictHostKeyChecking=yes',
-    GIT_ALLOW_PROTOCOL: 'file:https:ssh', GIT_OPTIONAL_LOCKS: '0', GIT_NO_REPLACE_OBJECTS: '1' }
+  const bundled = developerToolsSeams.platform === 'darwin'
+  const inherited = inheritedGitEnvironment()
   async function run(args: readonly string[], extra: Record<string, string> = {}, input?: Buffer, limitMs = timeoutMs): Promise<GitOutput> {
-    // Never `/usr/bin/git`: without the Command Line Tools that stub opens Apple's install dialog however it is run.
     const git = await systemGit()
-    if (!git) refuse('tools-missing', MISSING_TOOLS_MESSAGE)
+    if (!git) refuse('tools-missing', bundledToolSentence('Git'))
+    if (args[0] === 'lfs' && await bundledToolFault('Git LFS')) refuse('tools-missing', bundledToolSentence('Git LFS'))
     // Git diff refreshes stat entries even with optional locks disabled. Let it verify
     // content against a disposable index, so reads neither mutate the real index nor
     // mistake an inode replacement for unsent writing.
@@ -33,9 +31,10 @@ export function syncGit(cwd: string, trustedEnv: Record<string, string> = {}, ti
       } finally { await rm(folder, { recursive: true, force: true }) }
     }
     return new Promise((resolve, reject) => {
+      const env = bundled ? bundledGitEnvironment({ ...trustedEnv, ...extra }) : { ...inherited, ...trustedEnv, ...nonInteractiveGitEnv, ...extra }
       const child = spawn(git, ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', '-c', 'commit.gpgSign=false',
         '-c', 'maintenance.auto=false', '-c', 'gc.auto=0', '-c', 'core.quotePath=false', '-c', 'diff.autoRefreshIndex=false', ...args],
-      { cwd, env: { ...env, ...extra }, stdio: ['pipe', 'pipe', 'pipe'], detached: true, windowsHide: true })
+      { cwd, env, stdio: ['pipe', 'pipe', 'pipe'], detached: true, windowsHide: true })
       let bytes = 0, stderr = '', done = false
       const output: Buffer[] = []
       const kill = () => { try { process.kill(-child.pid!, 'SIGKILL') } catch { child.kill('SIGKILL') } }
@@ -46,6 +45,7 @@ export function syncGit(cwd: string, trustedEnv: Record<string, string> = {}, ti
         else resolve({ code: child.exitCode ?? -1, out: Buffer.concat(output),
           rejected: /non-fast-forward|fetch first|stale info/i.test(stderr),
           auth: /authentication failed|permission denied|could not read username|could not read password|terminal prompts disabled|HTTP[^\n]*40[13]|returned error: 40[13]/i.test(stderr),
+          signIn: /authentication failed|could not read username|could not read password|terminal prompts disabled|HTTP[^\n]*401|returned error: 401/i.test(stderr),
           remoteMissing: /(?:repository|project)[^\n]*not found|returned error: 404/i.test(stderr),
           connectionFailed: /could not resolve (?:host|hostname|proxy)|failed to connect|couldn.t connect|connect to host[^\n]*connection (?:refused|timed out)|network is unreachable|no route to host|connection timed out|operation timed out/i.test(stderr) })
       }
@@ -68,6 +68,7 @@ export function syncGit(cwd: string, trustedEnv: Record<string, string> = {}, ti
     const offline = () => new GitSyncFailure({
       code: 'network-unavailable', message: 'The remote host could not be reached.', connectionConfirmed: true,
     })
+    if (location?.protocol === 'https' && !bundledHttpsAvailable()) refuse('tools-missing', bundledToolSentence('Git'))
     let result: GitOutput
     try { result = await run(args, { LC_ALL: 'C' }, undefined, networkTimeoutMs) }
     catch (error) {
@@ -84,7 +85,8 @@ export function syncGit(cwd: string, trustedEnv: Record<string, string> = {}, ti
       throw new GitSyncFailure({ code: 'remote-not-found', place,
         message: remoteNotFoundSentence(place) })
     }
-    if (result.auth) refuse('auth-refused', 'Git sign-in was refused. Check the existing Git credentials or SSH key, then try again.')
+    if (result.auth) refuse('auth-refused', bundled && result.signIn && location?.protocol === 'https'
+      ? macHttpsAuthSentence : 'Git sign-in was refused. Check the existing Git credentials or SSH key, then try again.')
     if (result.rejected) return result
     if (result.connectionFailed) throw offline()
     refuse('operation-failed', 'Git could not finish contacting the repository.')

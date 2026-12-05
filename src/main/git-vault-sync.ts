@@ -3,7 +3,7 @@ import { selectSyncFiles, selectedWorktreeDiff, largeTreePaths, type SyncSelecti
 import { checkLargeFileContents } from './git-vault-sync-large-check'
 import { renameStopMessage, syncGitRenameVerdict, type RenameProbe } from './git-vault-sync-rename-probe'
 import { spawn } from 'node:child_process'
-import { futureLargeFileSentence } from '../shared/git-sync-view'
+import { bundledScannerFailureSentence, bundledToolSentence, futureLargeFileSentence } from '../shared/git-sync-view'
 import { createHash, randomUUID } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
@@ -15,19 +15,24 @@ import { forkedJournals, projectJournalForks, journalPublished, packedHistoryBlo
 import { friendlyComputerName } from './git-vault-sync-computer'
 import { incomingComputer } from './git-vault-sync-label'
 import { inspectGitVault } from './git-vault-discovery'
+import { bundledGitleaks, bundledToolFault } from './developer-tools'
 import { internalKind, sharedInternal, reconcileInternals, warn } from './git-vault-sync-internals'
 import { acquireIndex, recoverTransaction, prepareTransaction, clearTransaction } from './git-vault-sync-transaction'
+import { boundedPaths, enrich, factsRecord, newFacts, type SyncFacts } from './git-vault-sync-facts'
+import type { SyncBeginRecord, SyncEndRecord } from './git-sync-events'
 import { syncGit, entries, nul, safePath, machineState, excludedSyncPath, checkConversions, type SyncGit, type TreeEntry } from './git-vault-sync-git'
 import { cleanSyncTemps, applyFiles, planFiles, observeFiles, checkObserved, image, type FileImage, type FileChange } from './git-vault-sync-files'
 import { refuse, siblingBlocked, GitSyncFailure, isLargeSyncRefusal, type GitSyncRetryBlock, type GitSyncDocument, type GitSyncRecord, type GitVaultSyncOptions,
   type GitSyncCall, type GitVaultSyncResult, type GitSyncPair, type GitSyncWarning, type GitSyncReason } from './git-vault-sync-types'
 export type { GitVaultSyncOptions, GitVaultSyncResult, GitSyncCall, GitSyncPair, GitSyncDocument, GitSyncReasonCode } from './git-vault-sync-types'
 
-/** The app's scanner lookup also determines whether integration tests can run a real send. */
+/** The app's scanner. On macOS only WriteFlex's own gitleaks (developer-tools.ts), never one found elsewhere: when it is
+ *  missing the scanner reports itself unavailable and nothing is sent. Other systems keep the earlier lookup. */
 export function createGitSyncScanner(configPath = fileURLToPath(new URL('../../resources/git-sync/gitleaks.toml', import.meta.url))) {
   const config = resolve(configPath)
+  const bundled = bundledGitleaks()
   return createGitleaksScanner({
-    searchDirs: ['/opt/homebrew/bin', '/usr/local/bin'],
+    ...(bundled ? { gitleaksPath: bundled, searchDirs: [] } : { searchDirs: ['/opt/homebrew/bin', '/usr/local/bin'] }),
     timeoutMs: 20_000,
     launch(command, args, options) {
       const sourceIndex = args.indexOf('--source') + 1
@@ -44,7 +49,7 @@ export function createGitSyncScanner(configPath = fileURLToPath(new URL('../../r
   })
 }
 
-type Context = { vault: string; root: string; prefix: string; branch: string; remote: string; host: string; repository: string; localPath?: string; gitDir: string; index: string; git: SyncGit; machineId: string; selection?: SyncSelection }
+type Context = { vault: string; root: string; prefix: string; branch: string; remote: string; host: string; repository: string; localPath?: string; protocol?: 'https'; gitDir: string; index: string; git: SyncGit; machineId: string; selection?: SyncSelection }
 const queues = new Map<string, Promise<unknown>>()
 const containsRoot = (a: string, b: string) => a === b || b.startsWith(a.endsWith(sep) ? a : a + sep)
 const relatedRoots = (a: string, b: string) => containsRoot(a,b) || containsRoot(b,a)
@@ -73,7 +78,10 @@ export function createGitVaultSync(options: GitVaultSyncOptions) {
   async function gitRenameStop(): Promise<GitSyncReason | undefined> {
     let verdict: RenameProbe
     try { verdict = await (options.renameProbe ?? syncGitRenameVerdict)() }
-    catch { return { code: 'git-renames', message: "WriteFlex could not check this Mac's Git. Nothing was changed. Try again." } }
+    catch (error) {
+      if (error instanceof GitSyncFailure && error.reason.code === 'tools-missing') return error.reason
+      return { code: 'git-renames', message: "WriteFlex could not check this Mac's Git. Nothing was changed. Try again." }
+    }
     return verdict.honoured ? undefined : { code: 'git-renames', message: renameStopMessage(verdict.version) }
   }
   const now = options.now ?? Date.now
@@ -129,7 +137,7 @@ export function createGitVaultSync(options: GitVaultSyncOptions) {
         const conflicts = nul(await repositoryGit.ok(['ls-files', '--unmerged', '--full-name', '-z'])).map(line => line.slice(line.indexOf('\t') + 1))
         if (conflicts.some(path => !path.startsWith(prefix))) siblingBlocked()
       }
-      refuse('repository-state', d.reason)
+      refuse(d.state === 'tools-missing' ? 'tools-missing' : 'repository-state', d.reason)
     }
     const rootGit = syncGit(d.root, options.gitEnv, options.gitTimeoutMs, options.networkTimeoutMs)
     const gitDir = await realpath(await rootGit.text(['rev-parse', '--absolute-git-dir']))
@@ -198,6 +206,10 @@ export function createGitVaultSync(options: GitVaultSyncOptions) {
     }
     return pending
   }
+  async function requireSendTools() {
+    const fault = await bundledToolFault('gitleaks', 'Git LFS')
+    if (fault) refuse('tools-missing', bundledToolSentence(fault))
+  }
   async function scan(c: Context, parent: string, tree: string) {
     const docs = await changes(c, parent, tree), paths = docs.filter(d => d.kind !== 'removed').map(d => c.prefix + d.path)
     // Compare merges against their remote parent: received bytes are not newly sent bytes.
@@ -212,9 +224,14 @@ export function createGitVaultSync(options: GitVaultSyncOptions) {
       blobs.push({path,oid:e.oid,bytes})
       for(const packed of packedHistoryBlobs(path,bytes)) { if((total+=packed.bytes.length)>64*1024*1024)refuse('scanner-unavailable','The preserved history is too large for the secret check.',path); blobs.push({path:packed.path,oid:e.oid,bytes:packed.bytes}) }
     }
+    if (await bundledToolFault('gitleaks')) refuse('scanner-unavailable', bundledToolSentence('gitleaks'), docs[0]?.path ?? all[0])
     let checked
-    try { checked = await scanner(blobs) } catch { refuse('scanner-unavailable', 'The secret check could not finish. Nothing was committed.', docs[0]?.path ?? all[0]) }
-    if ('unavailable' in checked) refuse('scanner-unavailable', 'The secret check is unavailable. Install or repair gitleaks, then try again.', docs[0]?.path ?? all[0])
+    try { checked = await scanner(blobs) }
+    catch { refuse('scanner-unavailable', bundledGitleaks() ? bundledScannerFailureSentence : 'The secret check could not finish. Nothing was committed.', docs[0]?.path ?? all[0]) }
+    if ('unavailable' in checked) {
+      if (await bundledToolFault('gitleaks')) refuse('scanner-unavailable', bundledToolSentence('gitleaks'))
+      refuse('scanner-unavailable', bundledGitleaks() ? bundledScannerFailureSentence : 'The secret check is unavailable. Install or repair gitleaks, then try again.', docs[0]?.path ?? all[0])
+    }
     if (checked.findings.length) {
       const path = checked.findings[0].path
       refuse('secret-found', 'A possible password or key was found. Remove it from the document, then try again.', inVault(c, path) ? localPath(c, path) : path)
@@ -412,7 +429,7 @@ export function createGitVaultSync(options: GitVaultSyncOptions) {
       if (path) refuseHeldHistory(c, path, large.get(path))
     }
   }
-  async function attempt(c: Context, send: boolean, call: GitSyncCall): Promise<GitSyncRecord & { received?: GitSyncDocument[] }> {
+  async function attempt(c: Context, send: boolean, call: GitSyncCall, facts: SyncFacts = newFacts()): Promise<GitSyncRecord & { received?: GitSyncDocument[] }> {
     let held: Awaited<ReturnType<typeof acquireIndex>> | undefined
     let scratch: string | undefined
     let retrySnapshot: (() => GitSyncRetryBlock) | undefined
@@ -435,6 +452,8 @@ export function createGitVaultSync(options: GitVaultSyncOptions) {
         await c.git.network(['fetch', '--no-tags', '--no-recurse-submodules', c.remote, `refs/heads/${c.branch}`], c)
         const remote = await c.git.text(['rev-parse', '--verify', 'FETCH_HEAD^{commit}'])
         if (!objectId(remote)) refuse('operation-failed', 'Git returned an unreadable remote revision.')
+        // For the event log: revisions in hand; any Git read about them waits until the operation is over.
+        if (retry === 0 && options.events) facts.looked = { git: c.git, prefix: c.prefix, head, remote, previous: record(c.vault).remoteTip }
         retrySnapshot = () => ({ head, index: digest(originalIndex), remote })
         const selected = await selection(c, ['HEAD', remote])
         const incomingPaths = nul(await c.git.ok(['diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--name-only', '-z', head, remote, '--']))
@@ -519,6 +538,7 @@ export function createGitVaultSync(options: GitVaultSyncOptions) {
           await options.checkpoint?.('before-push')
           await ensureSelection(c, selected)
           await checkObserved(c.root, observed, c.prefix)
+          await requireSendTools()
           const pushed = await c.git.network(['push', '--no-recurse-submodules', c.remote, `${merged.tip}:refs/heads/${c.branch}`], c)
           if (pushed.rejected) { if (retry + 1 === tries) refuse('push-rejected', 'The other copy kept changing. Your writing is safe here; try again shortly.'); continue }
           // These facts remain true even if subsequent local application has to roll back.
@@ -526,6 +546,17 @@ export function createGitVaultSync(options: GitVaultSyncOptions) {
           const sent = record(c.vault)
           save(c.vault, { ...sent, warnings: [...warnings], sentTip:merged.tip,sentBase:remote, lastSentAt: now(), checkedAt: now(), remoteTip: merged.tip,
             pairs: [...new Map([...sent.pairs, ...merged.pairs].map(pair => [pair.id, pair])).values()] })
+          // A send is a push that changed the remote's vault files, whatever happens here next. Read from the trees
+          // already in hand: a retry that only joins histories (the same files) is not a second send.
+          if (options.events) {
+            for (const pair of merged.pairs) facts.pairs.set(pair.id, pair['local'])
+            const changed = [...new Set([...remoteTree.keys(), ...newTree.keys()])].filter(p => inVault(c, p) && !selected.large.has(p) && !sameEntry(remoteTree.get(p), newTree.get(p)))
+            if (merged.tip !== remote && changed.length) {
+              const documents = changed.filter(p => isDocument(c, p)).map(p => localPath(c, p))
+              facts.sent = { count: documents.length, paths: boundedPaths(documents) }
+              facts.pushed = { tip: merged.tip, remote }
+            }
+          }
         }
         await options.checkpoint?.('before-apply')
         await ensureSelection(c, selected)
@@ -561,6 +592,8 @@ export function createGitVaultSync(options: GitVaultSyncOptions) {
           throw error
         }
         for (const path of application.deferred) warn(warnings, { code: 'internal-write-deferred', path: localPath(c, path), message: 'An internal file changed during sync. Its latest local bytes were kept for the next round.' })
+        for (const pair of merged.pairs) facts.pairs.set(pair.id, pair['local'])
+        if (merged.incoming.length) facts.received = { count: merged.incoming.length, paths: boundedPaths(merged.incoming.map(d => d.path)), from }
         const r = record(c.vault)
         // Arrivals stay listed until the next send: a receive that brings nothing new (a follow-up queued behind
         // 'Sync now', or a periodic check) must not replace an arrival the writer has not seen with 'Up to date'.
@@ -586,8 +619,37 @@ export function createGitVaultSync(options: GitVaultSyncOptions) {
     const history = await internalPending(c, r).catch(() => undefined)
     return result(c.vault, r, documents, c, history, documents === undefined || history === undefined)
   }
+  /** A send or receive, between its two event-log records. Writing the record never throws (git-sync-events.ts). */
   async function perform(vaultPath: string, operation: 'status' | 'send' | 'fetch' | 'check-large-files', call: GitSyncCall = {}): Promise<GitVaultSyncResult> {
     const vault = await canonical(vaultPath)
+    const events = options.events
+    if (!events || (operation !== 'send' && operation !== 'fetch') || !enabled(vault)) return performNow(vault, operation, call, newFacts())
+    const facts = newFacts(), at = () => new Date(now()).toISOString()
+    // Building a record and handing it over are both guarded: measurement never throws into the operation.
+    const write = (make: () => SyncBeginRecord | SyncEndRecord) => { try { events(make()) } catch { /* the log reports its own gaps */ } }
+    let begin: Omit<SyncBeginRecord, 'type' | 'at'> | undefined
+    try {
+      // The installation identity only if this Mac already has one: recording never starts a settings write.
+      const machine = options.settings.get('git-vault-sync.machine-id')
+      begin = { v: 1, id: randomUUID(), vault, vaultId: digest(vault), ...(typeof machine === 'string' && /^[a-f0-9-]{36}$/.test(machine) ? { machine } : {}), computer: computerName, op: operation, trigger: call.trigger ?? 'automatic' }
+    } catch { /* no record for this operation */ }
+    if (begin) write(() => ({ ...begin!, type: 'begin', at: at() }))
+    let done: GitVaultSyncResult | undefined
+    try { return done = await performNow(vault, operation, call, facts) }
+    finally {
+      if (begin) {
+        // After the repository queue is released. At quit the record is written from the facts in hand alone.
+        if (call.trigger !== 'quit') try { await enrich(facts, computerName) } catch { facts.unmeasured = true }
+        write(() => {
+          // performNow reports its refusals as a result; an exception escaping it is a failure too.
+          const reason = done ? done.reason?.code : 'operation-failed'
+          const waiting = reason && done?.pending.length ? { waiting: { count: done.pending.length, paths: boundedPaths(done.pending.map(d => d.path)) } } : {}
+          return { ...begin!, type: 'end', at: at(), outcome: reason ? 'failed' : 'ok', ...(reason ? { reason } : {}), ...factsRecord(facts), ...waiting }
+        })
+      }
+    }
+  }
+  async function performNow(vault: string, operation: 'status' | 'send' | 'fetch' | 'check-large-files', call: GitSyncCall, facts: SyncFacts): Promise<GitVaultSyncResult> {
     if (!enabled(vault)) return result(vault)
     let c: Context | undefined
     try {
@@ -596,6 +658,7 @@ export function createGitVaultSync(options: GitVaultSyncOptions) {
       return await serial(c.root, async () => {
         if (!enabled(vault)) return result(vault)
         try {
+          if (operation === 'send') await requireSendTools()
           const gitStop = await gitRenameStop()
           if (gitStop) {
             const r = record(vault); r.reason = gitStop; save(vault, r)
@@ -607,7 +670,7 @@ export function createGitVaultSync(options: GitVaultSyncOptions) {
           const provenanceNotices=(record(vault).warnings??[]).filter(w=>w.message.includes('computer could not be confirmed'))
           const uncertain=await protectLiveJournals(c!,forkedJournals(await entries(c!.git,'HEAD')).filter(p=>p.startsWith(c!.prefix)&&!initialSelection.large.has(p)),options)
           if(uncertain.length){const r=record(vault);for(const path of uncertain)warn(provenanceNotices,{code:'history-kept',path:localPath(c!,path),message:'Version history is kept but not shown in the list on this Mac because its computer could not be confirmed.'});for(const notice of provenanceNotices)warn(r.warnings??=[],notice);await save(vault,r)}
-          await recoverTransaction(c!, timing, options, async pairs=>{if(pairs.length){const r=record(vault);await save(vault,{...r,pairs:[...new Map([...r.pairs,...pairs].map(p=>[p.id,p])).values()]})}})
+          await recoverTransaction(c!, timing, options, async pairs=>{if(pairs.length){const r=record(vault),known=new Set(r.pairs.map(p=>p.id));for(const pair of pairs)if(!known.has(pair.id))facts.pairs.set(pair.id,pair['local']);await save(vault,{...r,pairs:[...new Map([...r.pairs,...pairs].map(p=>[p.id,p])).values()]})}})
           const selected = await selection(c!, ['HEAD'])
           if (record(vault).reason?.code === 'large-file-needs-checking') { const r = record(vault); delete r.reason; save(vault, r) }
           let largeChecks: import('./git-vault-sync-types').GitSyncLargeCheck[] | undefined
@@ -618,11 +681,11 @@ export function createGitVaultSync(options: GitVaultSyncOptions) {
             // What this operation itself integrated, for editor refresh. Never stored: an operation that stops before
             // integrating reports nothing, so no earlier arrival is replayed.
             const keep = (run: GitSyncRecord & { received?: GitSyncDocument[] }) => { received = run.received ?? []; delete run.received; return run }
-            try {save(vault,keep(await attempt(c!,operation==='send',call)))}
+            try {save(vault,keep(await attempt(c!,operation==='send',call,facts)))}
             catch(error) {
               if(!(error instanceof GitSyncFailure)||!error.clash)throw error
               const preserved=(record(vault).warnings??[]).filter(w=>w.code==='local-write-preserved')
-              const next=await attempt(c!,operation==='send',{...call,unsavedPaths:[...new Set([...(call.unsavedPaths??[]),error.clash.document])],clashFrom:error.clash.from})
+              const next=await attempt(c!,operation==='send',{...call,unsavedPaths:[...new Set([...(call.unsavedPaths??[]),error.clash.document])],clashFrom:error.clash.from},facts)
               for(const warning of preserved)warn(next.warnings??=[],warning)
               save(vault,keep(next))
             }
@@ -663,7 +726,7 @@ export function createGitVaultSync(options: GitVaultSyncOptions) {
     status: (vault: string) => perform(vault, 'status'),
     send: (vault: string, call: GitSyncCall = {}) => perform(vault, 'send', call),
     fetchAndIntegrate: (vault: string, call: GitSyncCall = {}) => perform(vault, 'fetch', call),
-    /** Completes a turn-off recorded when the Command Line Tools were missing. */
+    /** Completes a turn-off recorded while a bundled sync tool was missing. */
     releaseHistory: async (vaultPath: string) => {
       const vault = await canonical(vaultPath)
       if (!record(vault).identity) return

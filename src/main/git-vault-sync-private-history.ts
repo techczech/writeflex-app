@@ -7,7 +7,7 @@ import type { SyncGit } from './git-vault-sync-git'
 import { friendlyComputerName } from './git-vault-sync-computer'
 import { journalPublished } from './git-vault-sync-journals'
 import { entries, safePath, syncGit } from './git-vault-sync-git'
-import { developerToolsPresent } from './developer-tools'
+import { systemGit } from './developer-tools'
 import { applyFiles, image, observeFiles } from './git-vault-sync-files'
 import { refuse, type GitVaultSyncOptions } from './git-vault-sync-types'
 const hash=(data:Buffer|string)=>createHash('sha256').update(data).digest('hex')
@@ -59,11 +59,11 @@ type Repository={root:string;gitDir:string;git:SyncGit}
 // the same per-worktree app state; it neither enables sync nor contacts a remote.
 async function standaloneGuard(dir:string) {
  if(!await lstat(join(dir,'journal.jsonl.sync-fork.json')).catch(()=>null))return
- // Without the Command Line Tools no Git may start; the repository is then found from the file system alone, so
+ // When bundled Git is unavailable; the repository is then found from the file system alone, so
  // appends made while sync is off are still recorded and reappear in the reader when sync rejoins.
- const tools=await developerToolsPresent()
+ const gitPresent=await systemGit()
  let root:string,gitDir:string
- if(tools) {
+ if(gitPresent) {
   const git=syncGit(dirname(dir)),top=await git.run(['rev-parse','--show-toplevel'])
   if(top.code!==0)return
   root=top.out.toString().trim();gitDir=await git.text(['rev-parse','--absolute-git-dir'])
@@ -81,7 +81,7 @@ async function standaloneGuard(dir:string) {
   return {before:async()=>{before=await regular(join(dir,'journal.jsonl'))},after:async()=>{const after=await regular(join(dir,'journal.jsonl'));if(before&&after&&after.subarray(0,before.length).equals(before)){const file=off+'.appends',old=await regular(file)??Buffer.alloc(0);await durable(file,Buffer.concat([old,after.subarray(before.length)]))}}}
  }
  // Sync is on but paused: its Git-based protection resumes with the tools, as it did when Git could not run.
- if(!tools)return
+ if(!gitPresent)return
  await protectLiveJournals({root,gitDir,git:syncGit(root)},[path])
  return writers.get(resolve(dir,'journal.jsonl'))
 }

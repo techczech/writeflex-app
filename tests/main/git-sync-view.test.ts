@@ -1,5 +1,5 @@
 import { test, expect } from 'bun:test'
-import { gitState, stopSentences, shortReason, documents, stopSentence, shortPath, gitTone, historyLabel, type GitView } from '../../src/shared/git-sync-view'
+import { gitState, stopSentences, shortReason, documents, stopSentence, shortPath, gitTone, historyLabel, unsentWriting, bundledToolSentence, type GitView } from '../../src/shared/git-sync-view'
 function view(): GitView { return { root: '/test', gitFolder: true, discovery: { state: 'no-remote', reason: 'No place yet.' }, busy: false, wait: 3, result: { state: 'up-to-date', enabled: true, computerName: 'This Mac', pending: [], incoming: [], pairs: [], warnings: [], internalPending: [] } } }
 test('stopped, attention, outgoing and incoming precedence retains every lower list', () => {
   const v = view(); v.result.incoming.push({ path: 'incoming.md', kind: 'changed' }); expect(gitState(v)).toBe(2)
@@ -27,6 +27,14 @@ test('every stopped reason maps to a compact approved phrase', () => {
   expect(stopSentence({code: 'secret-found', message: '', document: 'draft.md'})).toBe('A possible password or key was found in draft.md. Remove it, then try again.')
   expect(stopSentence({code: 'secret-found', message: '', document: '.bridle/objects/abc'})).toContain('a saved version of a document')
   expect(shortPath('/a/very/long/path/to/a/repository/on/a/mounted/disk')).toContain('…')
+
+  // Ticket 13: a missing or unrunnable bundled tool, named, in the stopped style; nothing to install, no other Git.
+  expect(bundledToolSentence('Git')).toBe("WriteFlex's own copy of Git is missing or cannot run: reinstall or update WriteFlex.")
+  expect(bundledToolSentence('Git LFS')).toBe("WriteFlex's own copy of Git LFS is missing or cannot run: reinstall or update WriteFlex.")
+  expect(bundledToolSentence('gitleaks')).toBe("WriteFlex's own copy of gitleaks, the password and key safety check, is missing or cannot run: reinstall or update WriteFlex.")
+  expect(stopSentences['tools-missing']).toBe(bundledToolSentence('Git'))
+  expect(shortReason['tools-missing']).toBe('needs attention')
+  for (const sentence of Object.values(stopSentences)) expect(sentence).not.toMatch(/Command Line Tools|Xcode|Homebrew|install gitleaks/i)
 })
 
 test('offline with everything sent stays grey, even past fifteen minutes', () => {
@@ -84,4 +92,15 @@ test('offline with unknown work does not claim it was sent in the remote-copy ro
   expect(presentProtection(undefined, route).routes[0]).toMatchObject({
     tone: 'grey', text: 'Offline. WriteFlex could not tell what is waiting to be sent.',
   })
+})
+
+test('an unknown waiting list survives turning sync off', () => {
+  expect(unsentWriting({ ...view().result, pendingUnknown: true })).toMatchObject({ unknown: true })
+})
+
+test('a bundled scanner or Git LFS fault keeps its own name in the stopped sentence', () => {
+  for (const tool of ['gitleaks', 'Git LFS'] as const) {
+    const message = bundledToolSentence(tool)
+    expect(stopSentence({ code: 'tools-missing', message })).toBe(message)
+  }
 })

@@ -95,6 +95,26 @@ export function buildOperationTable(): Operation[] {
       },
     },
     {
+      name: 'sync-report', group: 'Find and manage files', behaviour: 'direct',
+      args: [{ name: 'since', type: 'string', description: 'Start of the period, an ISO 8601 time such as 2026-11-27T00:00:00Z. Default: seven days ago.' }],
+      summary: 'Report what Git vault sync did in this vault on this Mac: sends, receives, new conflicts and failures.',
+      details: 'Reads only the sync event log WriteFlex keeps in its own profile on this Mac. Starts no Git, sync or app and changes no file, so it works with WriteFlex closed. Sends are pushes that advanced the remote; receives installed incoming documents here; conflicts are new keep-both pairs; failures are operations that stopped. Coverage says from when the log has records and whether any were lost or unreadable; with no log, coverage is unavailable and no counts are given.',
+      run: async (ctx, args) => {
+        const { syncReport, syncReportText, SEVEN_DAYS } = await import('../git-sync-report')
+        const now = Date.now()
+        let since = now - SEVEN_DAYS
+        if (args.since !== undefined) {
+          const given = String(args.since)
+          since = /^\d{4}-\d{2}-\d{2}(?:[T ][\d:.]+(?:Z|[+-]\d{2}:?\d{2})?)?$/.test(given) ? Date.parse(given) : NaN
+          if (!Number.isFinite(since)) throw new CliError(`--since ${given} is not an ISO 8601 time. Example: 2026-11-27T00:00:00Z.`, 'usage')
+          if (since > now) throw new CliError(`--since ${given} is in the future.`, 'usage')
+        }
+        const { userDataDir } = await import('../../cli/paths')
+        const report = syncReport(ctx.workspace.root, ctx.profile ?? userDataDir(), since, now)
+        return { data: report, text: syncReportText(report) }
+      },
+    },
+    {
       name: 'help', group: 'Work with the agent', behaviour: 'direct',
       summary: 'List the operations, grouped by task.', args: [],
       run: async () => ({

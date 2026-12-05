@@ -1,7 +1,7 @@
 // Git vault sync: Locks, rollback and recovery.
 // Guards ADR-0055 "Ordering, collisions and live writes", parcel 1c and parcels 4 and 5: Git index locks are waited on and never stolen; a failure or a real process crash mid-round restores files, index and branch exactly, never overwriting a newer save.
 // Real `git`, a bare remote and two clones through the shared fixture; no Electron.
-import { expect } from 'bun:test'
+import { expect, test } from 'bun:test'
 import { readFile, writeFile, readdir, rm, lstat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { spawn } from 'node:child_process'
@@ -238,3 +238,25 @@ testWithSafeSyncGitAndGitleaks('S4b two interruptions remove only UUID sync temp
   expect((await readdir(f.a)).some(n=>/^\.writeflex-sync-[a-f0-9-]{36}\.tmp$/.test(n))).toBe(false);expect(await text(f.a,'.writeflex-sync-not-owned.tmp')).toBe('Do not delete this.\n')
  }finally{await f.close()}
 },180000)
+
+test.skipIf(process.platform !== 'darwin')('receive rolls back an install failure after the bundled scanner disappears', async () => {
+  const { developerToolsSeams } = await import('../../src/main/developer-tools')
+  const f = await fixture()
+  const original = developerToolsSeams.gitleaks
+  try {
+    await f.put(f.b, 'draft.md', 'Incoming before scanner failure.\n')
+    running(await f.B.send(f.bv))
+    const before = await snapshot(f)
+    let installed = false
+    const result = await f.engineA({ checkpoint: async phase => {
+      if (phase !== 'after-index-install') return
+      installed = true
+      developerToolsSeams.gitleaks = join(f.base, 'missing-scanner')
+      throw new Error('Synthetic install failure')
+    } }).fetchAndIntegrate(f.av)
+    expect(installed).toBe(true)
+    expect(result.reason?.code).toBe('operation-failed')
+    expect(await snapshot(f)).toEqual(before)
+    expect(await lstat(join(f.a, '.git/index.writeflex-transaction.json')).then(() => true, () => false)).toBe(false)
+  } finally { developerToolsSeams.gitleaks = original; await f.close() }
+}, timeout)

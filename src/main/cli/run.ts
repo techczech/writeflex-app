@@ -29,6 +29,8 @@ export type CliEnv = {
   write?: WriteEnv
   /** The environment variables read (WRITEFLEX_SOURCE); production reads the process's own. */
   environ?: Record<string, string | undefined>
+  /** The app profile folder (writeflex-cli.ts); `sync-report` reads its sync event log. */
+  profile?: string
 }
 
 /** The system's `open`, by its own path: nothing the command line runs is looked up on `PATH`. */
@@ -130,7 +132,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
     const ctx: OperationContext = {
       publicationRuntime: env.publicationRuntime,
       workspace: new CommandLineWorkspace(found?.root ?? env.cwd), output: invocation.output, openUrl: env.openUrl ?? systemOpen,
-      cwd: env.cwd, stdin: async () => piped,
+      cwd: env.cwd, stdin: async () => piped, ...(env.profile ? { profile: env.profile } : {}),
     }
     const literal = Object.entries(invocation.args).filter(([name, value]) => PATH_ARGUMENTS.has(name) && typeof value === 'string' && /\\u\{[0-9a-f]{1,6}\}/.test(value))
     notes.push(...literal.map(([name, value]) => `${name} ${quoted(value)} contains the notation writeflex uses to SHOW a hidden character in plain text (a backslash, u, and a number in braces). It was taken literally, as those very characters; to name a file with a hidden character in it, take its path from --json output.`))

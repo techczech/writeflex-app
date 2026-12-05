@@ -1,4 +1,4 @@
-import { expect, spyOn } from 'bun:test'
+import { expect, spyOn, test as bunTest } from 'bun:test'
 import * as fs from 'node:fs/promises'
 import { open, readFile, rename, utimes, writeFile, lstat } from 'node:fs/promises'
 import { execFileSync } from 'node:child_process'
@@ -6,7 +6,9 @@ import { join } from 'node:path'
 import { fixtureForFile, largeFixtureForFile } from './git-vault-sync-fixture'
 import { testWithSafeSyncGitAndGitleaks as test } from './git-sync-prerequisites'
 import { gitState } from '../../src/shared/git-sync-view'
+import { bundledGit, linkBundledHelpers } from '../helpers/bundled-git'
 
+const macTest = process.platform === 'darwin' ? test : bunTest.skip
 const fixture = fixtureForFile()
 const largeFiles = largeFixtureForFile().files
 
@@ -72,7 +74,7 @@ test('an outgoing commit touching a held file cannot leak through a prose push, 
  }finally{await f.close()}
 },120000)
 
-test('explicit checking reads stale large files once, records local equality evidence and never sends changed files',async()=>{
+macTest('explicit checking reads stale large files once, records local equality evidence and never sends changed files',async()=>{
  const f=await fixture()
  try{
   const large=await largeFiles(f),head=f.git(f.a,'rev-parse','HEAD'),remote=f.git(f.remote,'rev-parse','main')
@@ -89,19 +91,19 @@ test('explicit checking reads stale large files once, records local equality evi
   await f.put(f.a,'inspection.lfs','Changed after checking.\n')
   const changed=await f.A.checkLargeFiles(f.av)
   expect(changed.held?.find(p=>p.path==='inspection.lfs')?.state).toBe('changed')
-  const profile=join(f.base,'cli-profile'),developer=join(f.base,'cli-developer'),selector=join(f.base,'cli-xcode-select')
-  await fs.mkdir(join(developer,'usr/bin'),{recursive:true});await fs.mkdir(profile)
+  // WriteFlex's own Git (a stand-in that hands over to it) and gitleaks: no Git LFS, Command Line Tools or Homebrew needed.
+  const profile=join(f.base,'cli-profile'),developer=join(f.base,'cli-developer')
+  await linkBundledHelpers(developer);await fs.mkdir(profile)
   await fs.copyFile(join(f.base,'a-settings.json'),join(profile,'settings.json'))
-  const realGit=join(execFileSync('/usr/bin/xcode-select',['-p']).toString().trim(),'usr/bin/git'),quote=(s:string)=>"'"+s.replaceAll("'","'\\''")+"'"
-  await fs.writeFile(join(developer,'usr/bin/git'),`#!/bin/sh\nGIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 exec ${quote(realGit)} "$@"\n`)
-  await fs.writeFile(selector,`#!/bin/sh\nprintf '%s\\n' ${quote(developer)}\n`)
-  await fs.chmod(join(developer,'usr/bin/git'),0o755);await fs.chmod(selector,0o755)
+  const quote=(s:string)=>"'"+s.replaceAll("'","'\\''")+"'"
+  await fs.writeFile(join(developer,'bin/git'),`#!/bin/sh\nGIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 exec ${quote(bundledGit)} "$@"\n`)
+  await fs.chmod(join(developer,'bin/git'),0o755)
   const child=Bun.spawn([process.execPath,'-e',`
    const c=JSON.parse(process.env.WF_HELD_CLI_CONFIG);
-   const {developerToolsSeams}=await import('./src/main/developer-tools.ts');developerToolsSeams.command=c.selector;developerToolsSeams.platform='darwin';
+   const {developerToolsSeams}=await import('./src/main/developer-tools.ts');developerToolsSeams.git=c.developer;developerToolsSeams.platform='darwin';
    const {runCli}=await import('./src/main/cli/run.ts');
    process.exit(await runCli(['--root',c.root,'--json','check-large-files'],{cwd:c.root,home:c.home,write:{appDataFolders:[c.profile]},stdout:t=>process.stdout.write(t),stderr:t=>process.stderr.write(t)}));
-  `],{env:{...process.env,...f.gitEnv,WRITEFLEX_DATA_DIR:profile,WF_HELD_CLI_CONFIG:JSON.stringify({root:f.av,profile,selector,home:f.base})},stdout:'pipe',stderr:'pipe'})
+  `],{env:{...process.env,...f.gitEnv,WRITEFLEX_DATA_DIR:profile,WF_HELD_CLI_CONFIG:JSON.stringify({root:f.av,profile,developer,home:f.base})},stdout:'pipe',stderr:'pipe'})
   const [out,err,code]=await Promise.all([new Response(child.stdout).text(),new Response(child.stderr).text(),child.exited])
   expect(err).toBe('');expect(code).toBe(0);expect(JSON.parse(out).result.checks).toContainEqual({path:'inspection.lfs',state:'changed'})
   expect(f.git(f.a,'rev-parse','HEAD')).toBe(head);expect(f.git(f.remote,'rev-parse','main')).toBe(remote)
