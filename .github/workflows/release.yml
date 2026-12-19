@@ -200,7 +200,7 @@ jobs:
       - name: Check version tag
         shell: bash
         run: test "${GITHUB_REF_NAME}" = "v$(node -p "require('./package.json').version")"
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # refs/heads/stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # refs/heads/stable
         with:
           toolchain: 1.90.0
           targets: x86_64-pc-windows-msvc

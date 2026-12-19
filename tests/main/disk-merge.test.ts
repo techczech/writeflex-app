@@ -10,6 +10,8 @@ import type { ExternalDiskNotice } from '../../src/renderer/src/editor/reconcile
 import { createUnsavedRegistry } from '../../src/renderer/src/app/unsaved-registry'
 import { createDocumentOwner } from '../../src/renderer/src/app/document-owner'
 import { applyDiskMerge, beginDiskMerge, diskMergeMessage, offersMerge, type DiskMergePorts } from '../../src/renderer/src/app/disk-merge'
+import { diskMergeSummary, diskMergeTabTarget } from '../../src/renderer/src/components/DiskMergeSheet'
+import { threeWayMerge } from '../../src/shared/three-way-merge'
 
 const P = 'note.md'
 const sha = (text: string): string => createHash('sha256').update(text, 'utf8').digest('hex')
@@ -318,5 +320,33 @@ describe('Merge on the changed-on-disk banner', () => {
     expect(session.merge.conflicts).toBe(0)
     expect(await applyDiskMerge(ports, session, [])).toEqual({ kind: 'merged' })
     expect(h.disk).toBe('Intro, changed on disk.\r\n\r\nThe cat sat on the red mat.\r\n\r\nOutro.\r\n')
+  })
+})
+
+// The sheet's words and Tab order (moved from disk-merge-sheet.test.tsx, test round-up ticket 4). Its drawing
+// (title, the three choices, Merge waiting for them, Cancel and Merge disabled while written, focus kept in
+// the dialog) is asserted in the gate spec tests/e2e/disk-change-merge.spec.ts.
+describe('the Merge sheet: summary and Tab order', () => {
+  const doc = (...paras: string[]): string => `${paras.join('\n\n')}\n`
+
+  it('the summary says how the versions combine and what is asked', () => {
+    const base = doc('A.', 'B.', 'C.')
+    expect(diskMergeSummary(threeWayMerge(base, doc('A!', 'B.', 'C.'), doc('A.', 'B.', 'C!'))))
+      .toBe('1 change from the disk and 1 of yours combine on their own. Nothing overlaps.')
+    expect(diskMergeSummary(threeWayMerge(base, base, doc('A!', 'B.', 'C!'))))
+      .toBe('2 changes from the disk combine on their own. Nothing overlaps.')
+    expect(diskMergeSummary(threeWayMerge(base, doc('A.', 'B mine.', 'C.'), doc('A.', 'B disk.', 'C.'))))
+      .toBe('1 place was changed in both: choose what to keep.')
+    expect(diskMergeSummary(threeWayMerge(base, doc('A1', 'B.', 'C1'), doc('A2', 'B.', 'C2'))))
+      .toBe('2 places were changed in both: choose what to keep in each.')
+    expect(diskMergeSummary(threeWayMerge(base, base, base))).toBe('The two versions say the same thing. Merging keeps your text.')
+  })
+
+  it('with no controls Tab stays on the dialog itself; with controls it cycles through them and never leaves', () => {
+    expect(diskMergeTabTarget(0, -1, false)).toBe('dialog')
+    expect(diskMergeTabTarget(0, -1, true)).toBe('dialog')
+    expect(diskMergeTabTarget(2, 1, false)).toBe(0)
+    expect(diskMergeTabTarget(2, 0, true)).toBe(1)
+    expect(diskMergeTabTarget(2, -1, false)).toBe(0)
   })
 })

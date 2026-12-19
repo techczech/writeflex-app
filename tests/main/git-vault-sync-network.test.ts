@@ -2,7 +2,8 @@
 // Guards ADR-0055 parcel 1c and parcel 4: rejected pushes retry within a bound, unreachable remotes stop without change, network calls have their own time limit, and identical no-progress work is not retried.
 // Real `git`, a bare remote and two clones through the shared fixture; no Electron.
 import { test, expect } from 'bun:test'
-import { writeFile, chmod, rename, mkdir, link, symlink } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
+import { writeFile, chmod, rename, mkdir, link, symlink, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fixtureForFile, tree, snapshot, text } from './git-vault-sync-fixture'
 import { testWithSafeSyncGit, testWithSafeSyncGitAndGitleaks } from './git-sync-prerequisites'
@@ -36,16 +37,23 @@ test('missing local remote returns its location and leaves dirty writing, index 
 }, timeout)
 
 testWithSafeSyncGit('network calls have a separately configurable longer bound and kill a timed-out upload pack', async () => {
+  const { bundledGit } = await import('../helpers/bundled-git')
   const f = await fixture()
   try {
-    const script = join(f.base, 'slow-upload-pack.sh')
-    await writeFile(script, '#!/bin/sh\nsleep 2\nexec /usr/bin/git upload-pack "$@"\n'); await chmod(script, 0o700)
+    // The remote side starts, leaves a marker, then stalls for two seconds before serving the fetch with WriteFlex's own Git.
+    const script = join(f.base, 'slow-upload-pack.sh'), started = join(f.base, 'upload-pack-started')
+    await writeFile(script, '#!/bin/sh\n: > "' + started + '"\nsleep 2\nexec "' + bundledGit + '" upload-pack "$@"\n'); await chmod(script, 0o700)
     f.git(f.a, 'config', 'remote.origin.uploadpack', script)
-    const started = Date.now()
-    const r = await f.engineA({ gitTimeoutMs: 1000, networkTimeoutMs: 5000 }).fetchAndIntegrate(f.av)
-    expect(r.reason).toBeUndefined(); expect(Date.now() - started).toBeGreaterThanOrEqual(1500)
+    // Success leg: the fetch outlives the 1 s local Git limit because network calls take their own bound. That bound is
+    // generous here (test-only), so a slow runner cannot turn the two-second stall into a false network failure.
+    const began = Date.now()
+    const r = await f.engineA({ gitTimeoutMs: 1000, networkTimeoutMs: 30_000 }).fetchAndIntegrate(f.av)
+    expect(r.reason).toBeUndefined(); expect(Date.now() - began).toBeGreaterThanOrEqual(1500)
+    // Failure leg: a started upload pack that outlives a short network bound is killed and leaves the repository as it was.
+    await rm(started, { force: true })
     const before = await snapshot(f)
     const failed = await f.engineA({ gitTimeoutMs: 1000, networkTimeoutMs: 100 }).fetchAndIntegrate(f.av)
+    expect(existsSync(started)).toBe(true)
     expect(failed.reason?.code).toBe('network-unavailable'); expect(await snapshot(f)).toEqual(before)
   } finally { await f.close() }
 }, timeout)

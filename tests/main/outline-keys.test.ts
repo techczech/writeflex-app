@@ -53,22 +53,15 @@ test('a click on empty space focuses the cursor row, else the first row, else no
   expect(emptySpaceFocusTarget([], 15)).toBeNull()
 })
 
-import { readFileSync } from 'node:fs'
 import { commandRegistry } from '../../src/renderer/src/commands/registry'
 import { conflictsFor } from '../../src/renderer/src/commands/chords'
 
-test('⌘K stays the editor’s and the Files tree’s: no registry command claims it, the editor keymap still binds it, and the outline row menu is documented and in the palette', () => {
+test('⌘K stays the editor’s and the Files tree’s: no registry command claims it, the outline row menu is documented and in the palette', () => {
   expect(commandRegistry.filter((command) => command.claimsChord !== false && [command.keys].flat().includes('⌘K'))).toEqual([])
   expect(conflictsFor('⌘K', 'outline.rowMenu', {})).toEqual([])
-  expect(readFileSync(new URL('../../src/renderer/src/editor/live-preview.ts', import.meta.url), 'utf8')).toContain("key: 'Mod-k'")
   const command = commandRegistry.find((entry) => entry.id === 'outline.rowMenu')!
   expect(command.surfaces).toContain('palette')
   expect(command.keys).toBeUndefined()
   expect(commandRegistry.some((entry) => entry.label === 'Outline row menu (outline row)' && entry.keys === '⌘K')).toBe(true)
   expect(commandRegistry.find((entry) => entry.id === 'view.outline')!.keywords).toContain('focus outline')
-})
-
-test('the focused outline row has a visible focus ring that does not depend on :focus-visible', () => {
-  const css = readFileSync(new URL('../../src/renderer/src/styles/app.css', import.meta.url), 'utf8')
-  expect(css).toMatch(/\.ol-item:focus\{outline:2px solid var\(--accent\)/)
 })

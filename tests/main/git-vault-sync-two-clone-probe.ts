@@ -22,7 +22,7 @@ import { bundledGit, bundledEnv, linkBundledHelpers } from '../helpers/bundled-g
 import { trackGitSyncAttempts } from './git-sync-attempts'
 import { trackProbeAuditDeadlines } from './git-sync-probe-deadlines'
 
-type Input = { mode: 'opening' | 'focused' | 'offline-1' | 'offline-2'; base: string; vault: string; remote: string; profile: string; now: number; payloads: string[]; blobs: string[] }
+type Input = { mode: 'opening' | 'focused' | 'offline-1' | 'offline-2' | 'held-cleaned'; base: string; vault: string; remote: string; profile: string; now: number; payloads: string[]; blobs: string[] }
 const input: Input = JSON.parse(process.env.WF_PROBE!)
 const { base, vault, remote, profile, mode } = input
 const handlers = new Map<string, (...args: any[]) => any>()
@@ -48,11 +48,12 @@ globalThis.clearInterval = ((timer: unknown) => { if (timer === fakeTimer) tick 
 const advance = (ms: number) => { now += ms; setSystemTime(new Date(now)) }
 
 // Ticket 03's observer: Git children may not read the payloads or the big blob's body; a deliberate read must fail.
-const deny = (paths: string[]) => `(version 1) (allow default) (deny file-read-data ${paths.map(p => `(literal ${JSON.stringify(p)})`).join(' ')})`
+// A vault with no large payloads (ticket 14's scenes) has nothing to deny and no control to run.
+const deny = (paths: string[]) => paths.length ? `(version 1) (allow default) (deny file-read-data ${paths.map(p => `(literal ${JSON.stringify(p)})`).join(' ')})` : '(version 1) (allow default)'
 const noPayload = join(base, 'probe-no-payload-reads.sb'), metadataOnly = join(base, 'probe-metadata-only.sb')
 await fs.writeFile(noPayload, deny([...input.payloads, ...input.blobs]))
 await fs.writeFile(metadataOnly, deny(input.payloads))
-const control = spawnSync('/usr/bin/sandbox-exec', ['-f', noPayload, bundledGit, '-C', vault, 'hash-object', input.payloads[0]!], { encoding: 'utf8', env: gitEnv })
+const control = input.payloads.length ? spawnSync('/usr/bin/sandbox-exec', ['-f', noPayload, bundledGit, '-C', vault, 'hash-object', input.payloads[0]!], { encoding: 'utf8', env: gitEnv }) : { status: 0, stderr: '' }
 const controlDenied = control.status !== 0 && /[Pp]ermission denied|[Oo]peration not permitted/.test(control.stderr)
 const developer = join(base, `Developer-${mode}`), wrapper = join(developer, 'bin/git')
 await linkBundledHelpers(developer)
@@ -68,12 +69,12 @@ developerToolsSeams.git = developer; developerToolsSeams.platform = 'darwin'; aw
 // succeed. A controller that ran Git some other way would neither be denied here nor appear in the call log.
 const { syncGit } = await import('../../src/main/git-vault-sync-git')
 const viaEngine = syncGit(vault)
-const engineControl = {
+const engineControl = input.payloads.length ? {
   // The ordinary large file, raw (no LFS clean filter is involved in either read).
   payload: (await viaEngine.run(['hash-object', '--no-filters', join(vault, 'large.bin')])).code,
   allowed: (await viaEngine.run(['hash-object', '--no-filters', join(vault, 'draft.md')])).code,
   logged: (await fs.readFile(calls, 'utf8')).split('\n').filter(line => line.includes('hash-object')).length,
-}
+} : { payload: 0, allowed: 0, logged: 0 }
 await fs.writeFile(calls, '')
 let nodePayloadReads = 0
 const count = (path: unknown) => { if (input.payloads.includes(String(path))) nodePayloadReads++ }
@@ -166,6 +167,10 @@ if (mode === 'opening') {
   // Past the quiet deadline, then hourly through the first half of the day: every attempt crosses a retry deadline.
   seen.push(observe(await step(180_000), 'first automatic attempt'))
   for (let hour = 1; hour <= 11; hour++) seen.push(observe(await step(3_600_000), `offline hour ${hour}`))
+} else if (mode === 'held-cleaned') {
+  // Ticket 14, R6: a document held for the secret check was cleaned in another editor before this launch. The opening
+  // finds it waiting; the chosen wait (one minute, set by the test) sends it.
+  seen.push(observe(await step(60_000, v => v.result.lastSentAt !== undefined), 'after the wait'))
 } else if (mode === 'offline-2') {
   // Restarted on the same settings, still offline: the opening send and the next twelve hours fail too.
   for (let hour = 1; hour <= 12; hour++) seen.push(observe(await step(3_600_000), `restarted offline hour ${hour}`))

@@ -4,7 +4,9 @@ import { EditorBaselines, dominantLineEnding, editorTextOf, isTextChange, textFo
 
 // Bug 01 (2026-09-27): opening a CRLF file rewrote it with LF. The editor (CodeMirror) holds LF text, and
 // the save path's "is this a change?" compared that text with the raw disk bytes. These are the pure
-// halves of the fix: the change decision and the line-ending/BOM restoration.
+// halves of the fix: the change decision and the line-ending/BOM restoration. The opened-untouched and
+// edited cases for CRLF, BOM, BOM+CRLF, no trailing newline and mixed files are asserted by byte on disk in
+// the gate spec tests/e2e/line-endings.spec.ts; what is here has no real-path twin.
 
 const BOM = '﻿'
 const FIXTURES = {
@@ -19,11 +21,10 @@ const FIXTURES = {
 /** What the editor actually holds after opening these bytes. */
 const opened = (disk: string): string => EditorState.create({ doc: disk }).doc.toString()
 
-test('an opened, untouched file is not a change, whatever its line endings, BOM or trailing newline', () => {
-  for (const [name, disk] of Object.entries(FIXTURES)) {
-    expect(isTextChange(disk, opened(disk)), name).toBe(false)
-    expect(textForSave(opened(disk), disk), name).toBe(disk)
-  }
+test('an opened, untouched lone-CR file is not a change', () => {
+  const disk = FIXTURES.loneCr
+  expect(isTextChange(disk, opened(disk))).toBe(false)
+  expect(textForSave(opened(disk), disk)).toBe(disk)
 })
 
 test('editorTextOf is exactly what CodeMirror stores', () => {
@@ -36,29 +37,9 @@ test('a real edit is a change', () => {
   expect(isTextChange(undefined, 'anything')).toBe(true)
 })
 
-test('an edited CRLF file saves CRLF', () => {
-  const edited = opened(FIXTURES.crlf).replace('alpha line', 'alpha line EDIT')
-  expect(textForSave(edited, FIXTURES.crlf)).toBe('# Windows note\r\n\r\nalpha line EDIT\r\nsecond line\r\n')
-})
-
-test('an edited BOM file keeps the BOM, with or without CRLF, even if the buffer lost it', () => {
+test('an edited BOM file keeps the BOM even if the buffer lost it', () => {
   const edited = opened(FIXTURES.bom).replace('alpha line', 'alpha line EDIT')
-  expect(textForSave(edited, FIXTURES.bom)).toBe(`${BOM}# BOM note\n\nalpha line EDIT\n`)
   expect(textForSave(edited.slice(1), FIXTURES.bom)).toBe(`${BOM}# BOM note\n\nalpha line EDIT\n`)
-  const editedCrlf = opened(FIXTURES.bomCrlf).replace('alpha line', 'alpha line EDIT')
-  expect(textForSave(editedCrlf, FIXTURES.bomCrlf)).toBe(`${BOM}# BOM and CRLF\r\n\r\nalpha line EDIT\r\n`)
-})
-
-test('an edited file without a trailing newline stays without one', () => {
-  const edited = `${opened(FIXTURES.noTrailing)} EDIT`
-  expect(textForSave(edited, FIXTURES.noTrailing)).toBe('# No trailing newline\n\nalpha line EDIT')
-})
-
-test('a mixed-ending file is written only when edited, and then takes its dominant style', () => {
-  expect(dominantLineEnding(FIXTURES.mixed)).toBe('\r\n')
-  expect(textForSave(opened(FIXTURES.mixed), FIXTURES.mixed)).toBe(FIXTURES.mixed)
-  const edited = opened(FIXTURES.mixed).replace('alpha line', 'alpha line EDIT')
-  expect(textForSave(edited, FIXTURES.mixed)).toBe('# Mixed\r\n\r\nalpha line EDIT\r\nbeta line\r\ngamma line\r\n')
 })
 
 test('dominantLineEnding: most frequent wins, a tie goes to the first seen, none counts as LF', () => {

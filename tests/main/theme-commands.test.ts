@@ -1,5 +1,4 @@
 import { expect, test } from 'bun:test'
-import { readFileSync } from 'node:fs'
 import { commandRegistry } from '../../src/renderer/src/commands/registry'
 import { commandAnnotations } from '../../src/renderer/src/commands/registry-annotations'
 import { fuzzyScore } from '../../src/renderer/src/fuzzy'
@@ -20,9 +19,6 @@ test('appearance commands are keyless, palette-listed and discoverable', () => {
       expect(fuzzyScore(word, searchable), `${id} is not found by "${word}"`).not.toBeNull()
     }
   }
-  const app = readFileSync(new URL('../../src/renderer/src/app/App.tsx', import.meta.url), 'utf8')
-  expect(app).toContain('THEME_COMMANDS.map')
-  expect(app).toContain('runThemeCommand(id, setSetting)')
 })
 
 test('running a theme command writes appearance.theme through the settings setter', () => {

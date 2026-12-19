@@ -1,4 +1,4 @@
-import type { GitVaultSyncResult, GitSyncReasonCode, GitSyncReason, GitSyncHeldFile, GitSyncLargeCheck } from '../main/git-vault-sync-types'
+import type { GitVaultSyncResult, GitSyncReasonCode, GitSyncReason, GitSyncHeldFile, GitSyncLargeCheck, SecretKind } from '../main/git-vault-sync-types'
 import type { GitVaultDiscovery } from '../main/git-vault-discovery'
 import type { BackupToolInfo, RemoteProtection, WriteFlexRoute } from './remote-protection'
 import type { SyncEndRecord } from '../main/git-sync-events'
@@ -136,11 +136,26 @@ export interface GitSyncAppPort {
   onPrepare(callback: (input: { id: string; root: string }) => void): () => void
 }
 
-export const heldCount = (count: number) => count + (count === 1 ? ' large file held back' : ' large files held back')
-export const heldSummary = (count: number, offline = false) => heldCount(count) + (offline
+/** Held back for the secret check (ticket 14), as against large files held back (ticket 04). */
+export const flaggedHeld = (held: readonly GitSyncHeldFile[] = []) => held.filter(file => file.cause === 'secret')
+export const largeHeld = (held: readonly GitSyncHeldFile[] = []) => held.filter(file => file.cause !== 'secret')
+export const heldCount = (large: number, documents = 0) => [
+  documents ? documents + (documents === 1 ? ' document' : ' documents') : '',
+  large || !documents ? large + (large === 1 ? ' large file' : ' large files') : '',
+].filter(Boolean).join(' and ') + ' held back'
+/** The Sync tab's label in state 6. */
+export const heldLabel = (held: readonly GitSyncHeldFile[] = []) => !flaggedHeld(held).length ? 'Large files held back' : largeHeld(held).length ? 'Files held back' : 'Documents held back'
+export const heldSummary = (count: number, offline = false, documents = 0) => heldCount(count, documents) + (offline
   ? '. Offline. ' + offlineSentence
   : '. Other writing is sent as usual.')
-export function heldRowStatus(state: GitSyncLargeCheck['state'], cause?: GitSyncHeldFile['cause']): string {
+/** Which family of key the secret check matched: never what it matched. */
+export const secretKindPhrase: Record<SecretKind, string> = {
+  'private-key': 'a private key', 'github-token': 'a GitHub token', 'gitlab-token': 'a GitLab token', 'slack-token': 'a Slack token',
+  'cloud-key': 'a cloud service key', 'ai-key': 'an AI service key', password: 'a password', 'sign-in-token': 'a sign-in token',
+  'api-key': 'an API key', other: 'a possible password or key',
+}
+export function heldRowStatus(state: GitSyncLargeCheck['state'], cause?: GitSyncHeldFile['cause'], kind?: SecretKind): string {
+  if (cause === 'secret') return 'looks like ' + secretKindPhrase[kind ?? 'other']
   if (state === 'changed') return cause === 'lfs' ? 'changed · send it with Git and Git LFS' : 'changed · send it with Git'
   return state === 'unchanged' ? 'unchanged · no longer held' : 'not checked yet'
 }
@@ -151,15 +166,33 @@ export function largeCheckAnnouncement(checks: GitSyncLargeCheck[]): string {
 }
 
 export function heldSentence(file:GitSyncHeldFile, canSync=true):string {
+ if (file.cause === 'secret') return flaggedSentence([file], canSync)
  const why=file.cause==='lfs'?'a Git version uses Git LFS':'its saved file or a Git version is over 100 MB'
  return `${file.path} is held back because ${why} and ${file.state==='changed'?'its contents have changed':'WriteFlex could not confirm it as unchanged'}. This file is not being sent. ${canSync?'Other writing is sent automatically.':'Other writing is waiting for sync to resume.'}`
 }
+const otherWriting = (canSync: boolean) => canSync ? 'Other writing is sent as usual.' : 'Other writing is waiting for sync to resume.'
+/** The held-documents section's sentence (ticket 14). */
+export function flaggedSentence(files: readonly GitSyncHeldFile[], canSync = true): string {
+ if (files.length === 1) return `A possible password or key was found in ${files[0].path}. It is not being sent. ${otherWriting(canSync)} Remove it from the document and it will be sent.`
+ return `A possible password or key was found in ${unsentNames(files.map(file => file.path))}. They are not being sent. ${otherWriting(canSync)} Remove it from these documents and they will be sent.`
+}
+/** The small note under the held documents: the saved versions and removals that wait with them. */
+export function heldHistoryNote(history: GitVaultSyncResult['heldHistory'], documents: number): string {
+ if (!history) return ''
+ const them = documents > 1 ? 'them' : 'it'
+ return [
+  history.folders.length ? `Saved versions in ${unsentNames(history.folders.map(f => f.name))} wait with ${them}, so the other Mac never gets a version it cannot open.` : '',
+  history.removals > 0 ? `${history.removals} ${history.removals === 1 ? 'removal waits' : 'removals wait'} with ${them}${history.folders.length ? ' too' : ''}.` : '',
+ ].filter(Boolean).join(' ')
+}
+/** What stays on this Mac when sync is turned off with holds in place. */
+export const heldStaySentence = (large: number, documents: number) => heldCount(large, documents).replace(/ held back$/, '') + ((large + documents) === 1 ? ' is held back and stays on this Mac.' : ' are held back and stay on this Mac.')
 export function largeCheckSentence(check:GitSyncLargeCheck):string {
  return check.state==='unchanged'?`${check.path} matches its committed contents. WriteFlex saved the check on this Mac. This check sent nothing.`:check.state==='changed'?`${check.path} has changed and stays held back. This file is not being sent. Other writing is sent automatically.`:`${check.path} could not be confirmed as unchanged and stays held back. This file is not being sent. Other writing is sent automatically.`
 }
 
 /** WriteFlex's sync route as the Remote copy section reads it (the one derivation, shared with tests). Sync switched on but paused (a bundled tool is missing) is still WriteFlex's vault: stopped, never the backup tool's row. */
-export const routeOf = (v: GitView): WriteFlexRoute => ({ enabled: v.result.enabled || v.paused === true, state: v.paused ? 4 : v.result.enabled ? gitState(v) : null, lastSentAt: v.result.lastSentAt, ...(v.result.checkedAt !== undefined ? { checked: true } : {}), firstSentAt: v.firstSentAt, busy: v.busy, held: v.result.held?.length, offline: v.result.reason?.code === 'network-unavailable', pendingUnknown: v.result.pendingUnknown })
+export const routeOf = (v: GitView): WriteFlexRoute => ({ enabled: v.result.enabled || v.paused === true, state: v.paused ? 4 : v.result.enabled ? gitState(v) : null, lastSentAt: v.result.lastSentAt, ...(v.result.checkedAt !== undefined ? { checked: true } : {}), firstSentAt: v.firstSentAt, busy: v.busy, held: v.result.held?.length, heldDocuments: flaggedHeld(v.result.held).length, offline: v.result.reason?.code === 'network-unavailable', pendingUnknown: v.result.pendingUnknown })
 
 /** One line of "Recent activity", chosen from an event record's fields (never from its text). */
 export type SyncActivity =

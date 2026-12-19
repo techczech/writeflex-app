@@ -8,7 +8,7 @@ import { open } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fixtureForFile } from './git-vault-sync-fixture'
 import { testWithSafeSyncGitAndGitleaks as test } from './git-sync-prerequisites'
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { routeOf, type GitView } from '../../src/shared/git-sync-view'
 import type { GitVaultSyncResult } from '../../src/main/git-vault-sync-types'
 import { presentProtection, turnOnCaution, type RemoteProtection } from '../../src/shared/remote-protection'
@@ -49,7 +49,9 @@ test('sync on: a send held by the large-file rule or stopped by the secret check
     const held = await f.A.send(f.av)
     expect(held.held?.map(d => d.path)).toContain('big.bin')
     expect(panel(held)).toMatchObject({ heading: 'Some files held back', tone: 'amber' })
-    await f.put(f.av, 'secret.md', 'Synthetic fixture only: ghp_' + randomBytes(18).toString('hex') + '\n')
+    // A key in a saved-version object that no held document accounts for still stops the whole send (ticket 14).
+    const bytes = 'Synthetic fixture only: ghp_' + randomBytes(18).toString('hex') + '\n'
+    await f.put(f.av, '.bridle/objects/' + createHash('sha256').update(bytes).digest('hex'), bytes)
     const stopped = await f.A.send(f.av)
     expect(stopped.reason?.code).toBe('secret-found')
     expect(panel(stopped)).toMatchObject({ heading: 'Sync has stopped', tone: 'red' })

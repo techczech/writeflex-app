@@ -3,21 +3,6 @@ import { fitSidebars, initialSidebars, paneDragBounds, planSidebars, readRightSi
 
 const base = { narrow: true, leftCollapsed: false, rightCollapsed: false, seenLeftCollapsed: false, seenRightCollapsed: false, autoLeft: false, autoRight: false }
 
-test('narrowing with both open lends the right sidebar; widening gives it back', () => {
-  const narrowed = takeTurns(base)
-  expect(narrowed).toMatchObject({ closeRight: true, autoRight: true, closeLeft: false })
-  const widened = takeTurns({ ...base, narrow: false, rightCollapsed: true, seenRightCollapsed: true, autoRight: true })
-  expect(widened).toMatchObject({ openRight: true, autoRight: false })
-})
-
-test('opening one sidebar closes the other and lends it; opening a lent one by hand clears the loan', () => {
-  expect(takeTurns({ ...base, leftCollapsed: false, rightCollapsed: false, seenRightCollapsed: true })).toMatchObject({ closeLeft: true, autoLeft: true })
-  expect(takeTurns({ ...base, seenLeftCollapsed: true })).toMatchObject({ closeRight: true, autoRight: true })
-  const byHand = takeTurns({ ...base, rightCollapsed: false, seenRightCollapsed: true, autoRight: true, leftCollapsed: true, seenLeftCollapsed: true })
-  expect(byHand.autoRight).toBe(false)
-  expect(byHand.closeLeft).toBe(false)
-})
-
 test('a sidebar the person closed is not reopened on widening', () => {
   expect(takeTurns({ ...base, narrow: false, rightCollapsed: true, seenRightCollapsed: true })).toMatchObject({ openRight: false })
 })

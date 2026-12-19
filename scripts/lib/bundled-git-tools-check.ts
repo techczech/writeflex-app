@@ -6,6 +6,7 @@
 import { spawnSync } from 'node:child_process'
 import { lstatSync, openSync, readSync, closeSync, readFileSync, readdirSync } from 'node:fs'
 import { join, resolve } from 'node:path'
+import { executableMemory, signedEntitlements } from './macos-signing.cjs'
 
 const MH_MAGIC_64 = 0xfeedfacf, MH_CIGAM_64 = 0xcffaedfe, FAT_MAGIC = 0xcafebabe, FAT_MAGIC_64 = 0xcafebabf
 const LOAD_DYLIB = new Set([0xc, 0x80000018, 0x8000001f, 0x20, 0x80000023])
@@ -59,20 +60,6 @@ export function machOFiles(folder: string): string[] {
   return found.sort()
 }
 
-const GITLEAKS_ENTITLEMENT = 'com.apple.security.cs.allow-unsigned-executable-memory'
-
-function signedEntitlements(file: string): Record<string, unknown> | null {
-  const signature = spawnSync('/usr/bin/codesign', ['--display', '--entitlements', '-', '--xml', file], { encoding: 'utf8' })
-  if (signature.status !== 0) return null
-  if (!signature.stdout.trim()) return {}
-  const plist = spawnSync('/usr/bin/plutil', ['-convert', 'json', '-o', '-', '--', '-'], {
-    encoding: 'utf8', input: signature.stdout,
-  })
-  if (plist.status !== 0) return null
-  const value = JSON.parse(plist.stdout)
-  return value && typeof value === 'object' && !Array.isArray(value) ? value : null
-}
-
 export type ToolCheck = { files: string[]; problems: string[] }
 
 /** Problems in the bundled tools under these folders (an empty list passes). */
@@ -99,15 +86,20 @@ export function checkBundledTools(folders: string[], options: { hardened?: boole
       if (/^TeamIdentifier=(.+)$/m.exec(shown)?.[1] !== team) problems.push(file + ' does not have the expected signing team ' + team)
       if (!/^Timestamp=/m.test(shown)) problems.push(`${file} has no secure timestamp`)
       if (/^Signature=adhoc/m.test(shown)) problems.push(`${file} has only an ad-hoc signature`)
-      const entitlements = signedEntitlements(file)
-      if (!entitlements) {
-        problems.push(`${file} has unreadable signing entitlements`)
-      } else if (resolve(file) === gitleaks) {
-        if (Object.keys(entitlements).length !== 1 || entitlements[GITLEAKS_ENTITLEMENT] !== true) {
-          problems.push(`${file} must have exactly the ${GITLEAKS_ENTITLEMENT} entitlement set to true`)
+      const isGitleaks = resolve(file) === gitleaks
+      try {
+        for (const { arch, values } of signedEntitlements(file)) {
+          const slice = `${file} (${arch})`
+          if (isGitleaks) {
+            if (Object.keys(values).length !== 1 || values[executableMemory] !== true) {
+              problems.push(`${slice} must have exactly the ${executableMemory} entitlement set to true`)
+            }
+          } else if (Object.keys(values).length !== 0) {
+            problems.push(`${slice} must have no signing entitlements`)
+          }
         }
-      } else if (Object.keys(entitlements).length !== 0) {
-        problems.push(`${file} must have no signing entitlements`)
+      } catch (error) {
+        problems.push(`${file} has unreadable signing entitlements: ${error instanceof Error ? error.message : String(error)}`)
       }
     }
   }

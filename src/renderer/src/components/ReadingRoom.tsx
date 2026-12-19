@@ -66,8 +66,10 @@ export function ReadingRoom({
   citeRequest,
   draftPath,
   highlightsRequest,
+  markRequest,
   onCite,
   onClose,
+  onCommandState,
   registerLifetime,
   onOutboxChanged,
   onReaderSelection,
@@ -401,6 +403,59 @@ export function ReadingRoom({
       .catch((error: unknown) => onError(readingRoomError(error)))
   }, [onError, showDocument])
 
+  // The rail's Mark and bookmark handlers. The rail buttons and App's commands both run these, so a
+  // command can never drift from what its button does (ADR-0032, Command discovery).
+  const selectHighlight = useCallback((): void => {
+    activateMarkState(selectHighlightMode(markStateRef.current))
+  }, [activateMarkState])
+  const selectArea = useCallback((): void => {
+    activateMarkState(selectAreaMode(markStateRef.current))
+  }, [activateMarkState])
+  const toggleColourPopover = useCallback((): void => {
+    if (markStateRef.current.mode !== 'highlight') {
+      activateMarkState(selectHighlightMode(markStateRef.current))
+    }
+    setColourPopoverOpen((open) => !open)
+  }, [activateMarkState])
+  const toggleBookmarkIndex = useCallback((): void => {
+    setBookmarkIndexOpen((open) => !open)
+  }, [])
+
+  // A command opens a chooser rather than toggling it shut, then hands it the keyboard so the choice
+  // can be made without the mouse. Focus waits for the render that mounts the chooser.
+  const [commandFocus, setCommandFocus] = useState<{ selector: string; token: number } | null>(null)
+  const handledMarkRequest = useRef(markRequest?.token ?? 0)
+  useEffect(() => {
+    if (!markRequest || markRequest.token === handledMarkRequest.current) return
+    handledMarkRequest.current = markRequest.token
+    // A closing Room disposes its readers before it unmounts; a command in that window does nothing.
+    if (closingRoom.current || !embeds.current[activeIndexRef.current]) return
+    const focus = (selector: string): void => setCommandFocus((previous) => ({ selector, token: (previous?.token ?? 0) + 1 }))
+    switch (markRequest.action) {
+      case 'highlight': selectHighlight(); break
+      case 'area': selectArea(); break
+      case 'dropBookmark': dropBookmark(); break
+      case 'colour':
+        if (!colourPopoverOpen) toggleColourPopover()
+        focus('.reading-room-colour-options button.selected')
+        break
+      case 'goToBookmark':
+        if (!bookmarks.length) return
+        if (!bookmarkIndexOpen) toggleBookmarkIndex()
+        focus('.reading-room-bookmark-thumb')
+        break
+    }
+  }, [bookmarkIndexOpen, bookmarks.length, colourPopoverOpen, dropBookmark, markRequest, selectArea, selectHighlight, toggleBookmarkIndex, toggleColourPopover])
+  useEffect(() => {
+    if (!commandFocus) return
+    dockRef.current?.querySelector<HTMLElement>(commandFocus.selector)?.focus()
+  }, [commandFocus])
+
+  useEffect(() => {
+    onCommandState({ documentOpen: !!document, bookmarkCount: bookmarks.length, colour: markState.colour, mode: markState.mode })
+  }, [bookmarks.length, document, markState.colour, markState.mode, onCommandState])
+  useEffect(() => () => onCommandState(null), [onCommandState])
+
   // Shelf, Recents and refused highlights all resolve the same keys through main.
   const openPaper = useCallback((
     target: Pick<RecentDocumentRow, 'attachmentKey' | 'itemKey' | 'libraryId'>,
@@ -627,17 +682,12 @@ export function ReadingRoom({
       onClose={onClose}
       onDropBookmark={dropBookmark}
       onGoToBookmark={goToBookmark}
-      onSelectArea={() => activateMarkState(selectAreaMode(markStateRef.current))}
+      onSelectArea={selectArea}
       onSelectColour={chooseHighlightColour}
-      onSelectHighlight={() => activateMarkState(selectHighlightMode(markStateRef.current))}
+      onSelectHighlight={selectHighlight}
       onSelectView={selectRoomView}
-      onToggleBookmarkIndex={() => setBookmarkIndexOpen((open) => !open)}
-      onToggleColourPopover={() => {
-        if (markStateRef.current.mode !== 'highlight') {
-          activateMarkState(selectHighlightMode(markStateRef.current))
-        }
-        setColourPopoverOpen((open) => !open)
-      }}
+      onToggleBookmarkIndex={toggleBookmarkIndex}
+      onToggleColourPopover={toggleColourPopover}
       pageCount={liveness?.pageCount ?? null}
       shelfShortcut={shelfShortcut}
       view={roomView}

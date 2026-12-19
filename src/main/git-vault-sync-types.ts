@@ -2,7 +2,10 @@ import type { SecretScanner } from '@app-patterns/vault-sync'
 import type { SettingsStore } from './settings'
 
 export type GitSyncDocument = { path: string; kind: 'new' | 'changed' | 'removed' }
-export type GitSyncHeldFile = { path: string; cause: 'lfs' | 'size'; state: 'needs-checking' | 'changed' }
+/** The family of key the secret check matched (ticket 14): never what it matched, nor the scanner's rule. */
+export type SecretKind = 'private-key' | 'github-token' | 'gitlab-token' | 'slack-token' | 'cloud-key' | 'ai-key' | 'password' | 'sign-in-token' | 'api-key' | 'other'
+/** `secret`: the secret check found a possible password or key in this document (ticket 14); `kind` is present only then. */
+export type GitSyncHeldFile = { path: string; cause: 'lfs' | 'size' | 'secret'; state: 'needs-checking' | 'changed'; kind?: SecretKind }
 export type GitSyncLargeCheck = { path: string; state: 'unchanged' | 'changed' | 'needs-checking' }
 export type GitSyncPair = { id: string; local: string; other: string; from: string; at: number }
 export type GitSyncReasonCode = 'repository-state' | 'repository-changed' | 'unsupported' | 'sibling-changes' | 'local-changes' | 'index-busy' | 'secret-found' | 'scanner-unavailable' | 'auth-refused' | 'network-unavailable' | 'remote-not-found' | 'push-rejected' | 'operation-failed' | 'rollback-failed' | 'outside-vault-commits' | 'content-conversion' | 'git-renames' | 'tools-missing' | 'large-file-needs-checking' | 'held-file-in-history' | 'large-file-changed-elsewhere' | 'large-file-future-time'
@@ -23,6 +26,8 @@ export type GitVaultSyncResult = {
   pairs: GitSyncPair[]
   warnings: GitSyncWarning[]
   internalPending: string[]
+  /** Saved versions and removals waiting with documents held for the secret check (ticket 14); present with a secret row. */
+  heldHistory?: { folders: { folder: string; name: string }[]; removals: number }
   reason?: GitSyncReason
   retryBlock?: GitSyncRetryBlock
   lastSentAt?: number
@@ -38,8 +43,12 @@ export type GitSyncRecord = {
   retryBlock?: GitSyncRetryBlock
   warnings?: GitSyncWarning[]; pairs: GitSyncPair[]; incoming: GitSyncDocument[]; remoteTip?: string; checkedAt?: number
   sentTip?: string; sentBase?: string; lastSentAt?: number; lastReceived?: { at: number; from: string }; reason?: GitSyncReason
+  /** What the last scan held back for the secret check (ticket 14): vault-relative paths, blob ids, kind codes and store
+   *  folders ('' is the vault folder's store). Never what was found or the scanner's rule. */
+  flagged?: GitSyncFlagged
   identity?: { root: string; gitDir: string; branch: string }
 }
+export type GitSyncFlagged = { documents: { path: string; blob: string; kind: SecretKind }[]; deletions: string[]; stores: string[] }
 export type GitVaultSyncOptions = {
   settings: Pick<SettingsStore, 'get' | 'set'>
   withFileLock?: <T>(absolute: string, work: () => Promise<T>) => Promise<T>

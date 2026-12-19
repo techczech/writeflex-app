@@ -51,10 +51,54 @@ jobs:
       - run: bun run typecheck
       # Three backup test files run the built helper (out/backup-helper); the full build comes after the tests.
       - run: bun run build:backup-helper
+      # The slow real-Git sync files run in the sync job's three shards; this lane runs every other test file.
+      # The check fails if a shard names a missing file or a file twice, so every file runs exactly once.
+      - name: Check test lanes
+        run: node scripts/test-lanes.mjs check
       - name: Unit tests
         if: ${{ inputs.scout-diagnostic != true }}
-        run: bun test
+        run: node scripts/test-lanes.mjs run main
       - name: Unit tests with synthetic scout observation (diagnostic, not acceptance)
         if: ${{ inputs.scout-diagnostic == true }}
-        run: bun test --preload ./tests/helpers/observe-synthetic-scout.cjs
+        run: node scripts/test-lanes.mjs run main --preload ./tests/helpers/observe-synthetic-scout.cjs
       - run: bun run build
+  sync:
+    # Real-Git sync tests (bundled Git, Git LFS and gitleaks from postinstall), split by explicit file list in
+    # scripts/test-lanes.mjs. All three shards are required checks alongside unit.
+    name: sync (${{ matrix.lane }})
+    runs-on: macos-15
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [sync-a, sync-b, sync-c]
+    steps:
+      - name: Verify bootstrap checkout pin
+        shell: bash
+        env:
+          CHECKOUT_SHA: '11d5960a326750d5838078e36cf38b85af677262'
+          CHECKOUT_REF: 'refs/tags/v4.4.0'
+        run: |
+          set -euo pipefail
+          actual="$(git ls-remote https://github.com/actions/checkout.git "$CHECKOUT_REF" "$CHECKOUT_REF^{}" | awk -v ref="$CHECKOUT_REF" '$2 == ref {sha=$1} $2 == ref "^{}" {peeled=$1} END {print peeled ? peeled : sha}')"
+          test "$actual" = "$CHECKOUT_SHA"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      # Validate all remaining pins before any setup action.
+      - run: node scripts/check-action-pins.mjs
+        shell: bash
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.3.10
+      - run: bun install --frozen-lockfile
+      - name: Sync tests
+        if: ${{ inputs.scout-diagnostic != true }}
+        run: node scripts/test-lanes.mjs run ${{ matrix.lane }}
+      - name: Sync tests with synthetic scout observation (diagnostic, not acceptance)
+        if: ${{ inputs.scout-diagnostic == true }}
+        run: node scripts/test-lanes.mjs run ${{ matrix.lane }} --preload ./tests/helpers/observe-synthetic-scout.cjs

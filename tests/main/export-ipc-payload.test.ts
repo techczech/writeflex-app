@@ -53,3 +53,12 @@ test('the existing IPC payload remains valid without HTML options', () => {
     target: '/tmp/piece.docx',
   })
 })
+
+// Folded in from export-contents-depth.test.ts.
+test('the IPC payload validates tocDepth', () => {
+  const base = { path: 'p.md', format: 'html', target: '/tmp/p.html' }
+  expect(exportDocumentRequest({ ...base, html: { tocDepth: 5 } }).html).toEqual({ tocDepth: 5 })
+  expect(() => exportDocumentRequest({ ...base, html: { tocDepth: 7 } })).toThrow()
+  expect(() => exportDocumentRequest({ ...base, html: { tocDepth: 2.5 } })).toThrow()
+})
+

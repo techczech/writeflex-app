@@ -54,7 +54,7 @@ export type BackupToolEvidence =
 export type RemoteProtection = { /** Which backup tool the evidence is from, as shown on screen. */ tool: BackupToolInfo; evidence: BackupToolEvidence; ignored: IgnoreAudit; readAt: number }
 
 /** WriteFlex vault sync, as the panel already shows it: on/off, its numbered state (gitState) and its last send. */
-export type WriteFlexRoute = { enabled: boolean; /** A send or receive pass has completed here (it found what there was to send; with state 1 or 2, nothing). */ checked?: boolean; /** When WriteFlex first sent from this vault: a backup tool upload verified after it means the tool still uploads this folder. */ firstSentAt?: number; state: number | null; lastSentAt?: number; busy?: boolean; held?: number; offline?: boolean; pendingUnknown?: true }
+export type WriteFlexRoute = { enabled: boolean; /** A send or receive pass has completed here (it found what there was to send; with state 1 or 2, nothing). */ checked?: boolean; /** When WriteFlex first sent from this vault: a backup tool upload verified after it means the tool still uploads this folder. */ firstSentAt?: number; state: number | null; lastSentAt?: number; busy?: boolean; held?: number; /** Of `held`, documents held back for the secret check. */ heldDocuments?: number; offline?: boolean; pendingUnknown?: true }
 
 export type ProtectionTone = 'green' | 'amber' | 'red' | 'grey'
 export type RouteStatus = { name: string; tone: ProtectionTone; text: string }
@@ -139,7 +139,7 @@ function writeFlexStatus(route: WriteFlexRoute, now: number): RouteStatus | null
   const sent = route.lastSentAt ? `last sent ${protectionTime(route.lastSentAt, now)}` : 'nothing sent yet'
   const name = 'WriteFlex sync'
   if (route.state === 7) return { name, tone: 'grey', text: route.pendingUnknown ? 'Offline. ' + pendingUnknownSentence : route.lastSentAt !== undefined ? 'Offline; everything sent (' + sent + ').' : 'Offline; nothing waiting to send.' }
-  if (route.state === 6 && route.held) return { name, tone: 'amber', text: 'On; ' + heldCount(route.held) +
+  if (route.state === 6 && route.held) return { name, tone: 'amber', text: 'On; ' + heldCount(route.held - (route.heldDocuments ?? 0), route.heldDocuments ?? 0) +
     (route.offline ? '. Offline.' : route.pendingUnknown ? '. ' + pendingUnknownSentence : route.lastSentAt !== undefined ? ', other writing sent (' + sent + ').' : '. Nothing else is waiting to be sent.') }
   if (route.state === 9) return { name, tone: 'amber', text: 'On, with version history waiting to send (' + sent + ').' }
   if (route.state === 8) return { name, tone: 'amber', text: 'Waiting for another application (' + sent + ').' }

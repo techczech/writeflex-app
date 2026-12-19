@@ -26,13 +26,20 @@ const LOAD: ReadingLoad = { state: 'ready', value: READING }
 const CANNOT_WRITE = /<input|<textarea|<select|contenteditable|draggable|cm-editor|<form/
 
 describe('the banner', () => {
-  test('names the version, says read-only, offers Back, and holds Export, Compare and Restore off with their reasons', () => {
-    const html = renderToStaticMarkup(<ReaderBanner version={VERSION} onBack={() => {}} />)
+  test('names the version, says read-only, offers Back; Export and Compare are on when wired, Restore stays off with its reason', () => {
+    const html = renderToStaticMarkup(<ReaderBanner version={VERSION} onBack={() => {}} onCompare={() => {}} onExport={() => {}} />)
     expect(html).toContain('Reading <b data-testid="reading-name">Draft for Sam Rowe</b>')
     expect(html).toContain('read-only. Nothing here can be edited.')
     expect(html).toContain('Back to ')
     expect(html).toContain('data-testid="reading-back"')
-    for (const id of ['export', 'compare', 'restore']) expect(html).toMatch(new RegExp(`data-reader-action="${id}"[^>]*aria-disabled="true"[^>]*title="[^"]*not built yet\\.`))
+    // As the room wires it (FolioVersionReader passes both handlers): Export (ticket 11) and Compare (ticket 08) are built and on.
+    for (const id of ['export', 'compare']) {
+      expect(html).toMatch(new RegExp(`data-reader-action="${id}"`))
+      expect(html).not.toMatch(new RegExp(`data-reader-action="${id}"[^>]*aria-disabled`))
+    }
+    expect(html).toMatch(/data-reader-action="restore"[^>]*aria-disabled="true"[^>]*title="Restoring a whole Folio is not built yet\."/)
+    // Without a handler an action falls back to off with its reason.
+    expect(renderToStaticMarkup(<ReaderBanner version={VERSION} onBack={() => {}} />)).toMatch(/data-reader-action="export"[^>]*aria-disabled="true"/)
     expect(html).not.toMatch(CANNOT_WRITE)
   })
 })

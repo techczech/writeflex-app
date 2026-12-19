@@ -1,4 +1,4 @@
-import { expect, mock, test } from 'bun:test'
+import { afterAll, expect, mock, test } from 'bun:test'
 import { renderToStaticMarkup } from 'react-dom/server'
 
 void mock.module('@bridle/electron/renderer', () => ({
@@ -8,6 +8,10 @@ void mock.module('@bridle/electron/renderer', () => ({
   }),
 }))
 
+// A bare `window` stub for AgentPanel's render. Restored after the file: later files (the helper Sync adapter) treat any
+// global `window` as the renderer's lifecycle target and fail on this stub, which has no addEventListener.
+const previousWindow = Object.getOwnPropertyDescriptor(globalThis, 'window')
+afterAll(() => { if (previousWindow) Object.defineProperty(globalThis, 'window', previousWindow); else delete (globalThis as { window?: unknown }).window })
 ;(globalThis as { window?: unknown }).window = { writeflex: { auth: {} } }
 import { AgentPanel, unavailableModelTitle } from '../../src/renderer/src/components/AgentPanel'
 import type { UseAgent } from '../../src/renderer/src/hooks/useAgent'

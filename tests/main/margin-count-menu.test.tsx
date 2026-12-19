@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 import { renderToStaticMarkup } from 'react-dom/server'
 import type { Change } from '../../src/preload'
-import { countMenu, whoChipLabel, withoutWho, NARROW_REASON, type CountMenuRow } from '../../src/renderer/src/app/margin-count-menu'
+import { countMenu, NARROW_REASON, type CountMenuRow } from '../../src/renderer/src/app/margin-count-menu'
 import { buildMarginModel, type MarginFilter } from '../../src/renderer/src/app/margin-model'
 import { EMPTY_HEAD_FILTER, type HeadFilterState } from '../../src/renderer/src/app/margin-head-state'
 import { ReviewCountMenu } from '../../src/renderer/src/components/ReviewCountMenu'
@@ -44,30 +44,10 @@ test('the rows come in the drawn order, with Comments wording and each row only 
   const readersOnly = input({ ...EMPTY_HEAD_FILTER, filter: { sources: new Set(['readers']) } })
   expect(items(countMenu(readersOnly)).map((row) => row.id)).not.toContain('send-back')
   expect(items(countMenu(readersOnly)).map((row) => row.id)).not.toContain('decline-all')
-})
-
-test('who rows count their source, check the chosen one, and choosing sets one source, link or request', () => {
-  const rows = items(countMenu(input()))
-  const byId = (id: string) => rows.find((row) => row.id === id)!
-  expect(byId('who-everyone')).toMatchObject({ count: 5, checked: true })
-  expect(byId('who-source:readers')).toMatchObject({ count: 1, checked: false })
-  expect(byId('who-link:s1')).toMatchObject({ count: 1, nested: true })
-  const action = byId('who-source:readers').action
-  expect(action?.type).toBe('state')
-  const chosen = (action as { state: HeadFilterState }).state
-  expect([...chosen.filter.sources!]).toEqual(['readers'])
-  const after = items(countMenu(input(chosen)))
-  expect(after.find((row) => row.id === 'who-source:readers')?.checked).toBe(true)
-  expect(after.find((row) => row.id === 'who-everyone')?.checked).toBe(false)
-  // Counts follow: the margin model under this filter holds the readers' items only, and Everyone clears it.
-  expect(model(chosen.filter).counts.shown).toBe(1)
-  expect(whoChipLabel(chosen.filter, model(chosen.filter))).toBe('Readers')
-  expect(withoutWho(chosen).filter.sources).toBeUndefined()
-  const request = (byId(items(countMenu(input())).find((row) => row.id.startsWith('who-request'))!.id).action as { state: HeadFilterState }).state
-  expect(whoChipLabel(request.filter, model())).toMatch(/^Request of \d\d:\d\d$/)
-  const link = (byId('who-link:s1').action as { state: HeadFilterState }).state
-  expect(whoChipLabel(link.filter, model())).toBe('Through “Seminar group”')
-  expect(whoChipLabel({}, model())).toBeNull()
+  // Show quiet fixes flips its switch. Settled today and My edits as drawn switches: review-margin-yours.spec.ts (release).
+  const quietOn = items(countMenu(input({ ...EMPTY_HEAD_FILTER, showQuiet: true }))).find((row) => row.id === 'quiet')!
+  expect(quietOn).toMatchObject({ checked: true, enabled: true })
+  expect((quietOn.action as { state: HeadFilterState }).state.showQuiet).toBe(false)
 })
 
 test('Kind of edit opens a panel whose rows really narrow the model, and who combines with kind', () => {
@@ -105,26 +85,6 @@ test('Margin is off with too little room beside the text, with the reason; Under
   expect(items(countMenu(input(EMPTY_HEAD_FILTER, { textRoom: null }))).find((row) => row.id === 'view-margin')).toMatchObject({ enabled: true, checked: true })
 })
 
-test('Settled today, My edits and Show quiet fixes flip today’s head switches', () => {
-  const rows = items(countMenu(input({ ...EMPTY_HEAD_FILTER, settled: true, showQuiet: true })))
-  expect(rows.find((row) => row.id === 'settled')).toMatchObject({ checked: true, enabled: true })
-  expect((rows.find((row) => row.id === 'settled')!.action as { state: HeadFilterState }).state.settled).toBe(false)
-  expect((rows.find((row) => row.id === 'quiet')!.action as { state: HeadFilterState }).state.showQuiet).toBe(false)
-  const mine = (items(countMenu(input())).find((row) => row.id === 'my-edits')!)
-  expect(mine.enabled).toBe(false)
-})
-
-test('the menu draws every row as a menu item, checked and disabled states in the markup', () => {
-  const html = renderToStaticMarkup(<ReviewCountMenu rows={countMenu(input(EMPTY_HEAD_FILTER, { textRoom: 399 }))} onPick={() => {}} onClose={() => {}} />)
-  expect(html).toContain('role="menu"')
-  expect(html).toContain('data-menu-id="who-everyone"')
-  expect(html).toMatch(/data-menu-id="view-margin"[^>]*>/)
-  expect(html).toContain('aria-disabled="true"')
-  expect(html).toContain('Not enough room beside the text')
-  expect(html).toContain('aria-haspopup="menu"')
-  expect(html).toContain('Mark all 2 comments done')
-})
-
 test('Save version… sits below the view rows with its chord and runs the existing save-version action', () => {
   const rows = countMenu(input(EMPTY_HEAD_FILTER, { chords: { saveVersion: '⇧⌘S' } }))
   const ids = items(rows).map((row) => row.id)
@@ -140,3 +100,22 @@ test('Save version… sits below the view rows with its chord and runs the exist
   expect(html).toContain('data-menu-id="save-version"')
   expect(html).toContain('Save version…')
 })
+
+// Folded in from review-bulk-popovers.test.tsx (ticket 04, the "From 03" note: label and action agree). The Decline all
+// confirmation and Send back popover words are margin-bulk.test.ts's; drawn and keyed, review-margin-bulk.spec.ts:50, :147.
+test('the count menu with cards picked: the bulk rows say "picked" and act on them; Mark all done leaves', () => {
+  const doc = 'Alpha one. Beta two. Gamma three. Delta four.'
+  const jonas = (c: Change): Change => ({ ...c, provenance: 'reviewer', outsideSource: 'reader', readerNote: { shareId: 's1', key: 'k', link: 'Seminar group', name: 'Jonas', kind: 'edit', text: 'x', quote: 'q', anchored: 'unchanged', at: 1 } } as Change)
+  const bulk = [base('a1', 'Alpha one.', 'Alpha one.!'), base('an', 'Beta two.', 'Beta two.'), jonas(base('j1', 'Gamma three.', 'Gamma three.!')), { ...base('c1', 'Delta four.', 'Delta four.!'), provenance: 'reviewer', reviewerLabel: 'Claude Code' } as Change]
+  const bulkInput = { model: buildMarginModel({ changes: bulk, document: doc, view: 'margin' }), state: EMPTY_HEAD_FILTER, preferredView: 'margin' as const, textRoom: 800, marginHidden: false }
+  const plain = items(countMenu(bulkInput)).map((row) => row.label)
+  expect(plain).toContain('Accept all 3 edits')
+  expect(plain).toContain('Mark all 1 comment done')
+  const picked = items(countMenu({ ...bulkInput, picked: new Set(['a1', 'an']) }))
+  const accept = picked.find((row) => row.id === 'accept-picked')!
+  expect(accept.label).toBe('Accept 2 picked')
+  expect(accept.action).toEqual({ type: 'accept' })
+  expect(picked.find((row) => row.id === 'decline-all')!.label).toBe('Decline 1 picked…')
+  expect(picked.some((row) => row.id === 'accept-edits' || row.id === 'accept-comments')).toBe(false)
+})
+

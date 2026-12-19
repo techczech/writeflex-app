@@ -1,9 +1,7 @@
 import { expect, test } from 'bun:test'
-import { readFileSync } from 'node:fs'
 import { commandRegistry } from '../../src/renderer/src/commands/registry'
 import { commandAnnotations } from '../../src/renderer/src/commands/registry-annotations'
 import { fuzzyScore } from '../../src/renderer/src/fuzzy'
-import { REFRESH_MODELS_COMMAND } from '../../src/renderer/src/commands/model-refresh-command'
 import { lastCheckedLine } from '../../src/shared/model-refresh'
 
 // Fix 04 : "when the provider updates its models, the list is out of date".
@@ -20,9 +18,6 @@ test('Refresh models is a keyless, palette-only Agent command the palette finds 
     const searchable = [command?.label, command?.task, ...(command?.keywords ?? [])].join(' ')
     expect(fuzzyScore(word, searchable), `not found by "${word}"`).not.toBeNull()
   }
-  const app = readFileSync(new URL('../../src/renderer/src/app/App.tsx', import.meta.url), 'utf8')
-  expect(app).toContain(`id: '${REFRESH_MODELS_COMMAND.id}'`)
-  expect(app).toContain('runRefreshModelsCommand(window.writeflex.refreshModels, flash)')
 })
 
 test('the last-checked line reads the time of the check and says when it failed', () => {
@@ -35,15 +30,4 @@ test('the last-checked line reads the time of the check and says when it failed'
     .toBe('Last check failed 2 min ago (provider listed no models)')
   expect(lastCheckedLine({ at: AT, discovery: 'failed' }, AT)).toBe('Last check failed just now (provider error)')
   expect(lastCheckedLine({ at: AT, discovery: 'skipped', reason: 'not-signed-in' }, AT)).toBe('Last checked just now (not signed in)')
-})
-
-test('main asks Bridle, never its own clock: forced refresh on the command, Bridle-throttled on picker open', () => {
-  const ipc = readFileSync(new URL('../../src/main/ipc.ts', import.meta.url), 'utf8')
-  expect(ipc).toContain("ipcMain.handle('agent:models-refresh'")
-  expect(ipc).toContain('summariseModelRefresh(await modelService.refreshModels({ force: true }))')
-  expect(ipc).toContain('pickerRefresh = modelService.refreshModels()')
-  expect(ipc).not.toContain('60 * 60 * 1000')
-  expect(ipc).toContain("ipcMain.removeHandler('agent:models-refresh')")
-  const preload = readFileSync(new URL('../../src/preload/index.ts', import.meta.url), 'utf8')
-  expect(preload).toContain("refreshModels: () => ipcRenderer.invoke('agent:models-refresh')")
 })

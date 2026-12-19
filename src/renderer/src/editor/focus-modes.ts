@@ -4,7 +4,7 @@ import { findHighlightField, setFindMatches, type FindMatch } from './find-highl
 import { readAloudRanges } from './read-aloud'
 import { anchoredLayer } from './anchored-reading'
 import { segmentSentences, type SentenceRange } from './sentences'
-import { blockRangesOf, type ParagraphRange } from '../../../shared/markdown/line-blocks'
+import { blockRangesOf, hasOwnBlockSyntax, type ParagraphRange } from '../../../shared/markdown/line-blocks'
 
 /**
  * The five Round A focus modes (ADR-0028, all display-only — the document text NEVER changes):
@@ -104,18 +104,37 @@ function paragraphsOf(text: string): ParagraphRange[] {
 // Doc-based geometry (the same block scan adapted to CodeMirror's immutable Text)
 // ---------------------------------------------------------------------------
 
-/** The block around `pos` in a CM document, using the same text seam as read-aloud and breakup. */
+/** A line no block crosses into from above: blank, or with block syntax of its own. */
+const startsAfresh = (line: string): boolean => line.trim() === '' || hasOwnBlockSyntax(line)
+
+/**
+ * The blocks of the whole document that intersect [from, to], reading only the lines around them:
+ * back to the nearest line that cannot continue a block, and forward to the next one. Between those
+ * two the block rule gives the answer it gives for the whole text.
+ */
+export function blocksBetween(doc: Text, from: number, to: number): ParagraphRange[] {
+  let first = doc.lineAt(from)
+  while (first.number > 1 && !startsAfresh(first.text)) first = doc.line(first.number - 1)
+  let last = doc.lineAt(to)
+  while (last.number < doc.lines) {
+    const next = doc.line(last.number + 1)
+    if (startsAfresh(next.text)) break
+    last = next
+  }
+  return blockRangesOf(doc.sliceString(first.from, last.to))
+    .map((block) => ({ from: block.from + first.from, to: block.to + first.from }))
+    .filter((block) => block.to >= from && block.from <= to)
+}
+
+/** The block around `pos` in a CM document, or null on a blank line. */
 function paragraphAround(doc: Text, pos: number): ParagraphRange | null {
-  return paragraphAt(doc.toString(), pos)
+  return blocksBetween(doc, pos, pos)[0] ?? null
 }
 
 /** Call `f` for every paragraph intersecting [from, to], each EXTENDED to its full extent. */
 function forEachParagraphBetween(doc: Text, from: number, to: number, f: (paragraph: ParagraphRange) => void): void {
-  for (const paragraph of blockRangesOf(doc.toString())) {
-    if (paragraph.to < from) continue
-    if (paragraph.from > to) break
-    f(paragraph)
-  }
+  if (from > to) return // the last paragraph drawn already covers this range
+  for (const paragraph of blocksBetween(doc, from, to)) f(paragraph)
 }
 
 // ---------------------------------------------------------------------------

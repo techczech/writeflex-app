@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.29.0-alpha.15] — 2026-12-19
+
+Git sync is experimental and off by default.
+
+### Changed
+- Typing in long notes no longer lags. Flags and wiki links no longer make WriteFlex copy and re-read the whole note on every letter: in a 300 KB note, each letter went from about 50 ms to about 2 ms.
+- Large folders open a little faster.
+- Reading Room commands are now in the command palette, the shortcut sheet and Settings. No shortcuts are assigned to them.
+
+### Fixed
+- Git sync: when the secret check flags a document as possibly holding a password or key, that document is held back and the rest of your writing is still sent, instead of sync stopping.
+- Git sync: after a crash in the middle of a sync, WriteFlex keeps the decisions you made afterwards and no longer gets stuck for good.
+- A flag whose hidden comment ran over two lines could lock the window on the recovery screen at every launch.
+
 ## [0.29.0-alpha.14] — 2026-12-05
 
 Git sync is experimental and off by default.

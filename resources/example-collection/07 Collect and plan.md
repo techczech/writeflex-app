@@ -49,7 +49,7 @@ As of this week:
 
 A county guide from the 1950s gives the walk as a morning's outing and does not mention the walls. A handbook on dry stone walling explains the through stones and the batter, the lean of each face towards the middle.
 
-> **Reading Room.** The Reading Room opens a PDF from your Zotero library beside the file, so it needs Zotero and at least one PDF there. <kbd>⌃⌘R</kbd> opens and closes it. <kbd>⌃⌘S</kbd> searches the Shelf, the list of what is in your library. **Reading Room: Document view** shows the PDF and <kbd>⌃⌘H</kbd> shows the highlights you have made in it. **Sync highlights to Zotero** sends those highlights back to Zotero.
+> **Reading Room.** The Reading Room opens a PDF from your Zotero library beside the file, so it needs Zotero and at least one PDF there. <kbd>⌃⌘R</kbd> opens and closes it. <kbd>⌃⌘S</kbd> searches the Shelf, the list of what is in your library. **Reading Room: Document view** shows the PDF and <kbd>⌃⌘H</kbd> shows the highlights you have made in it. **Sync highlights to Zotero** sends those highlights back to Zotero. With a PDF open, **Reading Room: Highlight text** marks passages in the colour set by **Reading Room: Choose highlight colour…**, **Reading Room: Capture chart or table** takes a chart or table as a picture with its source, **Reading Room: Drop Reading Bookmark** marks your place and **Reading Room: Go to Reading Bookmark…** takes you back to it.
 
 ## Gather evidence and try a map
 

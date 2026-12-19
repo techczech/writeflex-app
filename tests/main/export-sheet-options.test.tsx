@@ -16,8 +16,8 @@ import {
   type ExportSheetOptions,
 } from '../../src/renderer/src/components/ExportSheet'
 import { ExportPresetControls } from '../../src/renderer/src/components/ExportPresetControls'
-import { createExportPresetState, reduceExportPresetState, shippedExportPresetSettings } from '../../src/shared/export-presets'
-import { sheetTocDepth } from '../../src/renderer/src/components/export-sheet-options'
+import { createExportPresetState, reduceExportPresetState, shippedExportPresetSettings, snapshotExportPresetLastUsed } from '../../src/shared/export-presets'
+import { htmlExportOptions, sheetTocDepth } from '../../src/renderer/src/components/export-sheet-options'
 
 type ElementLike = {
   type?: unknown
@@ -172,6 +172,19 @@ test('sheet choices persist under separate workspace keys and malformed state fa
   expect(loadExportSheetOptions('/work/two', storage)).toEqual(DEFAULT_EXPORT_SHEET_OPTIONS)
   values.set(exportSheetStorageKey('/work/two'), '{broken')
   expect(loadExportSheetOptions('/work/two', storage)).toEqual(DEFAULT_EXPORT_SHEET_OPTIONS)
+})
+
+// Folded in from export-contents-depth.test.ts.
+test('the sheet saves the chosen Contents depth with its last-used choice and reloads it', () => {
+  const store = new Map<string, string>()
+  const storage = { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v) }
+  const options = { ...DEFAULT_EXPORT_SHEET_OPTIONS, tocDepth: 6 }
+  const state = { ...createExportPresetState(shippedExportPresetSettings(), null), choice: exportPresetChoice('html', options) }
+  saveExportPresetLastUsed('/ws', snapshotExportPresetLastUsed(state), storage)
+  const loaded = loadExportPresetLastUsed('/ws', storage)
+  expect(loaded?.choice.tocDepth).toBe(6)
+  expect(htmlExportOptions({ ...DEFAULT_EXPORT_SHEET_OPTIONS, tocDepth: 6 }).tocDepth).toBe(6)
+  expect('tocDepth' in htmlExportOptions(DEFAULT_EXPORT_SHEET_OPTIONS)).toBe(false)
 })
 
 test('the complete last-used applied or drifted choice stays under the existing per-Workspace key', () => {

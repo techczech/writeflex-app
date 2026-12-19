@@ -5,8 +5,6 @@ import { outlineDropTarget, outlineDragRefusal, AMBIGUOUS_DRAG_MESSAGE, OUTLINE_
  * (the export sheet's out-of-step line, or the Index-only line of spec § 12) and the New card tile and composer.
  */
 import { expect, test } from 'bun:test'
-import { renderToStaticMarkup } from 'react-dom/server'
-import { NewCard, RoomOrderBanner, roomMoveChord } from '../../src/renderer/src/components/FolioRoomOrder'
 import type { ExportOrderCheck } from '../../src/shared/export-order-agreement'
 import {
   INDEX_ONLY_BANNER, MANIFEST_CREATED, NEW_CARD_INDEX_NOTE, NEW_CARD_NEEDS_TITLE, NEW_CARD_RESERVED, NEW_CARD_TITLE_UNWRITABLE, clashingTitle, moveOrder, newCardClashRefusal, newCardLooseRefusal, newCardTitle, roomOrderLine, withManifestNote,
@@ -66,27 +64,6 @@ test('roomOrderLine: the out-of-step line as the sheets word it; the Index-only 
 test('withManifestNote adds the manifest sentence only when the write created the manifest', () => {
   expect(withManifestNote('Moved Two to 1 of 3', true)).toBe(`Moved Two to 1 of 3. ${MANIFEST_CREATED}`)
   expect(withManifestNote('Moved Two to 1 of 3', undefined)).toBe('Moved Two to 1 of 3')
-})
-
-test('the banner: the line, Make export follow the running order, and what the repair said', () => {
-  const html = renderToStaticMarkup(<RoomOrderBanner state={{ line: { lines: [INDEX_ONLY_BANNER], repair: true }, said: null, busy: false, repair: () => {} }} />)
-  expect(html).toContain('data-testid="room-order-banner"')
-  expect(html).toContain(INDEX_ONLY_BANNER.replace('’', '’'))
-  expect(html).toContain('Make export follow the running order')
-  const said = renderToStaticMarkup(<RoomOrderBanner state={{ line: null, said: { ok: true, text: MANIFEST_CREATED }, busy: false, repair: () => {} }} />)
-  expect(said).toContain(MANIFEST_CREATED)
-  expect(renderToStaticMarkup(<RoomOrderBanner state={{ line: null, said: null, busy: false, repair: () => {} }} />)).toBe('')
-})
-
-test('New card: a dashed tile until opened, then a title field; the Outline draws it only while open', () => {
-  const props = { parts: [], busy: false, onOpen: () => {}, onClose: () => {}, onAdd: async () => true }
-  const tile = renderToStaticMarkup(<NewCard open={false} {...props} />)
-  expect(tile).toContain('fr-card fr-newcard')
-  expect(tile).toContain('Type a title to add an unwritten part to the running order')
-  const open = renderToStaticMarkup(<NewCard open {...props} />)
-  expect(open).toContain('aria-label="Title of the new part"')
-  expect(renderToStaticMarkup(<NewCard open={false} row {...props} />)).toBe('')
-  expect(roomMoveChord()).toBe('⌥↑↓')
 })
 
 

@@ -10,7 +10,7 @@ import { join } from 'node:path'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { FolioVersionSheet, SaveChooser } from '../../src/renderer/src/components/FolioVersionSave'
 import {
-  capLabel, chooserOrder, createSaveGate, describeSheetChange, factsFor, insertedVersionLabel, leftOutLine, notKeptLine, placeName, refusalSentence, saveChanged, savedToast, textLine, waitingBlocks,
+  chooserOrder, createSaveGate, describeSheetChange, factsFor, insertedVersionLabel, leftOutLine, placeName, refusalSentence, saveChanged, savedToast, textLine, waitingBlocks,
 } from '../../src/renderer/src/app/folio-version-save'
 import type { FolioSheetFacts } from '../../src/main/folio-version-sheet'
 import type { SavedFolioVersion } from '../../src/main/folio-version-save'
@@ -60,14 +60,6 @@ describe('the sheet\'s words', () => {
     // The Folio room's header counts the parts only; the line says how the total divides, so the two numbers can be reconciled.
     expect(textLine(FACTS)).toBe('Index Note · 11 parts in running order · 2 planned parts · 5,249 words (4,900 in the parts, 349 in the Index Note)')
     expect(textLine({ ...FACTS, parts: 1, planned: 0, words: 1, indexWords: 0 })).toBe('Index Note · 1 part in running order · 1 word')
-  })
-
-  test('an inserted file over the cap is said plainly to be noted and not kept; the cap reads as megabytes', () => {
-    const big = { path: 'p/assets/fig.png', name: 'fig.png', kind: 'image' as const, version: null, handling: 'too-large' as const, bytes: 30 * 1024 * 1024, hash: null }
-    expect(notKeptLine(big, 25 * 1024 * 1024)).toBe('fig.png is too large to keep a copy of (over 25 MB); the version notes it but does not keep it.')
-    expect(capLabel(25 * 1024 * 1024)).toBe('25 MB')
-    expect(capLabel(1536 * 1024)).toBe('1.5 MB')
-    expect(capLabel(2048)).toBe('2 KB')
   })
 
   test('the tick box shows the unticked set whole: inserted, linked, waiting, left out and the fingerprint', () => {
@@ -188,35 +180,17 @@ describe('the sheet as drawn', () => {
     <FolioVersionSheet facts={facts} folioName="unitybc" today={new Date(2026, 10, 2)} busy={false} error="" onCancel={() => {}} onSave={() => {}} {...extra} />,
   )
 
-  test('shows the text, the inserted files with their versions, the tick box, what is left out and who saves', () => {
-    const html = draw(FACTS)
-    expect(html).toContain('Save Folio version')
-    expect(html).toContain('Index Note · 11 parts in running order · 2 planned parts · 5,249 words (4,900 in the parts, 349 in the Index Note)')
-    expect(html).toContain('scores.csv')
-    expect(html).toContain('version 2, “Outliers removed”')
-    expect(html).toContain('a new version, saved with this one')
-    expect(html).toContain('Include the 3 Markdown files that are not in the outline')
-    expect(html).toContain('research/ 38 files')
-    expect(html).toContain('Saved as you · Dominik Lukes · 2 Nov 2026')
-    expect(html).toContain('2 changes in part 8')
-    // No internal id, no machine path.
-    expect(html).not.toMatch(/fv_|\.writeflex|\/Users\//)
+  // The rest of the sheet as drawn (text line, inserted files, tick box, left out, waiting, no ids or paths, the over-cap line, the
+  // changed notice) is the gate e2e's: folio-version-save-sheet.spec.ts:194-217, :362-365, :453-456.
+  test('says who saves and when', () => {
+    expect(draw(FACTS)).toContain('Saved as you · Dominik Lukes · 2 Nov 2026')
   })
 
-  test('an inserted file over the cap is listed plainly as not kept, not under the frozen files; the notice says what moved and that nothing was saved', () => {
+  test('only over-cap inserted files: no "each kept" line and no kept list', () => {
     const big = { path: 'p/assets/fig.png', name: 'fig.png', kind: 'image' as const, version: null, handling: 'too-large' as const, bytes: 30 * 1024 * 1024, hash: null }
-    const html = draw({ ...FACTS, inserted: [FACTS.inserted[0], big] })
-    expect(html).toContain('fig.png is too large to keep a copy of (over 25 MB); the version notes it but does not keep it.')
-    const kept = html.slice(html.indexOf('data-testid="folio-save-inserted"'), html.indexOf('data-testid="folio-save-not-kept"'))
-    expect(kept).toContain('scores.csv')
-    expect(kept).not.toContain('fig.png')
-    // Only over-cap files: no "each kept" line and no kept list.
     const onlyBig = draw({ ...FACTS, inserted: [big] })
     expect(onlyBig).not.toContain('Each kept as it is now')
     expect(onlyBig).not.toContain('folio-save-inserted')
-    const notice = draw(FACTS, { changed: ['later.md was added to the Folio outside the outline.'] })
-    expect(notice).toContain('The Folio changed while this sheet was open, so nothing was saved.')
-    expect(notice).toContain('later.md was added to the Folio outside the outline.')
     expect(draw(FACTS)).not.toContain('folio-save-changed')
   })
 

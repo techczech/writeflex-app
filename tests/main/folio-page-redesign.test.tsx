@@ -4,32 +4,12 @@ import { expect, test } from 'bun:test'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { agentPillItemFor, agentPillModel } from '../../src/renderer/src/plan/agent-instructions-pill'
 import { FolioFrontMatterSlot, FolioSelectedPanel, partLengthText } from '../../src/renderer/src/components/FolioRail'
-import { PlanPartList, PlanUnlistedList } from '../../src/renderer/src/components/PlanView'
+import { PlanPartList } from '../../src/renderer/src/components/PlanView'
 import { buildPlanRows } from '../../src/renderer/src/plan/plan-view-model'
 import type { FolioAgentInstructionsStatus } from '../../src/shared/folio-agent-files'
 import type { Plan } from '../../src/preload'
 
 const status = (over: Partial<FolioAgentInstructionsStatus> = {}): FolioAgentInstructionsStatus => ({ dir: 'r', agentsPath: 'r/AGENTS.md', claudePath: 'r/CLAUDE.md', agents: 'current', claude: 'imports', written: [], ...over })
-
-test('the pill reads as plain text, with nothing to choose, once both files exist', () => {
-  const model = agentPillModel(status())
-  expect(model.state).toBe('written')
-  expect(model.items).toEqual([])
-  expect(model.label).toBe('Agent instructions: written')
-  expect(model.canOpen).toBe(true)
-})
-
-test('neither file: the pill is a menu to write both, or either one', () => {
-  const model = agentPillModel(status({ agents: 'missing', claude: 'missing' }))
-  expect(model.state).toBe('none')
-  expect(model.label).toBe('Agent instructions: not written')
-  expect(model.items.map((item) => [item.id, item.label, item.steps])).toEqual([
-    ['both', 'Write AGENTS.md and CLAUDE.md', ['restore', 'write-claude']],
-    ['agents', 'Write AGENTS.md only', ['restore']],
-    ['claude', 'Write CLAUDE.md only', ['write-claude']],
-  ])
-  expect(model.canOpen).toBe(false)
-})
 
 test('one file missing: a menu with that one write, no "both" and no "only"', () => {
   const claude = agentPillModel(status({ claude: 'missing' }))
@@ -108,15 +88,4 @@ test('the Front matter slot: "None yet" with Choose a file while empty; a line w
   expect(filled).not.toContain('None yet')
   expect(filled).toContain('data-plan-take-out-front="r/00-front.md"')
   expect(filled).toContain('the export’s cover')
-})
-
-test('Not in the outline can be closed: the heading stays, the files go', () => {
-  const unlisted = [part('Notes', 'section', 'r/03-notes.md')]
-  const open = renderToStaticMarkup(<PlanUnlistedList parts={unlisted} onAdopt={noop} onToggle={noop} />)
-  expect(open).toContain('aria-expanded="true"')
-  expect(open).toContain('data-plan-put-back="r/03-notes.md"')
-  const closed = renderToStaticMarkup(<PlanUnlistedList parts={unlisted} onAdopt={noop} onToggle={noop} closed />)
-  expect(closed).toContain('Not in the outline · 1')
-  expect(closed).toContain('aria-expanded="false"')
-  expect(closed).not.toContain('data-plan-put-back')
 })

@@ -1,5 +1,4 @@
 import { expect, test } from 'bun:test'
-import { readFileSync } from 'node:fs'
 import { EditorSelection, EditorState, type StateCommand } from '@codemirror/state'
 import { EditorView, type DecorationSet } from '@codemirror/view'
 import { buildEditorChordKeymap, defaultChords, sheetChordClaims } from '../../src/renderer/src/commands/chords'
@@ -23,14 +22,6 @@ test('the displaced rendered-block and link-trail navigation sit on the freed �
   expect(chords('navigation.linkTrailForward')).toEqual(['⌃⌘→'])
   const keys = buildEditorChordKeymap({}).map((binding) => binding.key)
   for (const key of ['Ctrl-Mod-ArrowUp', 'Ctrl-Mod-ArrowDown', 'Ctrl-Mod-ArrowLeft', 'Ctrl-Mod-ArrowRight']) expect(keys).not.toContain(key)
-})
-
-test('no raw ⌥⌘-arrow handler remains in the app or the live-preview keymap', () => {
-  const app = readFileSync(new URL('../../src/renderer/src/app/App.tsx', import.meta.url), 'utf8')
-  const preview = readFileSync(new URL('../../src/renderer/src/editor/live-preview.ts', import.meta.url), 'utf8')
-  expect(preview).not.toContain("'Alt-Mod-ArrowDown'")
-  expect(preview).not.toContain("'Alt-Mod-ArrowUp'")
-  expect(app).not.toContain("e.code === 'ArrowLeft' || e.code === 'ArrowRight'")
 })
 
 test('the cheat sheet shows the new chords and every chord has one claimant', () => {

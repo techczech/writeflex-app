@@ -703,44 +703,19 @@ export class Workspace {
   /** The Files tree's Markdown and folders, in the same order, from one walk. A scoped
    *  walk starts at a visible, listed folder and returns workspace-relative paths. */
   async listFilesAndFolders(dir = ''): Promise<{ files: MarkdownFile[]; folders: string[] }> {
-    const files: MarkdownFile[] = []
     const folders: string[] = []
     let base = this.root
     if (dir !== '') {
-      if (!this.isVisiblePath(dir + '/file.md')) return { files, folders }
+      if (!this.isVisiblePath(dir + '/file.md')) return { files: [], folders }
       for (const segment of dir.split('/')) {
         // Match the listing's actual spelling, and never descend through a link.
         const entry = (await readdir(base, { withFileTypes: true })).find((entry) => entry.name === segment)
-        if (!entry?.isDirectory()) return { files, folders }
+        if (!entry?.isDirectory()) return { files: [], folders }
         base = join(base, entry.name)
       }
     }
 
-    const walk = async (directory: string): Promise<void> => {
-      const entries = await readdir(directory, { withFileTypes: true })
-      const pending: string[] = []
-      const settle = async (): Promise<void> => {
-        const batch = await Promise.all(pending.splice(0).map((name) => this.#listedMarkdownFile(directory, name)))
-        for (const file of batch) if (file) files.push(file)
-      }
-      for (const entry of entries) {
-        if (entry.isDirectory()) {
-          const child = join(directory, entry.name)
-          const path = this.relative(child)
-          if (!this.isVisiblePath(`${path}/file.md`)) continue
-          if (pending.length) await settle()
-          folders.push(path)
-          await walk(child)
-        } else if (entry.isFile() && MARKDOWN_EXTENSION.test(entry.name)) {
-          pending.push(entry.name)
-          if (pending.length === LISTING_STAT_CONCURRENCY) await settle()
-        }
-      }
-      if (pending.length) await settle()
-    }
-
-    await walk(base)
-    return { files: files.sort((a, b) => a.path.localeCompare(b.path)), folders: folders.sort((a, b) => a.localeCompare(b)) }
+    return { files: await this.#walk(base, true, folders), folders: folders.sort((a, b) => a.localeCompare(b)) }
   }
 
   /**
@@ -789,21 +764,34 @@ export class Workspace {
     return out.sort((a, b) => a.localeCompare(b))
   }
 
-  async #walk(base: string, recursive = true): Promise<MarkdownFile[]> {
-    const entries = await readdir(base, { withFileTypes: true })
+  /** The one Markdown walk behind every listing: folders in turn, at most LISTING_STAT_CONCURRENCY
+   *  `stat` calls in flight, never a read. Visible folders are added to `folders` (unsorted). */
+  async #walk(base: string, recursive = true, folders: string[] = []): Promise<MarkdownFile[]> {
     const files: MarkdownFile[] = []
-    for (const entry of entries) {
-      if (entry.isDirectory()) {
-        const absolute = join(base, entry.name)
-        if (recursive && this.isVisiblePath(`${this.relative(absolute)}/file.md`)) {
-          files.push(...await this.#walk(absolute))
-        }
-        continue
+    const walk = async (directory: string): Promise<void> => {
+      const entries = await readdir(directory, { withFileTypes: true })
+      const pending: string[] = []
+      const settle = async (): Promise<void> => {
+        const batch = await Promise.all(pending.splice(0).map((name) => this.#listedMarkdownFile(directory, name)))
+        for (const file of batch) if (file) files.push(file)
       }
-      if (!entry.isFile() || !MARKDOWN_EXTENSION.test(entry.name)) continue
-      const file = await this.#listedMarkdownFile(base, entry.name)
-      if (file) files.push(file)
+      for (const entry of entries) {
+        if (entry.isDirectory()) {
+          if (!recursive) continue
+          const child = join(directory, entry.name)
+          const path = this.relative(child)
+          if (!this.isVisiblePath(`${path}/file.md`)) continue
+          if (pending.length) await settle()
+          folders.push(path)
+          await walk(child)
+        } else if (entry.isFile() && MARKDOWN_EXTENSION.test(entry.name)) {
+          pending.push(entry.name)
+          if (pending.length === LISTING_STAT_CONCURRENCY) await settle()
+        }
+      }
+      if (pending.length) await settle()
     }
+    await walk(base)
     return files.sort((a, b) => a.path.localeCompare(b.path))
   }
 

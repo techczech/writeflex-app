@@ -2,7 +2,7 @@
  * Ticket 13 (docs/plans/disk-writes-2026-11/tickets/13-writeflex-ships-its-own-git.md), test 1: a Mac with no Command Line
  * Tools and no Homebrew. `PATH` holds only the system folders and `DEVELOPER_DIR` names a folder that does not exist, so
  * Apple's `/usr/bin` stubs and `xcode-select` could find no developer tools. The two-clone fixture still sends and
- * receives writing with WriteFlex's own Git, and its own gitleaks still blocks a planted secret. Every process the
+ * receives writing with WriteFlex's own Git, and its own gitleaks still holds back a planted secret (ticket 14). Every process the
  * probe starts is one of the bundled tools. On main this stops before the first send: no Git is found, which is what
  * the Command Line Tools screen showed. The probe runs in its own Bun process with that reduced environment.
  */
@@ -41,6 +41,7 @@ const probe = String.raw`
     const blocked = await f.A.send(f.av)
     out.blocked = blocked.reason?.code ?? null
     out.blockedDocument = blocked.reason?.document ?? null
+    out.held = (blocked.held ?? []).map(h => h.path + ':' + h.cause)
     out.remoteUnchanged = tip() === before
     out.secretShown = JSON.stringify(blocked).includes(fake)
   } finally { await f.close() }
@@ -48,7 +49,7 @@ const probe = String.raw`
   process.exit(0)
 `
 
-test.skipIf(process.platform !== 'darwin')('no Command Line Tools and no Homebrew: two clones send and receive with WriteFlex\'s own Git, and its gitleaks blocks a planted secret', async () => {
+test.skipIf(process.platform !== 'darwin')('no Command Line Tools and no Homebrew: two clones send and receive with WriteFlex\'s own Git, and its gitleaks holds back a planted secret', async () => {
   const scratch = await realpath(await mkdtemp(join(tmpdir(), 'wf-no-clt-two-macs-')))
   try {
     const env: Record<string, string> = {
@@ -58,12 +59,13 @@ test.skipIf(process.platform !== 'darwin')('no Command Line Tools and no Homebre
     const child = Bun.spawn([process.execPath, '-e', probe], { cwd: new URL('../..', import.meta.url).pathname, stdout: 'pipe', stderr: 'pipe', env })
     const [out, err, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited])
     if (code !== 0) throw new Error(`Probe failed (${code}): ${err}`)
-    const r = JSON.parse(out.trim().split('\n').pop()!) as { started: string[]; sent: string | null; received: string | null; textOnB: string; blocked: string | null; blockedDocument: string | null; remoteUnchanged: boolean; secretShown: boolean }
+    const r = JSON.parse(out.trim().split('\n').pop()!) as { started: string[]; sent: string | null; received: string | null; textOnB: string; blocked: string | null; blockedDocument: string | null; held: string[]; remoteUnchanged: boolean; secretShown: boolean }
     expect(r.sent).toBeNull()
     expect(r.received).toBeNull()
     expect(r.textOnB).toBe('Written on Mac A, which has no developer tools.\n')
-    expect(r.blocked).toBe('secret-found')
-    expect(r.blockedDocument).toBe('secret.md')
+    expect(r.blocked).toBeNull()
+    expect(r.blockedDocument).toBeNull()
+    expect(r.held).toEqual(['secret.md:secret'])
     expect(r.remoteUnchanged).toBe(true)
     expect(r.secretShown).toBe(false)
     // Only the bundled tools ran: never a /usr/bin stub, xcode-select, Homebrew, or a Git looked up on PATH.
