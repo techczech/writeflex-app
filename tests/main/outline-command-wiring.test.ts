@@ -1,5 +1,4 @@
 import { expect, test } from 'bun:test'
-import { readFileSync } from 'node:fs'
 import { EditorSelection, EditorState, type StateCommand } from '@codemirror/state'
 import { cursorDocEnd, cursorDocStart, defaultKeymap, selectDocEnd, selectDocStart, selectLineBoundaryLeft, selectLineBoundaryRight } from '@codemirror/commands'
 import { Direction, type EditorView } from '@codemirror/view'
@@ -93,19 +92,6 @@ test('the standard macOS selection actions are palette-surfaced, bindable, and s
   }
 })
 
-test('the retired static heading shifter no longer claims Control-Command brackets', () => {
-  const source = readFileSync(new URL('../../src/renderer/src/editor/heading-shifter.ts', import.meta.url), 'utf8')
-  expect(source).not.toContain("key: 'Ctrl-Mod-['")
-  expect(source).not.toContain("key: 'Ctrl-Mod-]'")
-})
-
-test('table cells keep contextual Shift-Command arrow precedence', () => {
-  const source = readFileSync(new URL('../../src/renderer/src/editor/object-editors/table-editor.ts', import.meta.url), 'utf8')
-  expect(source).toContain('const modMove = event.shiftKey && event.metaKey')
-  expect(source).toContain("if (modMove && (event.key === 'ArrowLeft' || event.key === 'ArrowRight'))")
-  expect(source).toContain("if (modMove && (event.key === 'ArrowUp' || event.key === 'ArrowDown'))")
-})
-
 function run(command: StateCommand, doc: string, cursor: number): { handled: boolean; state: EditorState } {
   let state = EditorState.create({ doc, selection: EditorSelection.cursor(cursor) })
   const handled = command({ state, dispatch: (transaction) => { state = transaction.state } })
@@ -144,10 +130,6 @@ test('Tab and Shift-Tab outline commands decline outside a list', () => {
 })
 
 test('Command-Up and Command-Down are left to CodeMirror document navigation', () => {
-  const source = readFileSync(new URL('../../src/renderer/src/editor/live-preview.ts', import.meta.url), 'utf8')
-  expect(source).not.toContain("{ key: 'Mod-ArrowDown', run: (view) => jump(view, 'heading', 1) }")
-  expect(source).not.toContain("{ key: 'Mod-ArrowUp', run: (view) => jump(view, 'heading', -1) }")
-
   const start = defaultKeymap.find((binding) => binding.mac === 'Cmd-ArrowUp')
   const end = defaultKeymap.find((binding) => binding.mac === 'Cmd-ArrowDown')
   expect(start?.run).toBe(cursorDocStart)

@@ -55,7 +55,8 @@ async function prepare(): Promise<Fixture> {
 /** One template per importing test file, removed after the file's tests. */
 export function combinedVaultForFile() {
   let pending: Promise<Fixture> | undefined
-  afterAll(async () => { await (await pending?.catch(() => undefined))?.close() })
+  // Removing a template with large-file baselines can outlast Bun's 5 s hook limit on a loaded Mac.
+  afterAll(async () => { await (await pending?.catch(() => undefined))?.close() }, 60_000)
   return async () => {
     const template = await (pending ??= prepare())
     const f = await fixture(false, true, template.base)

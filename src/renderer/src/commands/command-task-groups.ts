@@ -463,6 +463,11 @@ export const commandTaskGroups: Readonly<Record<string, readonly [TaskGroup, str
   'readingRoom.highlights': ['Collect and plan', 'Reading Room'],
   'readingRoom.syncHighlights': ['Collect and plan', 'Reading Room'],
   'readingRoom.searchShelf': ['Collect and plan', 'Reading Room'],
+  'readingRoom.startHighlighting': ['Collect and plan', 'Reading Room'],
+  'readingRoom.chooseHighlightColour': ['Collect and plan', 'Reading Room'],
+  'readingRoom.captureArea': ['Collect and plan', 'Reading Room'],
+  'readingRoom.dropBookmark': ['Collect and plan', 'Reading Room'],
+  'readingRoom.goToBookmark': ['Collect and plan', 'Reading Room'],
   'citation.insertReference': ['Collect and plan', 'Sources'],
   'insert.reference': ['Collect and plan', 'Sources'],
   // 8 Work with the agent

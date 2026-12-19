@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
-import { gitState, routeOf, gitTone, busyHeading, busySentence, offlineSentence, pendingUnknownSentence, nothingWaiting, historyHeading, historyLabel, historySentence, heldCount, heldSummary, heldRowStatus, largeCheckAnnouncement, heldSentence, largeCheckSentence, leftAtQuitSentence, activitySentence, activityDetail, activityTime, noRecordBeforeSentence, activityGapSentence, stopSentences, stopSentence, shortReason, documents, unsentNames, shortPath, type GitView, type GitSyncAction } from '../../../shared/git-sync-view'
+import { gitState, routeOf, gitTone, busyHeading, busySentence, offlineSentence, pendingUnknownSentence, nothingWaiting, historyHeading, historyLabel, historySentence, heldCount, heldSummary, heldRowStatus, flaggedHeld, largeHeld, flaggedSentence, heldHistoryNote, heldStaySentence, largeCheckAnnouncement, heldSentence, largeCheckSentence, leftAtQuitSentence, activitySentence, activityDetail, activityTime, noRecordBeforeSentence, activityGapSentence, stopSentences, stopSentence, shortReason, documents, unsentNames, shortPath, type GitView, type GitSyncAction } from '../../../shared/git-sync-view'
 import { calendarTime } from '../components/relative-time'
 import type { ReactNode } from 'react'
 import { presentProtection, turnOnCaution } from '../../../shared/remote-protection'
@@ -102,7 +102,7 @@ export function GitMark({ controller, onOpen }: { controller: GitController; onO
     : v.busy ? 'Updating…'
     : state === 3 ? r.pending.length + ' to send' : 'Up to date'
   const detail = state === 4 ? 'Sync stopped: ' + (v.toolFault ?? stopSentence(r.reason!))
-    : state === 6 ? heldSummary(r.held!.length, r.reason?.code === 'network-unavailable')
+    : state === 6 ? heldSummary(largeHeld(r.held).length, r.reason?.code === 'network-unavailable', flaggedHeld(r.held).length)
     : state === 7 || state === 8 || state === 9 ? label
     : v.leftAtQuit ? leftAtQuitSentence[v.leftAtQuit]
     : state === 2 ? documents(r.incoming.length) + ' updated from ' + source(r.lastReceived?.from) : label
@@ -164,7 +164,7 @@ export function GitPanel({ controller, open, modifiedAt = {} }: { controller: Gi
   const waiting = r.pending.length > 0 || r.internalPending.length > 0
   const offline = r.reason?.code === 'network-unavailable'
   const historyOnly = !r.pendingUnknown && r.pending.length === 0 && r.internalPending.length > 0
-  const held = r.held ?? []
+  const held = largeHeld(r.held), flagged = flaggedHeld(r.held), heldNote = heldHistoryNote(r.heldHistory, flagged.length)
   const checks = new Map(r.largeChecks?.map(check => [check.path, check]))
   const cleared = r.largeChecks?.filter(check => check.state === 'unchanged' && !held.some(file => file.path === check.path)) ?? []
   const holdRows = [
@@ -174,7 +174,7 @@ export function GitPanel({ controller, open, modifiedAt = {} }: { controller: Gi
   const lastSent = r.lastSentAt === undefined ? '' : 'Last sent ' + age(r.lastSentAt) + '.'
   const destinationName = localRemote ? shortPath(localRemote) : location ? location.host + ' repository ' + location.repository : 'the connected repository'
   return <section className="sync-panel git-panel" aria-label="Vault sync" aria-busy={v.busy}>
-    <div role="status" aria-live="polite" className="sync-announcement">{state === 4 ? 'Sync has stopped' : state === 5 ? needs(r.pairs.length) : state === 3 ? `${documents(r.pending.length)} waiting to be sent` : state === 6 ? heldSummary(held.length, offline) : state === 7 ? 'Offline' : state === 8 ? busyHeading : state === 9 ? historyLabel : state === 2 ? `${documents(r.incoming.length)} updated from ${source(r.lastReceived?.from)}` : 'Up to date'}</div>
+    <div role="status" aria-live="polite" className="sync-announcement">{state === 4 ? 'Sync has stopped' : state === 5 ? needs(r.pairs.length) : state === 3 ? `${documents(r.pending.length)} waiting to be sent` : state === 6 ? heldSummary(held.length, offline, flagged.length) : state === 7 ? 'Offline' : state === 8 ? busyHeading : state === 9 ? historyLabel : state === 2 ? `${documents(r.incoming.length)} updated from ${source(r.lastReceived?.from)}` : 'Up to date'}</div>
     {state === 1 && <section className="git-state"><Heading tone="green">Up to date</Heading><p title={localRemote}>Everything here is also in {destinationName}.{lastSent && ' ' + lastSent}</p><Rows rows={[
       ['This Mac:', r.computerName], ['Last change from elsewhere:', r.lastReceived ? `${source(r.lastReceived.from)}, ${age(r.lastReceived.at)}` : 'None yet'],
     ]} />{button('Sync now', 'fetch', false)}</section>}
@@ -184,6 +184,14 @@ export function GitPanel({ controller, open, modifiedAt = {} }: { controller: Gi
     {!!r.pairs.length && <section className="git-state"><Heading tone="amber">{needs(r.pairs.length)}</Heading>{r.pairs.map((pair, i) => <KeptPair key={pair.id} pair={pair} first={i === 0} open={open} dismiss={() => void call('done', pair.id)} />)}{offline && <p>Offline. {offlineSentence}</p>}{state === 5 && !r.reason && !r.pendingUnknown && !waiting && !r.held?.length && <p>Everything else is up to date.</p>}</section>}
     {historyOnly && <section className="git-state"><Heading tone="blue">{historyHeading}</Heading><p>{historySentence}</p>{r.reason?.code === 'network-unavailable' && state !== 4 && <p>Will send when you are back online.</p>}{button('Send now', 'send', false)}</section>}
     {r.pending.length > 0 && state !== 8 && <section className="git-state"><Heading tone="blue">{documents(r.pending.length)} waiting to be sent</Heading><p>WriteFlex sends {v.wait} minute{v.wait === 1 ? '' : 's'} after you stop typing, and when you quit.</p>{r.reason?.code === 'network-unavailable' && state !== 4 && <p>Will send when you are back online.</p>}<Rows rows={r.pending.map(d => [d.path, edited(d.path)])} />{button('Send now', 'send')}</section>}
+    {flagged.length > 0 && <section className="git-state">
+      <Heading tone="amber">{heldCount(0, flagged.length)}</Heading>
+      <p>{flaggedSentence(flagged, !r.reason)}</p>
+      <dl className="sync-list git-rows git-held-rows">{flagged.map(file => <div className="trow" key={file.path} title={heldSentence(file, !r.reason)}>
+        <dt><strong>{fileName(file.path)}</strong><small>{folder(file.path) || fileName(v.root)}</small></dt><dd>{heldRowStatus(file.state, file.cause, file.kind)}</dd>
+      </div>)}</dl>
+      {heldNote && <p className="git-held-note"><small>{heldNote}</small></p>}
+    </section>}
     {holdRows.length > 0 && <section className="git-state">
       <Heading tone="amber">{heldCount(held.length)}</Heading>
       <p>{offline ? 'Offline. ' + offlineSentence : 'WriteFlex leaves large files alone and sends the rest of your writing as usual.'}</p>
@@ -206,7 +214,7 @@ export function GitPanel({ controller, open, modifiedAt = {} }: { controller: Gi
         <Heading id={turnOffHeading} tone="amber">Turn sync off?</Heading>
         {r.pending.length > 0 && <p>{documents(r.pending.length)} {r.pending.length === 1 ? 'has' : 'have'} not been sent: <strong>{unsentNames(r.pending.map(d => d.path))}</strong>. If sync is turned off now {r.pending.length === 1 ? 'it stays' : 'they stay'} on this Mac only.</p>}
         {r.internalPending.length > 0 && <p>Version history has not been sent.</p>}
-        {held.length > 0 && <p>{held.length} {held.length === 1 ? 'large file is held back and stays' : 'large files are held back and stay'} on this Mac.</p>}
+        {(held.length > 0 || flagged.length > 0) && <p>{heldStaySentence(held.length, flagged.length)}</p>}
         {turnOffProblem ? <p role="alert">{turnOffProblem}</p> : r.pendingUnknown && <p>{pendingUnknownSentence}</p>}
         <div className="git-actions">
           <button ref={sendThenOff} className="btn primary" disabled={turningOff} onClick={() => void finishTurnOff('send-and-disable')}>Send, then turn off</button>

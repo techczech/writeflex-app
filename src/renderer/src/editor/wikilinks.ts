@@ -1,4 +1,4 @@
-import { Prec, StateEffect, StateField, type EditorState, type Extension } from '@codemirror/state'
+import { Prec, StateEffect, StateField, type ChangeSet, type EditorState, type Extension, type Range, type Text } from '@codemirror/state'
 import { Decoration, EditorView, keymap, type DecorationSet } from '@codemirror/view'
 
 export type WikilinkResolution = { target: string; display: string; to: string | null; ambiguous?: string[] }
@@ -50,8 +50,8 @@ export function wikilinkRanges(doc: string, resolutions: WikilinkResolution[]): 
   })
 }
 
-function decorations(doc: string, resolutions: WikilinkResolution[]): DecorationSet {
-  return Decoration.set(wikilinkRanges(doc, resolutions).map((link) => Decoration.mark({
+function linkMark(link: WikilinkRange): Range<Decoration> {
+  return Decoration.mark({
     class: `cm-wikilink ${link.dead ? 'dead' : 'live'}${link.invalid ? ' invalid' : ''}${link.ambiguous ? ' ambiguous' : ''}`,
     attributes: {
       'data-wikilink-target': link.target,
@@ -65,27 +65,73 @@ function decorations(doc: string, resolutions: WikilinkResolution[]): Decoration
             ? `${link.display} — opens ${link.path}; ${link.ambiguous.length} matches`
             : `${link.display} — open Piece`,
     },
-  }).range(link.from, link.to)), true)
+  }).range(link.from, link.to)
+}
+
+/**
+ * A link never crosses a line break (WIKILINK excludes `\n`), so the document can be scanned a line at a
+ * time without copying it whole; positions are shifted back to document offsets.
+ */
+function linesRanges(doc: Text, fromLine: number, toLine: number, resolutions: WikilinkResolution[]): WikilinkRange[] {
+  const ranges: WikilinkRange[] = []
+  for (let number = fromLine; number <= toLine; number++) {
+    const line = doc.line(number)
+    if (!line.text.includes('[[')) continue
+    for (const link of wikilinkRanges(line.text, resolutions)) ranges.push({ ...link, from: link.from + line.from, to: link.to + line.from })
+  }
+  return ranges
+}
+
+/** Every link mark in the document; equal to scanning `doc.toString()` with `wikilinkRanges`. */
+export function wikilinkDecorations(doc: Text, resolutions: WikilinkResolution[]): DecorationSet {
+  return Decoration.set(linesRanges(doc, 1, doc.lines, resolutions).map(linkMark), true)
+}
+
+/** Carries the marks through an edit and rescans only the lines the edit touched. */
+function updateDecorations(old: DecorationSet, changes: ChangeSet, doc: Text, resolutions: WikilinkResolution[]): DecorationSet {
+  const spans: { from: number; to: number }[] = []
+  changes.iterChangedRanges((_fromA, _toA, fromB, toB) => {
+    const from = doc.lineAt(fromB).number
+    const to = doc.lineAt(toB).number
+    const last = spans.at(-1)
+    if (last && from <= last.to + 1) last.to = Math.max(last.to, to)
+    else spans.push({ from, to })
+  })
+  let next = old.map(changes)
+  for (const span of spans) {
+    const start = doc.line(span.from).from
+    const end = doc.line(span.to).to
+    next = next.update({
+      filterFrom: start,
+      filterTo: end,
+      filter: (from, to) => to < start || from > end,
+      add: linesRanges(doc, span.from, span.to, resolutions).map(linkMark),
+      sort: true,
+    })
+  }
+  return next
 }
 
 type WikilinkField = { resolutions: WikilinkResolution[]; decorations: DecorationSet }
 
 export const wikilinkField = StateField.define<WikilinkField>({
   create(state) {
-    return { resolutions: [], decorations: decorations(state.doc.toString(), []) }
+    return { resolutions: [], decorations: wikilinkDecorations(state.doc, []) }
   },
   update(value, transaction) {
     let resolutions = value.resolutions
     for (const effect of transaction.effects) if (effect.is(setWikilinkResolutions)) resolutions = effect.value
-    return transaction.docChanged || resolutions !== value.resolutions
-      ? { resolutions, decorations: decorations(transaction.state.doc.toString(), resolutions) }
-      : value
+    if (resolutions !== value.resolutions) return { resolutions, decorations: wikilinkDecorations(transaction.state.doc, resolutions) }
+    if (!transaction.docChanged) return value
+    return { resolutions, decorations: updateDecorations(value.decorations, transaction.changes, transaction.state.doc, resolutions) }
   },
   provide: (field) => EditorView.decorations.from(field, (value) => value.decorations),
 })
 
-export function wikilinkAt(doc: string, position: number, resolutions: WikilinkResolution[]): WikilinkRange | null {
-  return wikilinkRanges(doc, resolutions).find((link) => position >= link.from && position <= link.to) ?? null
+/** The link at a position, read from that position's line only (a link never crosses a line break). */
+export function wikilinkAt(doc: Text, position: number, resolutions: WikilinkResolution[]): WikilinkRange | null {
+  const line = doc.lineAt(position)
+  return linesRanges(doc, line.number, line.number, resolutions).find((link) => position >= link.from && position <= link.to) ?? null
 }
 
 /** Derive human-facing Stub fields from an Idea Link, never from its filename syntax. */
@@ -101,13 +147,13 @@ export function materialiseSeed(doc: string, link: WikilinkRange): MaterialiseSe
 export function canMaterialiseAtCaret(state: EditorState): boolean {
   const field = state.field(wikilinkField, false)
   if (!field) return false
-  const link = wikilinkAt(state.doc.toString(), state.selection.main.head, field.resolutions)
+  const link = wikilinkAt(state.doc, state.selection.main.head, field.resolutions)
   return link !== null && link.dead
 }
 
 export function activateWikilinkAtCursor(view: EditorView, onActivate: (link: WikilinkRange) => void): boolean {
   const field = view.state.field(wikilinkField)
-  const link = wikilinkAt(view.state.doc.toString(), view.state.selection.main.head, field.resolutions)
+  const link = wikilinkAt(view.state.doc, view.state.selection.main.head, field.resolutions)
   if (!link) return false
   onActivate(link)
   return true
@@ -125,7 +171,7 @@ export function wikilinks(onActivate: (link: WikilinkRange) => void): Extension 
         if (!element) return false
         const position = view.posAtDOM(element)
         const field = view.state.field(wikilinkField)
-        const link = wikilinkAt(view.state.doc.toString(), position, field.resolutions)
+        const link = wikilinkAt(view.state.doc, position, field.resolutions)
         if (!link) return false
         event.preventDefault()
         onActivate(link)

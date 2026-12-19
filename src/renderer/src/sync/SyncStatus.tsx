@@ -1,4 +1,4 @@
-import { busyHeading, gitState, gitTone, historyLabel, type GitView } from '../../../shared/git-sync-view'
+import { busyHeading, gitState, gitTone, heldLabel, historyLabel, type GitView } from '../../../shared/git-sync-view'
 import { presentProtection } from '../../../shared/remote-protection'
 import { useEffect, useRef, useState } from 'react'
 import { ChevronDown, Info, RefreshCw } from 'lucide-react'
@@ -109,7 +109,7 @@ export function SyncTabStatus({ controller, selected, onOpen, gitView }: { contr
   const state = gitView?.result.enabled ? gitState(gitView) : null
   const shield = !state && gitView?.gitFolder ? presentProtection(gitView.protection, { enabled: false, state: null }, Date.now(), gitView.protection?.tool ?? gitView.backupTool) : null
   const p = shield ? { label: shield.label, tone: shield.tone } : state ? {
-    label: state === 4 ? 'Sync has stopped' : state === 5 ? 'Documents need you' : state === 6 ? 'Large files held back'
+    label: state === 4 ? 'Sync has stopped' : state === 5 ? 'Documents need you' : state === 6 ? heldLabel(gitView?.result.held)
       : state === 7 ? 'Offline' : state === 8 ? busyHeading : state === 9 ? historyLabel
       : state === 3 ? 'Waiting to be sent' : state === 2 ? 'Documents updated' : 'Up to date',
     tone: gitTone(state, gitView?.busy ?? false),

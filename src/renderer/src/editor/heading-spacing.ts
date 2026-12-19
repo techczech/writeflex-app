@@ -145,7 +145,7 @@ function runAround(state: EditorState, pos: number): Run {
 }
 
 /** Where the leading frontmatter ends (0 for none), reading only the lines up to its closing fence. */
-function metadataEndOf({ doc }: EditorState): number {
+export function metadataEndOf({ doc }: EditorState): number {
   if (!FRONTMATTER_FENCE.test(doc.line(1).text.replace(/^\uFEFF/, ''))) return 0
   for (let number = 2; number <= doc.lines; number++) {
     if (!FRONTMATTER_FENCE.test(doc.line(number).text.replace(/\r$/, ''))) continue

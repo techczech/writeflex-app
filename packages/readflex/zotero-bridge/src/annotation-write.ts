@@ -32,16 +32,23 @@
  * - `dateAdded`, `dateModified` and `clientDateModified` are UTC `YYYY-MM-DD HH:MM:SS` at
  *   second granularity (`Zotero.DB.transactionDateTime`).
  */
+import { createHash } from "node:crypto";
 import {
+  closeSync,
+  constants,
   copyFileSync,
   existsSync,
+  fstatSync,
+  fsyncSync,
   mkdirSync,
+  openSync,
+  readSync,
   readdirSync,
   rmSync,
   statSync,
 } from "node:fs";
 import { execFile } from "node:child_process";
-import { basename, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import {
   assertNotInZoteroDataDirectory,
   assertZoteroAnnotationWriteTarget,
@@ -501,7 +508,18 @@ export interface NewZoteroAnnotation {
    */
   key?: string | null;
   authorName?: string | null;
+  /**
+   * The annotation as its create was first queued. When a retry finds this key already written by
+   * ReadFlex (it stopped before confirming), only what differs from this is applied, so changes made
+   * in Zotero since are kept. Without it, a found earlier write is left as it is.
+   */
+  queuedAs?: QueuedZoteroAnnotation;
 }
+
+export type QueuedZoteroAnnotation = Pick<
+  NewZoteroAnnotation,
+  "authorName" | "color" | "comment" | "pageLabel" | "sortIndex" | "tags" | "text" | "type"
+>;
 
 export interface WrittenZoteroAnnotation {
   /** The key in the database, which may not be the key that was asked for. */
@@ -547,6 +565,29 @@ interface LibraryRow {
   editable: number;
 }
 
+function annotationDatabaseStamp(databasePath: string): { identity: string; revision: string } | null {
+  try {
+    const entry = statSync(databasePath, { bigint: true });
+    if (!entry.isFile()) return null;
+    return {
+      identity: `${entry.dev}:${entry.ino}`,
+      revision: `${entry.dev}:${entry.ino}:${entry.size}:${entry.mtimeNs}:${entry.ctimeNs}`,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function unreadableAnnotationDatabase(details: string[]): ZoteroAnnotationWriteRefusal {
+  return {
+    code: "schema-unreadable",
+    details,
+    kind: "refused",
+    reason: "ReadFlex could not read your Zotero library's schema version, so it is not writing to it. The highlight is waiting.",
+    signals: [],
+  };
+}
+
 function readStructuralSchemaVersions(
   databaseDriver: SqliteDriver,
   databasePath: string,
@@ -578,12 +619,37 @@ function readStructuralSchemaVersions(
   }
 }
 
+function backupDigest(path: string): string {
+  const descriptor = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    if (!fstatSync(descriptor).isFile()) throw new Error("Expected a regular Zotero backup file.");
+    const hash = createHash("sha256");
+    const chunk = Buffer.allocUnsafe(64 * 1024);
+    for (;;) {
+      const count = readSync(descriptor, chunk, 0, chunk.length, null);
+      if (count === 0) return hash.digest("hex");
+      hash.update(chunk.subarray(0, count));
+    }
+  } finally {
+    closeSync(descriptor);
+  }
+}
+
+function syncBackupPath(path: string): void {
+  const descriptor = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    fsyncSync(descriptor);
+  } finally {
+    closeSync(descriptor);
+  }
+}
+
 /**
  * The pre-write copy (ADR-0031, decision 3). ~35 MB, so the cost is nothing and it turns recovery
  * from "re-sync from online" into "put back the copy from seconds ago" — local, instant, no network.
  *
- * The copy is named after the source's modification time, so a second write in the same session
- * reuses the existing copy rather than overwriting the only pre-write state with post-write state.
+ * Keep the historical name for an unambiguous modification time. When a library
+ * was restored or the clock did not distinguish two writes, reuse only matching bytes.
  */
 export function copyZoteroDatabaseBeforeWriting(
   databasePath: string,
@@ -592,11 +658,29 @@ export function copyZoteroDatabaseBeforeWriting(
 ): string {
   // The destination is ReadFlex's own, so the GENERAL guard applies to it with no exception.
   assertNotInZoteroDataDirectory(backupDirectory);
-  mkdirSync(backupDirectory, { recursive: true });
-  const backupName = `zotero-before-${Math.floor(statSync(databasePath).mtimeMs)}.sqlite`;
-  const backupPath = join(backupDirectory, backupName);
-  if (!existsSync(backupPath)) {
-    copyFileSync(databasePath, backupPath);
+  const directory = resolve(backupDirectory);
+  const firstCreatedDirectory = mkdirSync(directory, { recursive: true });
+  const stem = `zotero-before-${Math.floor(statSync(databasePath).mtimeMs)}`;
+  let backupName = `${stem}.sqlite`;
+  let backupPath = join(backupDirectory, backupName);
+  if (existsSync(backupPath)) {
+    const digest = backupDigest(databasePath);
+    if (backupDigest(backupPath) !== digest) {
+      backupName = `${stem}-${digest}.sqlite`;
+      backupPath = join(backupDirectory, backupName);
+      if (!existsSync(backupPath)) copyFileSync(databasePath, backupPath, constants.COPYFILE_EXCL);
+      if (backupDigest(backupPath) !== digest) throw new Error("The pre-write Zotero copy did not match the library.");
+    }
+  } else {
+    copyFileSync(databasePath, backupPath, constants.COPYFILE_EXCL);
+  }
+  // The new copy and the names that reach it must be durable before any
+  // historical copy is pruned or the live database can be opened for writing.
+  syncBackupPath(backupPath);
+  const lastDirectory = firstCreatedDirectory ? dirname(resolve(firstCreatedDirectory)) : directory;
+  for (let parent = directory; ; parent = dirname(parent)) {
+    syncBackupPath(parent);
+    if (parent === lastDirectory) break;
   }
   pruneBackups(backupDirectory, keep, backupName);
   return backupPath;
@@ -607,11 +691,10 @@ function pruneBackups(backupDirectory: string, keep: number, currentBackup: stri
     return;
   }
   const backups = readdirSync(backupDirectory)
-    .filter((name) => name !== currentBackup && /^zotero-before-\d+\.sqlite$/.test(name))
-    .map((name) => ({
-      name,
-      stamp: Number(name.replace(/\D/g, "")),
-    }))
+    .flatMap((name) => {
+      const stamp = /^zotero-before-(\d+)(?:-[0-9a-f]{64})?\.sqlite$/.exec(name)?.[1];
+      return name === currentBackup || stamp === undefined ? [] : [{ name, stamp: Number(stamp) }];
+    })
     .sort((left, right) => right.stamp - left.stamp);
   // A restored library can have an older mtime than any historical backup.
   for (const stale of backups.slice(keep - 1)) {
@@ -670,19 +753,16 @@ export async function openZoteroAnnotationWriteSession(
     };
   }
 
+  const selected = annotationDatabaseStamp(databasePath);
+  const changed = () => unreadableAnnotationDatabase(["The Zotero library changed while preparing the recovery copy."]);
+  if (!selected) return changed();
+
   const pin = options.schemaPin ?? ZOTERO_STRUCTURAL_SCHEMA_PIN;
   let schema: ZoteroStructuralSchemaVersions;
   try {
     schema = readStructuralSchemaVersions(databaseDriver, databasePath);
   } catch (error) {
-    return {
-      code: "schema-unreadable",
-      details: [error instanceof Error ? error.message : String(error)],
-      kind: "refused",
-      reason:
-        "ReadFlex could not read your Zotero library's schema version, so it is not writing to it. The highlight is waiting.",
-      signals: [],
-    };
+    return unreadableAnnotationDatabase([error instanceof Error ? error.message : String(error)]);
   }
   const drift = (["userdata", "system"] as const).filter(
     (name) => schema[name] !== pin[name],
@@ -702,13 +782,19 @@ export async function openZoteroAnnotationWriteSession(
     };
   }
 
+  if (annotationDatabaseStamp(databasePath)?.revision !== selected.revision) return changed();
   const backupPath = copyZoteroDatabaseBeforeWriting(
     databasePath,
     options.backupDirectory,
     options.keepBackups ?? 3,
   );
 
-  const database = databaseDriver.open(databasePath);
+  if (annotationDatabaseStamp(databasePath)?.revision !== selected.revision) return changed();
+  const database = databaseDriver.open(databasePath, { create: false });
+  if (annotationDatabaseStamp(databasePath)?.revision !== selected.revision) {
+    database.close();
+    return changed();
+  }
   try {
     // No waiting: a lock we cannot take instantly means someone else has the library, and the
     // honest answer is to refuse rather than to block the reader's save behind a timeout.
@@ -734,6 +820,12 @@ export async function openZoteroAnnotationWriteSession(
   const now = options.now ?? (() => new Date());
   const random = options.random ?? Math.random;
 
+  const requireCurrentLibrary = () => {
+    if (annotationDatabaseStamp(databasePath)?.identity !== selected.identity) {
+      throw new Error("The Zotero library changed while this write session was open.");
+    }
+  };
+
   return {
     backupPath,
     close() {
@@ -741,12 +833,15 @@ export async function openZoteroAnnotationWriteSession(
     },
     databasePath,
     insert(annotation) {
+      requireCurrentLibrary();
       return insertZoteroAnnotation(database, annotation, { now, random });
     },
     insertMany(annotations) {
+      requireCurrentLibrary();
       return insertZoteroAnnotationsAtomically(database, annotations, { now, random });
     },
     setImageQuotation(input) {
+      requireCurrentLibrary();
       return setZoteroImageQuotation(database, input, now);
     },
     kind: "open",
@@ -941,6 +1036,81 @@ function tagId(
   return Number(inserted.lastInsertRowid);
 }
 
+/**
+ * Apply to ReadFlex's own earlier, unconfirmed write only what ReadFlex changed after queuing the
+ * create: the columns where this write differs from `queuedAs`, the tags it added and the tags it
+ * removed. Everything else, including changes made in Zotero since and tags ReadFlex did not write,
+ * is left alone; an existing tag keeps its type. Zotero's local sync bookkeeping is updated as
+ * `setZoteroImageQuotation` does, so Zotero uploads a change on its next sync.
+ */
+function updateEarlierWrite(
+  database: SqliteDatabase,
+  itemId: number,
+  annotation: NewZoteroAnnotation,
+  now: () => Date,
+): void {
+  const base = annotation.queuedAs;
+  if (!base) return;
+  const columns = (value: QueuedZoteroAnnotation) => ({
+    authorName: value.authorName || null,
+    color: value.color || ZOTERO_DEFAULT_ANNOTATION_COLOUR,
+    comment: value.comment || null,
+    pageLabel: value.pageLabel || null,
+    sortIndex: value.sortIndex,
+    text: value.text || null,
+    type: annotationTypeId(value.type),
+  });
+  const wanted = columns(annotation);
+  const was = columns(base);
+  const changed = (Object.keys(wanted) as Array<keyof typeof wanted>)
+    .filter((name) => wanted[name] !== was[name]);
+  const tagSet = (tags: readonly string[] | undefined) =>
+    new Set((tags ?? []).map((tag) => tag.trim()).filter(Boolean));
+  const wantedTags = tagSet(annotation.tags);
+  const baseTags = tagSet(base.tags);
+  const added = [...wantedTags].filter((tag) => !baseTags.has(tag));
+  const removed = [...baseTags].filter((tag) => !wantedTags.has(tag));
+  if (changed.length === 0 && added.length === 0 && removed.length === 0) return;
+
+  if (changed.length > 0) {
+    const assignments = changed.map((name) => `${name} = ?`);
+    const values: Array<string | number | null> = changed.map((name) => wanted[name]);
+    if (changed.includes("text")) {
+      assignments.push("textNormalized = ?");
+      values.push(normaliseForZoteroSearchStorage(wanted.text));
+    }
+    if (changed.includes("comment")) {
+      assignments.push("commentNormalized = ?");
+      values.push(normaliseForZoteroSearchStorage(wanted.comment));
+    }
+    database
+      .prepare(`UPDATE itemAnnotations SET ${assignments.join(", ")} WHERE itemID = ?`)
+      .run(...values, itemId);
+  }
+  for (const name of added) {
+    database
+      .prepare("INSERT OR IGNORE INTO itemTags (itemID, tagID, type) VALUES (?, ?, 0)")
+      .run(itemId, tagId(database, name));
+  }
+  for (const name of removed) {
+    database
+      .prepare("DELETE FROM itemTags WHERE itemID = ? AND tagID IN (SELECT tagID FROM tags WHERE name = ?)")
+      .run(itemId, name);
+  }
+  const timestamp = zoteroSqlDateTime(now());
+  database
+    .prepare("UPDATE libraries SET clientVersion = clientVersion + 1 WHERE libraryID = (SELECT libraryID FROM items WHERE itemID = ?)")
+    .run(itemId);
+  database
+    .prepare(
+      `UPDATE items
+       SET dateModified = ?, clientDateModified = ?, synced = 0,
+           clientVersion = (SELECT clientVersion FROM libraries WHERE libraries.libraryID = items.libraryID)
+       WHERE itemID = ?`,
+    )
+    .run(timestamp, timestamp, itemId);
+}
+
 function insertZoteroAnnotationRow(
   database: SqliteDatabase,
   annotation: NewZoteroAnnotation,
@@ -1006,6 +1176,31 @@ function insertZoteroAnnotationRow(
     throw new Error(
       "This Zotero database has no annotation item type, so the highlight was not written.",
     );
+  }
+
+  // A retry after ReadFlex stopped between Zotero's commit and its own confirmation finds its key
+  // taken by the annotation it already wrote. Same key, attachment and position, not in Zotero's
+  // trash: apply only what ReadFlex changed since queuing the create (an edit folded in after the
+  // stop) instead of writing a second copy under a fresh key.
+  if (annotation.key && isValidZoteroObjectKey(annotation.key)) {
+    const earlier = database
+      .prepare(
+        `SELECT item.itemID AS itemId
+         FROM items AS item
+         JOIN itemAnnotations AS existing ON existing.itemID = item.itemID
+         LEFT JOIN deletedItems AS trashed ON trashed.itemID = item.itemID
+         WHERE item.libraryID = ? AND item.key = ?
+           AND existing.parentItemID = ? AND existing.position = ?
+           AND trashed.itemID IS NULL`,
+      )
+      .get(annotation.libraryId, annotation.key, parent.itemId, position) as
+      | { itemId: number }
+      | null
+      | undefined;
+    if (earlier) {
+      updateEarlierWrite(database, earlier.itemId, annotation, helpers.now);
+      return { itemId: earlier.itemId, key: annotation.key, keyReplaced: false };
+    }
   }
 
   const { key, keyReplaced } = freeKey(

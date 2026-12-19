@@ -79,6 +79,41 @@ test('held-file wording uses the actual count and concise instructions', async (
   expect(largeCheckAnnouncement([{ path: 'a.lfs', state: 'changed' }, { path: 'b.lfs', state: 'unchanged' }])).toBe('Checked 2 large files: 1 unchanged, 1 changed.')
 })
 
+test('a document held back for the secret check reads as state 6, with the ticket 14 wording everywhere', async () => {
+  const { heldCount, heldSummary, heldLabel, heldRowStatus, heldSentence, flaggedSentence, heldHistoryNote, heldStaySentence, secretKindPhrase, routeOf } = await import('../../src/shared/git-sync-view')
+  const { secretKind, SECRET_KINDS } = await import('../../src/main/git-vault-sync-flagged')
+  const { presentProtection } = await import('../../src/shared/remote-protection')
+  const v = view(), file = { path: 'notes/secret.md', cause: 'secret' as const, state: 'changed' as const, kind: 'github-token' as const }
+  v.result.held = [file]; v.result.lastSentAt = 500
+  expect(gitState(v)).toBe(6); expect(gitTone(gitState(v), false)).toBe('amber')
+  expect(heldCount(0, 1)).toBe('1 document held back')
+  expect(heldCount(0, 3)).toBe('3 documents held back')
+  expect(heldCount(2, 3)).toBe('3 documents and 2 large files held back')
+  expect(heldSummary(0, false, 1)).toBe('1 document held back. Other writing is sent as usual.')
+  expect(heldLabel([file])).toBe('Documents held back')
+  expect(heldLabel([file, { path: 'big.bin', cause: 'size', state: 'changed' }])).toBe('Files held back')
+  expect(heldLabel([{ path: 'big.bin', cause: 'size', state: 'changed' }])).toBe('Large files held back')
+  expect(heldRowStatus('changed', 'secret', 'github-token')).toBe('looks like a GitHub token')
+  expect(heldRowStatus('changed', 'secret')).toBe('looks like a possible password or key')
+  expect(flaggedSentence([file])).toBe('A possible password or key was found in notes/secret.md. It is not being sent. Other writing is sent as usual. Remove it from the document and it will be sent.')
+  expect(flaggedSentence([file, { ...file, path: 'b.md' }])).toBe('A possible password or key was found in notes/secret.md, b.md. They are not being sent. Other writing is sent as usual. Remove it from these documents and they will be sent.')
+  expect(heldSentence(file)).toBe(flaggedSentence([file]))
+  expect(heldHistoryNote({ folders: [{ folder: '', name: 'Vault' }], removals: 0 }, 1)).toBe('Saved versions in Vault wait with it, so the other Mac never gets a version it cannot open.')
+  expect(heldHistoryNote({ folders: [{ folder: '', name: 'Vault' }, { folder: 'notes', name: 'notes' }], removals: 2 }, 2)).toBe('Saved versions in Vault, notes wait with them, so the other Mac never gets a version it cannot open. 2 removals wait with them too.')
+  expect(heldHistoryNote({ folders: [{ folder: '', name: 'Vault' }], removals: 1 }, 1)).toBe('Saved versions in Vault wait with it, so the other Mac never gets a version it cannot open. 1 removal waits with it too.')
+  expect(heldHistoryNote({ folders: [], removals: 1 }, 1)).toBe('1 removal waits with it.')
+  expect(heldHistoryNote({ folders: [], removals: 3 }, 2)).toBe('3 removals wait with them.')
+  expect(heldStaySentence(0, 1)).toBe('1 document is held back and stays on this Mac.')
+  expect(heldStaySentence(2, 0)).toBe('2 large files are held back and stay on this Mac.')
+  const remote = presentProtection(undefined, routeOf(v), 1000)
+  expect(remote).toMatchObject({ heading: 'Some files held back', tone: 'amber' })
+  expect(remote.routes[0].text).toStartWith('On; 1 document held back, other writing sent')
+  // The closed table: first matching row wins; a phrase for every code.
+  expect(['private-key', 'github-pat', 'gitlab-pat', 'slack-bot-token', 'aws-access-token', 'yandex-aws-access-token', 'gcp-api-key', 'openai-api-key', 'hashicorp-tf-password', 'jwt', 'jwt-base64', 'generic-api-key', 'stripe-access-token'].map(secretKind))
+    .toEqual(['private-key', 'github-token', 'gitlab-token', 'slack-token', 'cloud-key', 'cloud-key', 'cloud-key', 'ai-key', 'password', 'sign-in-token', 'sign-in-token', 'api-key', 'other'])
+  for (const kind of SECRET_KINDS) expect(secretKindPhrase[kind]).toMatch(/^an? /)
+})
+
 test('the busy sentence reports a scheduled retry or a check while the window is in use', async () => {
   const { busySentence } = await import('../../src/shared/git-sync-view')
   const at = new Date(2026, 11, 2, 9, 42).getTime()

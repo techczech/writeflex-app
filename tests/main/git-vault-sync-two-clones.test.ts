@@ -21,11 +21,9 @@ import { SettingsStore } from '../../src/main/settings'
 import { bundledGitEnv, systemGit } from '../../src/main/developer-tools'
 import { addChange, fixture, running, text } from './git-vault-sync-fixture'
 import { combinedVaultForFile, LARGE_PATHS, type CombinedVault } from './git-vault-sync-combined-fixture'
-import { missingSyncPrerequisite, testWithSafeSyncGitAndGitleaks } from './git-sync-prerequisites'
+import { testWithSafeSyncGitAndGitleaks } from './git-sync-prerequisites'
 
 const macTest = process.platform === 'darwin' ? testWithSafeSyncGitAndGitleaks : test.skip
-/** A case that states a known product defect: it passes while the defect is present (see the report for ticket 07). */
-const defectTest = process.platform !== 'darwin' || missingSyncPrerequisite ? test.skip : test.failing
 const combined = combinedVaultForFile()
 const limit = 300_000
 /** 15 January 2027, 09:00 UTC: an injected clock, so day boundaries and retry deadlines do not depend on the run. */
@@ -373,9 +371,9 @@ async function flaggedSend(f: Awaited<ReturnType<typeof fixture>>) {
 }
 const remoteFileOrNull = (f: Awaited<ReturnType<typeof fixture>>, path: string) => remoteFile(f, path).catch(() => null)
 
-// What is true at the candidate and must stay true: the flagged bytes reach no object of the remote, the send names the
-// flagged document, every note is intact on Mac A, and no ordinary note is lost (it is waiting, or on the remote exactly).
-macTest('a document the secret check flags reaches no remote object, is named, stays intact and waiting, and loses nothing beside it', async () => {
+// Ticket 14, R0: the flagged bytes reach no object of the remote, the send holds back and names the flagged document, every
+// note is intact on Mac A, and the ordinary notes are on the remote exactly.
+macTest('a document the secret check flags reaches no remote object, is named, stays intact and held, and loses nothing beside it', async () => {
   const f = await fixture()
   try {
     const { fake, notes, result } = await flaggedSend(f)
@@ -383,32 +381,22 @@ macTest('a document the secret check flags reaches no remote object, is named, s
     const objects = (await gitRaw(f, f.remote, ['cat-file', '--batch-all-objects', '--batch'])).toString('latin1')
     expect(objects.includes('The initial draft.\n')).toBe(true)
     expect(objects.includes(fake)).toBe(false)
-    expect(result.reason).toMatchObject({ code: 'secret-found', document: 'secret.md' })
+    expect(result.reason).toBeUndefined()
+    expect({ state: result.state, held: result.held, pending: result.pending }).toEqual({ state: 'held', held: [{ path: 'secret.md', cause: 'secret', state: 'changed', kind: 'github-token' }], pending: [] })
     for (const [path, body] of Object.entries(notes)) expect({ path, bytes: (await readFile(join(f.a, path))).toString('latin1') }).toEqual({ path, bytes: body })
-    const waiting = result.pending.map(d => d.path)
-    expect(waiting).toContain('secret.md')
-    for (const path of ['draft.md', 'notes/ordinary.md']) {
-      const where = waiting.includes(path) ? 'waiting' : await remoteFileOrNull(f, path) === notes[path] ? 'on the remote exactly' : 'lost'
-      expect({ path, where }).not.toEqual({ path, where: 'lost' })
-    }
+    for (const path of ['draft.md', 'notes/ordinary.md']) expect({ path, remote: await remoteFileOrNull(f, path) }).toEqual({ path, remote: notes[path] })
+    expect(await remoteFileOrNull(f, 'secret.md')).toBeNull()
     expect(f.git(f.a, 'diff', '--cached', '--name-only')).toBe('')
   } finally { await f.close() }
 }, 120_000)
 
-class FlaggedSendSetupError extends Error { override name = 'FlaggedSendSetupError' }
-
-// DEFECT, one open assertion (plan README, "Added requirements": scanner-held change). Ticket 14
-// (docs/plans/disk-writes-2026-11/tickets/14-a-flagged-document-is-held-not-a-stop.md) removes the `test.failing` mark.
-// At the candidate the secret check stops the whole send (ADR-0055: "blocks the entire commit/send"), so the ordinary
-// prose beside the flagged document stays on Mac A. When the product holds back only the flagged document, Bun reports
-// this case as passing unexpectedly. The precondition is checked first and throws its own error, not an expectation
-// failure; under `test.failing` that still counts as the expected failure, so the case above, which asserts the same
-// precondition, is what turns the run red if the check stops firing.
-defectTest('ticket 14 open: the ordinary prose beside a flagged document reaches the remote', async () => {
+// The plan's added requirement (README, "Scanner-held change"), closed by ticket 14
+// (docs/plans/disk-writes-2026-11/tickets/14-a-flagged-document-is-held-not-a-stop.md): the secret check holds back
+// only the flagged document, so the ordinary prose beside it reaches the remote.
+macTest('ticket 14: the ordinary prose beside a flagged document reaches the remote', async () => {
   const f = await fixture()
   try {
     const { notes, result } = await flaggedSend(f)
-    if (result.reason?.code !== 'secret-found') throw new FlaggedSendSetupError(`Setup, not the open assertion: the send stopped with ${result.reason?.code ?? 'no reason'}, not secret-found`)
     expect({ 'draft.md': await remoteFileOrNull(f, 'draft.md'), 'notes/ordinary.md': await remoteFileOrNull(f, 'notes/ordinary.md') })
       .toEqual({ 'draft.md': notes['draft.md'], 'notes/ordinary.md': notes['notes/ordinary.md'] })
   } finally { await f.close() }

@@ -28,7 +28,9 @@ function textAtRanges(current: EditorState): string[] {
   return concealedMarkupRanges(current).map(({ from, to }) => current.doc.sliceString(from, to))
 }
 
-test('Markup and Raw expose all source marks while a mode round trip leaves bytes unchanged', () => {
+// The mode round trip leaving the text byte-identical is asserted on disk in the gate spec
+// tests/e2e/view-modes.spec.ts:31; that every mark is exposed in Markup and Raw is asserted only here.
+test('Markup and Raw expose all source marks', () => {
   const initial = state()
   const markup = initial.update({ effects: setEditorViewMode.of('markup') }).state
   expect(editorViewModeOf(markup)).toBe('markup')
@@ -37,9 +39,6 @@ test('Markup and Raw expose all source marks while a mode round trip leaves byte
   const raw = markup.update({ effects: setEditorViewMode.of('raw') }).state
   expect(editorViewModeOf(raw)).toBe('raw')
   expect(concealedMarkupRanges(raw)).toEqual([])
-
-  const clean = raw.update({ effects: setEditorViewMode.of('clean') }).state
-  expect(clean.doc.toString()).toBe(DOC)
 })
 
 test('persisted mode values default safely and the status control cycles in grammar order', () => {

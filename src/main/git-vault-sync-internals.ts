@@ -105,6 +105,8 @@ function stamp(bytes: Buffer): number | null {
 export async function reconcileInternals(input: {
   git: SyncGit; root: string; prefix: string; ours: Map<string, TreeEntry>; theirs: Map<string, TreeEntry>; base: Map<string, TreeEntry>
   ownName: string; otherName: string; live?: Map<string, Buffer>; oursFirst: boolean; conflicts: Set<string>; set: (path: string, entry?: TreeEntry) => Promise<void>; warnings: GitSyncWarning[]
+  /** Ticket 14: a held store's paths. They stay at ours, unprojected and unmerged (the other copy did not change them). */
+  hold?: (path: string) => boolean; keepLiveLocal?: boolean
 }) {
   const { git, prefix, ours, theirs, base, set, warnings } = input
   const bytes = (entry?: TreeEntry) => entry ? git.ok(['cat-file', 'blob', entry.oid]) : Promise.resolve(Buffer.alloc(0))
@@ -128,6 +130,7 @@ export async function reconcileInternals(input: {
 
   const forked = await projectJournalForks(input)
   for (const path of new Set([...ours.keys(), ...theirs.keys(), ...input.conflicts])) {
+    if (input.hold?.(path)) { await set(path, ours.get(path)); continue }
     if (forked.has(path) || [...forked].some(p => forkArtifactSource(path) === p)) continue
     if (!path.startsWith(prefix)) continue // sibling authority remains parcel 1's rule
     const kind = internalKind(path)
@@ -167,41 +170,75 @@ export async function reconcileInternals(input: {
       await set(path, winner)
       continue
     }
-    const ownBytes = await bytes(own), otherBytes = await bytes(other)
-    let a: ReturnType<typeof lines>, b: ReturnType<typeof lines>, ancestorLines: ReturnType<typeof lines>
-    try { a = lines(ownBytes); b = lines(otherBytes); ancestorLines = lines(await bytes(ancestor)) } catch (error) {
+    const ownBytes = own ? await bytes(own) : null, otherBytes = other ? await bytes(other) : null, ancestorBytes = ancestor ? await bytes(ancestor) : null
+    let damaged: boolean[]
+    try { damaged = [ownBytes, otherBytes].map(data => lines(data ?? EMPTY).damaged); lines(ancestorBytes ?? EMPTY) } catch (error) {
       if (error && typeof error === 'object' && 'reason' in error) (error.reason as { document?: string }).document = path.slice(prefix.length)
       throw error
     }
-    for (const [data, damaged] of [[ownBytes, a.damaged], [otherBytes, b.damaged]] as const) if (damaged) {
+    for (const [i, data] of [ownBytes, otherBytes].entries()) if (damaged[i] && data) {
       const copy = await preserve(path, data)
       warn(warnings, { code: 'internal-ledger-recovery', path: path.slice(prefix.length), copy, message: 'Malformed ledger bytes were preserved separately. The shared ledger contains only complete valid JSON lines.' })
     }
-    if (a.chained || b.chained || ancestorLines.chained) {
-      if (own && other && own.oid !== ancestor?.oid && other.oid !== ancestor?.oid) await preserveJournalFork(input, path, true)
-      else await write(path, own?.oid === ancestor?.oid ? otherBytes : ownBytes, (own ?? other)?.mode)
-      continue
-    }
-    const [first, second] = input.oursFirst ? [a.valid, b.valid] : [b.valid, a.valid]
-    let union = own?.oid === ancestor?.oid ? (containsInOrder(ancestorLines.valid, b.valid) ? b.valid : orderedUnion(ancestorLines.valid, b.valid))
-      : other?.oid === ancestor?.oid ? (containsInOrder(ancestorLines.valid, a.valid) ? a.valid : orderedUnion(ancestorLines.valid, a.valid))
-      : orderedUnion(first, second)
-    union = [...new Set(union)]
-    // ChangeStore rewrites decisions in place. Its existing merge handles pending -> decided and gives
-    // different decisions stable derived IDs, so neither decision disappears behind a duplicate ID.
-    if (/\/changes(?:[- ].*)?\.jsonl$/.test(path) && own && other) {
-      if (own.oid === ancestor?.oid) union = changesSnapshot(b.valid, ancestorLines.valid)
-      else if (other.oid === ancestor?.oid) union = changesSnapshot(a.valid, ancestorLines.valid)
-      else {
-        const x = first.map(parseChangeLine), y = second.map(parseChangeLine)
-        if (x.every(v => v !== null) && y.every(v => v !== null)) union = changesSnapshot(serializeChanges(mergeChangeJournalCopies(x, [y])).trimEnd().split('\n').filter(Boolean), ancestorLines.valid)
-      }
-    }
-    if (/\.bridle\/journal(?:[- ].*)?\.jsonl$/.test(path) && !snapshotOrder(union, a.valid, b.valid)) {
-      const alternate = orderedUnion(second, first)
-      if (!snapshotOrder(alternate, a.valid, b.valid)) { await preserveJournalFork(input, path, true); continue }
-      union = alternate
-    }
-    await write(path, Buffer.from(union.length ? union.join('\n') + '\n' : ''), (own ?? other)?.mode)
+    const merged = mergeLedger(path, ancestorBytes, ownBytes, otherBytes, input.oursFirst)
+    if (merged === 'fork') { await preserveJournalFork(input, path, true); continue }
+    await write(path, merged.bytes, (own ?? other)?.mode)
   }
+}
+/**
+ * Recovery's ledger merge: the interrupted `after` joins a ledger saved again since the crash. `before` is the ledger the
+ * plan replaced (null: absent or unknown). In the change ledger a row the writer has since decided or removed stays as
+ * the writer left it; the incoming row is taken only where the current one is still the `before` row. Other ledgers are
+ * only appended to, so they merge as a receive merges them.
+ */
+export function recoverLedger(path: string, before: Buffer | null, current: Buffer | null, after: Buffer): { bytes: Buffer; damaged: boolean } | 'fork' {
+  if (!current) return { bytes: after, damaged: false }
+  if (current.subarray(0, after.length).equals(after)) return { bytes: current, damaged: false } // only newer rows: nothing to merge
+  const own = lines(current), other = lines(after), rows = own.valid.map(parseChangeLine), incoming = other.valid.map(parseChangeLine)
+  if (!CHANGES.test(path) || own.chained || other.chained || !rows.every(r => r !== null) || !incoming.every(r => r !== null)) return mergeLedger(path, before, current, after, true)
+  const was = new Map(lines(before ?? EMPTY).valid.map(parseChangeLine).flatMap(r => r ? [[r.id, JSON.stringify(r)] as const] : []))
+  const theirs = new Map(incoming.map(r => [r.id, r])), mine = new Set(rows.map(r => r.id))
+  const kept = rows.map(r => was.get(r.id) === JSON.stringify(r) ? theirs.get(r.id) ?? r : r)
+  // With a damaged line the missing row may be the damaged one, so it is restored instead of read as removed.
+  const added = incoming.filter(r => !mine.has(r.id) && (own.damaged || !was.has(r.id)))
+  return { bytes: Buffer.from(serializeChanges(mergeChangeJournalCopies(kept, [added]))), damaged: own.damaged }
+}
+const CHANGES = /\/changes(?:[- ].*)?\.jsonl$/
+const EMPTY = Buffer.alloc(0)
+const sameBytes = (a: Buffer | null, b: Buffer | null) => a === null ? b === null : b !== null && a.equals(b)
+/**
+ * One ledger merged three ways, in memory (ticket 14 extracted it from `reconcileInternals`). `null` is an absent file.
+ * `'fork'` where the rows cannot be ordered safely (the caller preserves a fork); a malformed line is not a fork: the
+ * valid lines of both sides are merged and `damaged` reports it.
+ */
+export function mergeLedger(path: string, ancestor: Buffer | null, ours: Buffer | null, theirs: Buffer | null, oursFirst: boolean): { bytes: Buffer; damaged: boolean } | 'fork' {
+  const ownBytes = ours ?? EMPTY, otherBytes = theirs ?? EMPTY
+  const a = lines(ownBytes), b = lines(otherBytes), ancestorLines = lines(ancestor ?? EMPTY)
+  const damaged = a.damaged || b.damaged
+  const ownIsAncestor = sameBytes(ours, ancestor), otherIsAncestor = sameBytes(theirs, ancestor)
+  if (a.chained || b.chained || ancestorLines.chained) {
+    if (ours && theirs && !ownIsAncestor && !otherIsAncestor) return 'fork'
+    return { bytes: ownIsAncestor ? otherBytes : ownBytes, damaged }
+  }
+  const [first, second] = oursFirst ? [a.valid, b.valid] : [b.valid, a.valid]
+  let union = ownIsAncestor ? (containsInOrder(ancestorLines.valid, b.valid) ? b.valid : orderedUnion(ancestorLines.valid, b.valid))
+    : otherIsAncestor ? (containsInOrder(ancestorLines.valid, a.valid) ? a.valid : orderedUnion(ancestorLines.valid, a.valid))
+    : orderedUnion(first, second)
+  union = [...new Set(union)]
+  // ChangeStore rewrites decisions in place. Its existing merge handles pending -> decided and gives
+  // different decisions stable derived IDs, so neither decision disappears behind a duplicate ID.
+  if (CHANGES.test(path) && ours && theirs) {
+    if (ownIsAncestor) union = changesSnapshot(b.valid, ancestorLines.valid)
+    else if (otherIsAncestor) union = changesSnapshot(a.valid, ancestorLines.valid)
+    else {
+      const x = first.map(parseChangeLine), y = second.map(parseChangeLine)
+      if (x.every(v => v !== null) && y.every(v => v !== null)) union = changesSnapshot(serializeChanges(mergeChangeJournalCopies(x, [y])).trimEnd().split('\n').filter(Boolean), ancestorLines.valid)
+    }
+  }
+  if (/\.bridle\/journal(?:[- ].*)?\.jsonl$/.test(path) && !snapshotOrder(union, a.valid, b.valid)) {
+    const alternate = orderedUnion(second, first)
+    if (!snapshotOrder(alternate, a.valid, b.valid)) return 'fork'
+    union = alternate
+  }
+  return { bytes: Buffer.from(union.length ? union.join('\n') + '\n' : ''), damaged }
 }

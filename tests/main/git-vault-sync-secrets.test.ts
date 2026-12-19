@@ -1,5 +1,7 @@
 // Git vault sync: Secrets and scanning.
 // Guards ADR-0055 "Consequences and verification" and parcel 1c: every outgoing byte, including history and packed recovery tails, is scanned; a finding or a missing scanner stops sending without changing the index, while receiving still brings in other work.
+// Since ticket 14 a finding in a document holds that document back instead (ADR-0055); what still stops the whole send is
+// tested here too. The held set's own proof is git-vault-sync-flagged-two-clones.test.ts.
 // Real `git`, a bare remote and two clones through the shared fixture; no Electron.
 import { test, expect } from 'bun:test'
 import { randomBytes } from 'node:crypto'
@@ -15,14 +17,14 @@ const fixture = fixtureForFile()
 const timeout = 60_000
 const limit = 120_000
 
-testWithSafeSyncGitAndGitleaks('a planted synthetic secret blocks a commit, names its document and preserves the exact original index', async () => {
+testWithSafeSyncGitAndGitleaks('a planted synthetic secret holds back its document, names it and preserves the exact original index', async () => {
   const f = await fixture(true)
   try {
     await f.put(f.a, 'sibling/notes.md', 'Keep this staged.\n'); f.git(f.a, 'add', 'sibling/notes.md')
     const fake = 'ghp_' + randomBytes(18).toString('hex')
     await f.put(f.av, 'secret.md', `Synthetic fixture only: ${fake}\n`)
     const before = await snapshot(f), result = await f.A.send(f.av)
-    expect(result.state).toBe('stopped'); expect(result.reason?.code).toBe('secret-found'); expect(result.reason?.document).toBe('secret.md')
+    expect(result.state).toBe('held'); expect(result.reason).toBeUndefined(); expect(result.held).toEqual([{ path: 'secret.md', cause: 'secret', state: 'changed', kind: 'github-token' }])
     expect(JSON.stringify(result)).not.toContain(fake); expect(await snapshot(f)).toEqual(before)
   } finally { await f.close() }
 }, timeout)
@@ -45,8 +47,8 @@ testWithSafeSyncGitAndGitleaks('a long vault and scan scratch path under a depen
       const blocked = await f.A.send(f.av)
       // Check the remote first, so a false clean cannot be mistaken for a safe scanner refusal.
       expect(remoteTip()).toBe(initialTip)
-      expect(blocked.reason?.code).toBe('secret-found')
-      expect(blocked.reason?.document).toBe('draft.md')
+      expect(blocked.reason).toBeUndefined()
+      expect(blocked.held).toEqual([{ path: 'draft.md', cause: 'secret', state: 'changed', kind: 'github-token' }])
       expect(await snapshot(f)).toEqual(before)
 
       await f.put(f.av, 'draft.md', 'A clean revision.\n')
@@ -104,8 +106,8 @@ for (const path of [
       const before = await snapshot(f)
       const blocked = await f.A.send(f.av)
       expect(remoteTip()).toBe(initialTip)
-      expect(blocked.reason?.code).toBe('secret-found')
-      expect(blocked.reason?.document).toBe(path)
+      expect(blocked.reason).toBeUndefined()
+      expect(blocked.held).toEqual([{ path, cause: 'secret', state: 'changed', kind: 'github-token' }])
       expect(await snapshot(f)).toEqual(before)
     } finally { await f.close() }
   }, timeout)
@@ -164,7 +166,7 @@ testWithSafeSyncGitAndGitleaks('R7 a secret already on the remote does not block
   } finally { await f.close() }
 }, timeout)
 
-testWithSafeSyncGitAndGitleaks('receiving still brings in other documents when a dirty local secret cannot be committed', async () => {
+testWithSafeSyncGitAndGitleaks('receiving still brings in other documents while a dirty local document is held back for a secret', async () => {
   const f = await fixture()
   try {
     const fake = 'ghp_' + randomBytes(18).toString('hex')
@@ -174,10 +176,11 @@ testWithSafeSyncGitAndGitleaks('receiving still brings in other documents when a
     expect(await text(f.a, 'second.md')).toBe('Incoming while local is flagged.\n')
     expect(await text(f.a, 'draft.md')).toContain(fake)
     expect(f.git(f.a, 'show', 'HEAD:draft.md')).toBe('The initial draft.')
-    expect(r.reason?.code).toBe('secret-found'); expect(r.reason?.document).toBe('draft.md')
+    expect(r.reason).toBeUndefined(); expect(r.held?.map(h => [h.path, h.cause])).toEqual([['draft.md', 'secret']])
   } finally { await f.close() }
 }, timeout)
 
+// Ticket 14: the other copy changed the flagged document, so it is not held (step 5): the receive stops as before.
 testWithSafeSyncGitAndGitleaks('flagged dirty document receives an incoming version beside it without committing local bytes', async () => {
   const f = await fixture()
   try {
@@ -190,6 +193,7 @@ testWithSafeSyncGitAndGitleaks('flagged dirty document receives an incoming vers
     expect(await text(f.a, r.pairs[0].other)).toBe('Incoming version during flag.\n')
     expect(f.git(f.a, 'show', 'HEAD:draft.md')).toBe('Incoming version during flag.')
     expect(f.git(f.remote, 'show', 'main:draft.md')).not.toContain(fake)
+    expect(f.git(f.a, 'diff', '--cached', '--name-only')).toBe('')
   } finally { await f.close() }
 }, timeout)
 
@@ -212,7 +216,7 @@ testWithSafeSyncGitAndGitleaks('receiving around a flagged draft also preserves 
     await f.put(f.b, 'second.md', 'Incoming into an unsaved editor.\n'); expect((await f.B.send(f.bv)).reason).toBeUndefined()
     const r = await f.A.fetchAndIntegrate(f.av, { unsavedPaths: ['second.md'] })
     expect(await text(f.a, 'second.md')).toBe('The second document.\n')
-    expect(r.reason?.code).toBe('secret-found'); expect(r.pairs).toHaveLength(1)
+    expect(r.reason).toBeUndefined(); expect(r.held?.map(h => h.path)).toEqual(['draft.md']); expect(r.pairs).toHaveLength(1)
     expect(r.pairs[0].local).toBe('second.md'); expect(await text(f.a, r.pairs[0].other)).toBe('Incoming into an unsaved editor.\n')
     expect(await text(f.a, 'draft.md')).toContain(fake)
   } finally { await f.close() }
@@ -251,5 +255,47 @@ test.skipIf(process.platform !== 'darwin')('a failed scanner names bundled gitle
     expect(stopSentence(stopped.reason!)).toBe("WriteFlex's own copy of gitleaks could not finish the password and key safety check. Reinstall or update WriteFlex.")
     expect(f.git(f.remote, 'rev-parse', 'main')).toBe(remote)
     expect(await snapshot(f)).toEqual(before)
+  } finally { await f.close() }
+}, timeout)
+
+/** A scanner that flags any blob holding the marker, as GitHub tokens: the whole-send stops below do not depend on gitleaks' rules. */
+const markerScanner = (marker: string) => async (blobs: { path: string; bytes: Buffer }[]) => ({ findings: blobs.filter(b => b.bytes.includes(marker)).map(b => ({ path: b.path, rule: 'github-pat' })) })
+
+testWithSafeSyncGitAndGitleaks('ticket 14 stays a stop: a key only in another Collection\'s saved version, which no held document holds', async () => {
+  const f = await fixture()
+  try {
+    const marker = 'synthetic-marker-' + randomBytes(6).toString('hex'), bytes = `Saved version holding ${marker}\n`
+    await f.put(f.a, 'secret.md', `Flagged ${marker}\n`)
+    await f.put(f.a, `infra/.bridle/objects/${hash(bytes)}`, bytes)
+    const before = await snapshot(f), remote = f.git(f.remote, 'rev-parse', 'main')
+    const result = await f.engineA({ scanner: markerScanner(marker) }).send(f.av)
+    expect(result.reason).toMatchObject({ code: 'secret-found', document: 'secret.md' })
+    expect(f.git(f.remote, 'rev-parse', 'main')).toBe(remote); expect(await snapshot(f)).toEqual(before)
+  } finally { await f.close() }
+}, timeout)
+
+testWithSafeSyncGitAndGitleaks('ticket 14 stays a stop: 21 flagged documents', async () => {
+  const f = await fixture()
+  try {
+    const marker = 'synthetic-marker-' + randomBytes(6).toString('hex')
+    for (let i = 0; i < 21; i++) await f.put(f.a, `flagged-${String(i).padStart(2, '0')}.md`, `Flagged ${i} ${marker}\n`)
+    await f.put(f.a, 'draft.md', 'Ordinary prose that waits with them.\n')
+    const before = await snapshot(f), remote = f.git(f.remote, 'rev-parse', 'main')
+    const result = await f.engineA({ scanner: markerScanner(marker) }).send(f.av)
+    expect(result.reason).toMatchObject({ code: 'secret-found', document: 'flagged-00.md' })
+    expect(f.git(f.remote, 'rev-parse', 'main')).toBe(remote); expect(await snapshot(f)).toEqual(before)
+  } finally { await f.close() }
+}, timeout)
+
+testWithSafeSyncGitAndGitleaks('ticket 14 stays a stop: a finding in a history pack entry of a store no flagged document holds', async () => {
+  const f = await fixture()
+  try {
+    const marker = 'synthetic-marker-' + randomBytes(6).toString('hex'), entry = 'infra/.bridle/journal.from-' + 'a'.repeat(64) + '.jsonl'
+    await f.put(f.a, 'secret.md', `Flagged ${marker}\n`)
+    await f.put(f.a, 'infra/.bridle/journal.jsonl.sync-pack.json', JSON.stringify({ version: 1, files: [{ path: entry, data: Buffer.from(JSON.stringify({ note: marker }) + '\n').toString('base64') }] }))
+    const before = await snapshot(f), remote = f.git(f.remote, 'rev-parse', 'main')
+    const result = await f.engineA({ scanner: markerScanner(marker) }).send(f.av)
+    expect(result.reason).toMatchObject({ code: 'secret-found', document: 'secret.md' })
+    expect(f.git(f.remote, 'rev-parse', 'main')).toBe(remote); expect(await snapshot(f)).toEqual(before)
   } finally { await f.close() }
 }, timeout)

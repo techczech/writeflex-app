@@ -18,6 +18,8 @@ export type SyncFacts = {
   looked?: { git: SyncGit; prefix: string; head: string; remote: string; previous?: string }
   /** The pushed range, when this operation's push advanced the remote with a change. */
   pushed?: { tip: string; remote: string }
+  /** Documents this operation held back because the secret check flagged them (paths only, ticket 14). */
+  held?: { count: number; paths: string[] }
 }
 export const ENRICH_LIMIT_MS = 2000
 export const newFacts = (): SyncFacts => ({ pairs: new Map() })
@@ -78,8 +80,9 @@ export async function alreadySentByOthers(git: SyncGit, head: string, remote: st
   return list.length ? summary(list) : undefined
 }
 
-export function factsRecord(facts: SyncFacts): Pick<SyncEndRecord, 'sent' | 'received' | 'pairs' | 'pairCount' | 'alreadySent' | 'unmeasured'> {
+export function factsRecord(facts: SyncFacts): Pick<SyncEndRecord, 'sent' | 'received' | 'pairs' | 'pairCount' | 'alreadySent' | 'held' | 'unmeasured'> {
   return {
+    ...(facts.held ? { held: facts.held } : {}),
     ...(facts.sent ? { sent: facts.sent } : {}),
     ...(facts.received ? { received: facts.received } : {}),
     ...(facts.pairs.size ? { pairs: [...facts.pairs].slice(0, SYNC_EVENT_PATHS).map(([id, path]) => ({ id, path })), pairCount: facts.pairs.size } : {}),

@@ -61,25 +61,41 @@ test.skipIf(process.platform !== 'darwin')('the hardened check requires the rele
   expect(checked.problems).toContainEqual(expect.stringContaining('git-lfs does not have the expected signing team TESTTEAM01'))
 })
 
-test.skipIf(process.platform !== 'darwin')('ad-hoc hardened gitleaks needs its signed executable-memory entitlement', () => {
-  const scratch = mkdtempSync(join(tmpdir(), 'wf-gitleaks-runtime-'))
-  const entitlements = resolve(import.meta.dir, '../../build/entitlements.gitleaks.plist')
-  const staged = join(bundledGitleaksFolder, 'gitleaks')
-  const signCopy = (file: string, plist?: string) => {
-    copyFileSync(staged, file)
-    execFileSync('/usr/bin/codesign', ['--force', '--sign', '-', '--options', 'runtime',
-      ...(plist ? ['--entitlements', plist] : []), file], { stdio: 'pipe' })
-  }
-  const launch = (file: string, args: string[]) => spawnSync(file, args, { cwd: scratch, encoding: 'utf8', timeout: 5000 })
+const gitleaksEntitlements = resolve(import.meta.dir, '../../build/entitlements.gitleaks.plist')
+/** A copy of the staged gitleaks, ad-hoc signed with the hardened runtime and, if given, these entitlements. */
+const signGitleaksCopy = (file: string, plist?: string) => {
+  copyFileSync(join(bundledGitleaksFolder, 'gitleaks'), file)
+  execFileSync('/usr/bin/codesign', ['--force', '--sign', '-', '--options', 'runtime',
+    ...(plist ? ['--entitlements', plist] : []), file], { stdio: 'pipe' })
+}
+/** Only a Mac with System Integrity Protection on kills a hardened binary that maps executable memory without the
+ *  entitlement. The Mac Studio (SIP off) and GitHub's hosted runners (SIP off) run it, so they cannot prove the
+ *  entitlement is needed; the laptop can. The entitled copy is checked on every Mac in the next test. */
+const sipEnabled = (): boolean => {
+  const csrutil = spawnSync('/usr/bin/csrutil', ['status'], { encoding: 'utf8' })
+  // A failed read must fail the run, not quietly skip the kill check.
+  if (csrutil.error || csrutil.status !== 0) throw new Error(`csrutil status failed: ${csrutil.error?.message ?? csrutil.stderr}`)
+  return /status: enabled/.test(csrutil.stdout)
+}
+const enforcesExecutableMemoryRule = process.platform === 'darwin' && !process.env.CI && sipEnabled()
+
+test.skipIf(!enforcesExecutableMemoryRule)('hardened gitleaks without its executable-memory entitlement is killed (needs a Mac with SIP on, not hosted CI)', () => {
+  const scratch = mkdtempSync(join(tmpdir(), 'wf-gitleaks-denied-'))
   try {
     const without = join(scratch, 'without-entitlement')
-    signCopy(without)
-    const denied = launch(without, ['version'])
+    signGitleaksCopy(without)
+    const denied = spawnSync(without, ['version'], { cwd: scratch, encoding: 'utf8', timeout: 5000 })
     expect(denied.error).toBeUndefined()
-    // GitHub's hosted macOS runners do not enforce the hardened runtime's executable-memory rule,
-    // so only a Mac that enforces it can prove the entitlement is needed. The entitled copy below runs everywhere.
-    if (!process.env.CI) expect(denied.signal === 'SIGKILL' || denied.status === 137).toBe(true)
+    expect(denied.signal === 'SIGKILL' || denied.status === 137).toBe(true)
+  } finally { rmSync(scratch, { recursive: true, force: true }) }
+})
 
+test.skipIf(process.platform !== 'darwin')('ad-hoc hardened gitleaks runs with its signed executable-memory entitlement', () => {
+  const scratch = mkdtempSync(join(tmpdir(), 'wf-gitleaks-runtime-'))
+  const entitlements = gitleaksEntitlements
+  const signCopy = signGitleaksCopy
+  const launch = (file: string, args: string[]) => spawnSync(file, args, { cwd: scratch, encoding: 'utf8', timeout: 5000 })
+  try {
     const git = join(scratch, 'git'), scannerDir = join(scratch, 'gitleaks')
     mkdirSync(git)
     mkdirSync(scannerDir)

@@ -58,6 +58,8 @@ export type SyncEndRecord = Omit<SyncBeginRecord, 'type'> & {
   alreadySent?: { count: number; authors: string[] }
   /** What was still waiting to be sent when the operation ended. */
   waiting?: { count: number; paths: string[] }
+  /** Documents the secret check flagged and this operation held back (paths only; never what was found). */
+  held?: { count: number; paths: string[] }
   /** A fact could not be measured (a Git read for the record failed or ran out of time); the operation itself is unaffected. */
   unmeasured?: true
 }
@@ -169,7 +171,7 @@ function validEnd(value: Record<string, unknown>): boolean {
   if (value.reason !== undefined && !(typeof value.reason === 'string' && Object.hasOwn(REASONS, value.reason))) return false
   if (!optional(value.sent, sent => listed(sent) && optional(sent.foreign, authored))) return false
   if (!optional(value.received, received => listed(received) && label(received.from, 200))) return false
-  if (!optional(value.waiting, listed) || !optional(value.alreadySent, authored)) return false
+  if (!optional(value.waiting, listed) || !optional(value.held, listed) || !optional(value.alreadySent, authored)) return false
   if (value.pairs !== undefined && !(Array.isArray(value.pairs) && value.pairs.length <= SYNC_EVENT_PATHS && value.pairs.every(p => object(p) && label(p.id, 80) && string(p.path)))) return false
   if (value.pairCount !== undefined && !(count(value.pairCount) && value.pairCount >= ((value.pairs as unknown[] | undefined)?.length ?? 0))) return false
   return value.unmeasured === undefined || value.unmeasured === true

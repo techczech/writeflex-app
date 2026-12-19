@@ -46,7 +46,7 @@ import type { ReadingRoomWriteRefusal, ReadingRoomWriteResult } from '../../../p
 import { createOutboxSyncRunner, outboxResultAnnouncement } from '../reading-room-sync'
 import { applyReadingRoomSetting } from '../reading-room-settings'
 import { humanReadableError, plainErrorForScreen } from '../error-text'
-import { AlignCenterVertical, Anchor, AudioLines, BookOpen, Bold, CaseLower, CaseSensitive, CaseUpper, Check, ClipboardCopy, ClipboardType, ChevronsDownUp, ChevronsLeft, ChevronsRight, ChevronsUpDown, ChevronLeft, ChevronRight, Columns3, Command, CornerUpLeft, CopyPlus, RemoveFormatting, Code, Download, Eraser, Focus, FileCode, FilePlus2, FoldVertical, FolderTree, Folder, Files as FilesIcon, FileDown, GitCommitHorizontal, Heading, Highlighter, Info, Italic, Keyboard, LayoutPanelLeft, Link, List, ListFilter, LayoutGrid, ListTree, FileText, Columns2, ListOrdered, ListPlus, LocateFixed, Maximize2, Minimize2, MessageSquare, Minus, Moon, Pause, PanelRightOpen, PanelTop, Plus, GitMerge, RefreshCw, Quote, RotateCcw, Save, Scan, Search, Settings, SlidersHorizontal, Sparkles, Square, SquarePen, Star, StickyNote, Sun, Target, Timer, Text, TextCursorInput, TriangleAlert, Volume2, X, Glasses, Lightbulb, Library, Undo2, ArrowUp, ArrowDown, Pin, PinOff, type LucideIcon, Compass, AppWindow, FolderOpen, Rows3, Send, Upload, History, Eye, GitCompare, Pencil, BookOpenCheck, Telescope } from 'lucide-react'
+import { AlignCenterVertical, Anchor, AudioLines, BookOpen, Bold, CaseLower, CaseSensitive, CaseUpper, Check, ClipboardCopy, ClipboardType, ChevronsDownUp, ChevronsLeft, ChevronsRight, ChevronsUpDown, ChevronLeft, ChevronRight, Columns3, Command, CornerUpLeft, CopyPlus, RemoveFormatting, Code, Download, Eraser, Focus, FileCode, FilePlus2, FoldVertical, FolderTree, Folder, Files as FilesIcon, FileDown, GitCommitHorizontal, Heading, Highlighter, Info, Italic, Keyboard, LayoutPanelLeft, Link, List, ListFilter, LayoutGrid, ListTree, FileText, Columns2, ListOrdered, ListPlus, LocateFixed, Maximize2, Minimize2, MessageSquare, Minus, Moon, Pause, PanelRightOpen, PanelTop, Plus, GitMerge, RefreshCw, Quote, RotateCcw, Save, Scan, Search, Settings, SlidersHorizontal, Sparkles, Square, SquarePen, Star, StickyNote, Sun, Target, Timer, Text, TextCursorInput, TriangleAlert, Volume2, X, Glasses, Lightbulb, Library, Undo2, ArrowUp, ArrowDown, Pin, PinOff, type LucideIcon, Compass, AppWindow, FolderOpen, Rows3, Send, Upload, History, Eye, GitCompare, Pencil, BookOpenCheck, Telescope, ScanLine, BookmarkPlus, BookMarked, Palette } from 'lucide-react'
 import { documentIdentityLabel, Toolbar } from '../components/Toolbar'
 import { ActionBar } from '../components/ActionBar'
 import { filesHeaderSummary } from '../components/files-header-summary'
@@ -76,6 +76,8 @@ import { useWritingView } from './useWritingView'
 import { SessionStarter } from '../components/SessionStarter'
 import { ReadAloudBar } from '../components/ReadAloudBar'
 import { ReadingRoom, type ReaderSelection } from '../components/ReadingRoom'
+import type { ReadingRoomCommandState, ReadingRoomMarkAction, ReadingRoomMarkRequest } from '../components/ReadingRoom.types'
+import { READING_HIGHLIGHT_COLOURS } from '../reading-room-marks'
 import { resolveChangeRange } from '../editor/change-marks'
 import { jumpToBlock } from '../editor/live-preview'
 import { noteDocumentInteraction, noteFileOpened, OUTLINE_SWITCH_IDLE, folioSidebarLayout, type OpenSource, type OutlineSwitchState } from './outline-switch'
@@ -350,6 +352,11 @@ const READING_ROOM_DOCUMENT_COMMAND = registryCommand('readingRoom.document')
 const READING_ROOM_HIGHLIGHTS_COMMAND = registryCommand('readingRoom.highlights')
 const READING_ROOM_SHELF_COMMAND = registryCommand('readingRoom.searchShelf')
 const READING_ROOM_SYNC_COMMAND = registryCommand('readingRoom.syncHighlights')
+const READING_ROOM_HIGHLIGHT_COMMAND = registryCommand('readingRoom.startHighlighting')
+const READING_ROOM_COLOUR_COMMAND = registryCommand('readingRoom.chooseHighlightColour')
+const READING_ROOM_AREA_COMMAND = registryCommand('readingRoom.captureArea')
+const READING_ROOM_DROP_BOOKMARK_COMMAND = registryCommand('readingRoom.dropBookmark')
+const READING_ROOM_GO_TO_BOOKMARK_COMMAND = registryCommand('readingRoom.goToBookmark')
 
 const INSERT_REFERENCE_COMMAND = registryCommand('citation.insertReference')
 const INSERT_WIDGET_COMMAND = registryCommand('insert.widget')
@@ -567,6 +574,11 @@ Object.assign(COMMAND_ICONS, {
 [READING_ROOM_SHELF_COMMAND.id]: Search,
 [READING_ROOM_HIGHLIGHTS_COMMAND.id]: Highlighter,
 [READING_ROOM_SYNC_COMMAND.id]: RefreshCw,
+[READING_ROOM_HIGHLIGHT_COMMAND.id]: Highlighter,
+[READING_ROOM_COLOUR_COMMAND.id]: Palette,
+[READING_ROOM_AREA_COMMAND.id]: ScanLine,
+[READING_ROOM_DROP_BOOKMARK_COMMAND.id]: BookmarkPlus,
+[READING_ROOM_GO_TO_BOOKMARK_COMMAND.id]: BookMarked,
 ['focus.open']: Focus,
 ['focus.fade']: Text,
 ['focus.sentence']: Highlighter,
@@ -716,6 +728,13 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
   // Each bump of this counter raises the Shelf inside the Room and lands the keyboard in its field.
   const [readingRoomShelfRequest, setReadingRoomShelfRequest] = useState(0)
   const [readingRoomHighlightsRequest, setReadingRoomHighlightsRequest] = useState(0)
+  // The rail's Mark and bookmark actions, asked of the Room by command; and what the Room reports back
+  // so those commands are disabled and named exactly as the rail shows them (ADR-0032).
+  const [readingRoomMarkRequest, setReadingRoomMarkRequest] = useState<ReadingRoomMarkRequest | null>(null)
+  const [readingRoomCommandState, setReadingRoomCommandState] = useState<ReadingRoomCommandState | null>(null)
+  const requestReadingRoomMark = useCallback((action: ReadingRoomMarkAction): void => {
+    setReadingRoomMarkRequest((previous) => ({ action, token: (previous?.token ?? 0) + 1 }))
+  }, [])
   const [readingRoomCiteRequest, setReadingRoomCiteRequest] = useState(0)
   /** The last words copied or dragged out of the reader, with the page they came from. A ref, not
    *  state: a paste must read the CURRENT value inside a DOM handler without re-rendering the editor. */
@@ -5659,6 +5678,8 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
   const activeFileUnavailable = !activeFilePath ? 'Open a document first'
     : versionRead ? 'Go back to the working draft first' : undefined
   const runActiveFileCommand = useRef<(id: ActiveFileCommand, path: string, filesTarget?: SidebarFocusedRow) => void>(() => {})
+  // The Room clears its report as it unmounts, so a closed Room can never leave these commands enabled.
+  const roomCommands = readingRoomOpen ? readingRoomCommandState : null
   const paletteCommandList = useMemo<AppCommand[]>(() => {
     const filesRow = overlayActive === 'commands' ? paletteFilesRow.current : null
     const fileRows = Object.keys(ACTIVE_FILE_COMMANDS).filter(isActiveFileCommand).map(id => {
@@ -5911,6 +5932,37 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
         disabled: outboxWaiting === 0,
         run: syncHighlightsToZotero,
       },
+      {
+        id: READING_ROOM_HIGHLIGHT_COMMAND.id,
+        labelName: roomCommands ? READING_HIGHLIGHT_COLOURS[roomCommands.colour].label : undefined,
+        disabled: !roomCommands?.documentOpen,
+        disabledReason: 'Open a document in the Reading Room first',
+        run: () => requestReadingRoomMark('highlight'),
+      },
+      {
+        id: READING_ROOM_COLOUR_COMMAND.id,
+        disabled: !roomCommands?.documentOpen,
+        disabledReason: 'Open a document in the Reading Room first',
+        run: () => requestReadingRoomMark('colour'),
+      },
+      {
+        id: READING_ROOM_AREA_COMMAND.id,
+        disabled: !roomCommands?.documentOpen,
+        disabledReason: 'Open a document in the Reading Room first',
+        run: () => requestReadingRoomMark('area'),
+      },
+      {
+        id: READING_ROOM_DROP_BOOKMARK_COMMAND.id,
+        disabled: !roomCommands?.documentOpen,
+        disabledReason: 'Open a document in the Reading Room first',
+        run: () => requestReadingRoomMark('dropBookmark'),
+      },
+      {
+        id: READING_ROOM_GO_TO_BOOKMARK_COMMAND.id,
+        disabled: !roomCommands?.documentOpen || roomCommands.bookmarkCount === 0,
+        disabledReason: roomCommands?.documentOpen ? 'This document has no Reading Bookmarks yet' : 'Open a document in the Reading Room first',
+        run: () => requestReadingRoomMark('goToBookmark'),
+      },
       // Round A focus family (ADR-0028): "Focus and readability…" raises the transient picker; each mode is also
       // its own direct toggle so any mode can be chord-bound without the picker. All keyless.
       { id: 'focus.open', run: () => openOverlay('focus') },
@@ -6087,6 +6139,8 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
     archiveSearchOpen,
     toggleArchiveSearch,
     readingRoomOpen,
+    roomCommands,
+    requestReadingRoomMark,
     setReadingRoomVisibility,
     searchTheShelf,
     insertReference,
@@ -8880,6 +8934,8 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
             outboxWaiting={outboxWaiting}
             onCite={citeShelfRow}
             highlightsRequest={readingRoomHighlightsRequest}
+            markRequest={readingRoomMarkRequest}
+            onCommandState={setReadingRoomCommandState}
             shelfRequest={readingRoomShelfRequest}
             shelfShortcut={formatShortcutKey(resolveChord(READING_ROOM_SHELF_COMMAND.id, shortcutOverrides) ?? '')}
             onClose={() => setReadingRoomVisibility(false)}

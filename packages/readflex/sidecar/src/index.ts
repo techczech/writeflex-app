@@ -138,6 +138,12 @@ export interface OutboxEntry extends NewOutboxEntry {
   localOnly: 0 | 1;
   /** Human-readable reason a write was rejected. Never raw API error text in the UI. */
   lastError: string | null;
+  /**
+   * A stable code for why the row failed, set by the caller of `markOutboxFailed`. Code decides
+   * on it; `lastError` is only the words shown, and may be reworded. NULL for rows failed before
+   * the column existed or without a code.
+   */
+  failureCode?: string | null;
   /** On an edit conflict, the version that LOST — kept, never dropped (ADR-0002 failure handling). */
   conflictPayload: string | null;
   createdAt: string;
@@ -167,6 +173,7 @@ interface OutboxRow {
   attemptCount: number;
   localOnly: 0 | 1;
   lastError: string | null;
+  failureCode: string | null;
   conflictPayload: string | null;
   createdAt: string;
   updatedAt: string;
@@ -541,6 +548,8 @@ function migrateOutboxSending(database: SqliteDatabase): void {
     // When the row was confirmed (milliseconds since the epoch, this computer's clock); NULL for rows
     // confirmed before the column existed.
     ["confirmed_at", "INTEGER"],
+    // Why a row failed, as a code (see `OutboxEntry.failureCode`); NULL for older rows.
+    ["failure_code", "TEXT"],
   ] as const;
   for (const [name, definition] of additions) {
     if (!columns.has(name)) database.run(`ALTER TABLE outbox ADD COLUMN ${name} ${definition}`);
@@ -1214,6 +1223,7 @@ export class SidecarStore {
       createdAt: now,
       id: Number(result.lastInsertRowid),
       itemKey: entry.itemKey,
+      failureCode: null,
       lastError: null,
       libraryId: entry.libraryId,
       localOnly: 0,
@@ -1240,6 +1250,7 @@ export class SidecarStore {
         attempt_count AS attemptCount,
         local_only AS localOnly,
         last_error AS lastError,
+        failure_code AS failureCode,
         conflict_payload AS conflictPayload,
         created_at AS createdAt,
         updated_at AS updatedAt,
@@ -1364,6 +1375,7 @@ export class SidecarStore {
              SET status = 'confirmed',
                  item_key = COALESCE(?, item_key),
                  last_error = NULL,
+                 failure_code = NULL,
                  sending_revision = NULL,
                  send_interrupted = 0,
                  shown_until_read = 1,
@@ -1591,7 +1603,7 @@ export class SidecarStore {
     this.#database
       .prepare(
         `UPDATE outbox
-         SET status = 'pending', local_only = 0, last_error = NULL, updated_at = ?
+         SET status = 'pending', local_only = 0, last_error = NULL, failure_code = NULL, updated_at = ?
          WHERE id = ? AND status <> 'confirmed'`,
       )
       .run(new Date().toISOString(), id);
@@ -1601,13 +1613,14 @@ export class SidecarStore {
    * The write was rejected. It STAYS in the outbox with a reason and a retry action — no data is ever
    * dropped. `retryable` distinguishes "try again later" from "a person must look at this".
    */
-  markOutboxFailed(id: number, reason: string, retryable = true): void {
+  markOutboxFailed(id: number, reason: string, retryable = true, code: string | null = null): void {
     this.#database
       .prepare(
         `UPDATE outbox
          SET status = ?,
              attempt_count = attempt_count + 1,
              last_error = ?,
+             failure_code = ?,
              sending_revision = NULL,
              updated_at = ?
          WHERE id = ?`,
@@ -1615,6 +1628,7 @@ export class SidecarStore {
       .run(
         retryable ? "retrying" : "failed",
         reason,
+        code,
         new Date().toISOString(),
         id,
       );
@@ -1633,6 +1647,7 @@ export class SidecarStore {
          SET status = 'retrying',
              attempt_count = attempt_count + 1,
              last_error = ?,
+             failure_code = NULL,
              sending_revision = NULL,
              send_interrupted = 1,
              updated_at = ?
@@ -1671,6 +1686,7 @@ export class SidecarStore {
              attempt_count = attempt_count + 1,
              conflict_payload = ?,
              last_error = ?,
+             failure_code = NULL,
              sending_revision = NULL,
              updated_at = ?
          WHERE id = ?`,
@@ -1683,7 +1699,7 @@ export class SidecarStore {
     this.#database
       .prepare(
         `UPDATE outbox
-         SET status = 'pending', last_error = NULL, updated_at = ?
+         SET status = 'pending', last_error = NULL, failure_code = NULL, updated_at = ?
          WHERE id = ?
            AND status IN ('failed', 'conflict', 'retrying')
            AND local_only = 0`,

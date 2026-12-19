@@ -487,6 +487,11 @@ export const commandPlaces: Readonly<Record<string, PlaceDeclaration>> = {
   'readingRoom.highlights': NOT_BY_PLACE,
   'readingRoom.syncHighlights': NOT_BY_PLACE,
   'readingRoom.searchShelf': NOT_BY_PLACE,
+  'readingRoom.startHighlighting': NOT_BY_PLACE,
+  'readingRoom.chooseHighlightColour': NOT_BY_PLACE,
+  'readingRoom.captureArea': NOT_BY_PLACE,
+  'readingRoom.dropBookmark': NOT_BY_PLACE,
+  'readingRoom.goToBookmark': NOT_BY_PLACE,
   'citation.insertReference': NOT_BY_PLACE,
   'insert.reference': NOT_BY_PLACE,
   // 8 Work with the agent

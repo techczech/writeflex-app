@@ -9,6 +9,7 @@
  * Pure and platform-free: the Flags list, the editor decorations, the export strip, word counts and
  * outline text all call these three functions and nothing else.
  */
+import type { SyntaxNode } from '@lezer/common'
 import { frontmatterBlock } from './frontmatter'
 import { parseMarkdown } from './dialect'
 
@@ -42,6 +43,22 @@ function kindOf(comment: string): FlagKind | null {
   return kind !== undefined && (FLAG_KINDS as readonly string[]).includes(kind) ? (kind as FlagKind) : null
 }
 
+export type FlagSpan = Pick<Flag, 'kind' | 'from' | 'to' | 'wordsFrom' | 'wordsTo' | 'inTable'>
+
+/** The flag a `Highlight` node opens, or null: the one rule, for {@link findFlags}'s own parse and for
+ *  the editor's live syntax tree. `read` returns the source between two positions. */
+export function flagOfHighlight(node: SyntaxNode, read: (from: number, to: number) => string): FlagSpan | null {
+  const next = node.nextSibling
+  if (node.name !== 'Highlight' || !next || next.name !== 'Comment' || next.from !== node.to) return null
+  const kind = kindOf(read(next.from, next.to))
+  if (!kind) return null
+  let inTable = false
+  for (let up = node.parent; up; up = up.parent) {
+    if (up.name === 'TableCell') { inTable = true; break }
+  }
+  return { kind, from: node.from, to: next.to, wordsFrom: node.from + 2, wordsTo: node.to - 2, inTable }
+}
+
 const squash = (text: string): string => text.replace(/\s+/g, ' ')
 
 /** Every flag in `source`, in document order. Reads only; the source is never changed. */
@@ -55,27 +72,14 @@ export function findFlags(source: string): Flag[] {
     enter(node) {
       if (node.node.parent?.name === 'Document') block += 1
       if (node.name !== 'Highlight' || node.from < bodyStart) return undefined
-      const next = node.node.nextSibling
-      if (!next || next.name !== 'Comment' || next.from !== node.to) return undefined
-      const kind = kindOf(source.slice(next.from, next.to))
-      if (!kind) return undefined
-      const wordsFrom = node.from + 2
-      const wordsTo = node.to - 2
-      let inTable = false
-      for (let up = node.node.parent; up; up = up.parent) {
-        if (up.name === 'TableCell') { inTable = true; break }
-      }
+      const flag = flagOfHighlight(node.node, (from, to) => source.slice(from, to))
+      if (!flag) return undefined
       flags.push({
-        kind,
-        from: node.from,
-        to: next.to,
-        wordsFrom,
-        wordsTo,
-        words: source.slice(wordsFrom, wordsTo),
+        ...flag,
+        words: source.slice(flag.wordsFrom, flag.wordsTo),
         paragraph: Math.max(0, block),
-        inTable,
-        contextBefore: squash(source.slice(Math.max(bodyStart, node.from - CONTEXT), node.from)),
-        contextAfter: squash(source.slice(next.to, next.to + CONTEXT)),
+        contextBefore: squash(source.slice(Math.max(bodyStart, flag.from - CONTEXT), flag.from)),
+        contextAfter: squash(source.slice(flag.to, flag.to + CONTEXT)),
       })
       return undefined // a flag may hold another (handwritten); its inner flags are found too
     },

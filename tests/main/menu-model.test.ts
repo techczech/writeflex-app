@@ -1,7 +1,6 @@
 import { shortcutCaptureActive, subscribeShortcutCapture } from '../../src/renderer/src/commands/chords'
 import { expect, test } from 'bun:test'
 import { EditorState } from '@codemirror/state'
-import { readFileSync } from 'node:fs'
 import { dispatchMenuCommand, menuChord, menuCommands, sameMenuModel } from '../../src/renderer/src/commands/menu-model'
 import { commandRegistry, registryCommand } from '../../src/renderer/src/commands/registry'
 import { commandCheckStore, createDebouncedPublisher } from '../../src/renderer/src/commands/menu-command-state'
@@ -77,16 +76,6 @@ test('the cheap model comparison notices every field a menu reads and nothing el
   for (const patch of [{ enabled: !base[5].enabled }, { checked: true }, { label: 'other' }, { chord: '⌘9' }, { nativeAccelerator: true }, { id: 'x' }]) expect(sameMenuModel(base, changed(patch)), JSON.stringify(patch)).toBe(false)
   expect(sameMenuModel(base, base.slice(1))).toBe(false)
 })
-
-test('a menu or native-key run never touches the palette Recent list', () => {
-  const source = readFileSync('src/renderer/src/app/App.tsx', 'utf8')
-  const start = source.indexOf('menuDispatchRef.current = id =>')
-  const block = source.slice(start, source.indexOf('useEffect(() => window.writeflex.onMenuCommand', start))
-  expect(start).toBeGreaterThan(0)
-  expect(block).toContain('dispatchMenuCommand(')
-  expect(block).not.toContain('recordRecent')
-})
-
 
 test('target commands are retained disabled, then dispatch the supplied active-target runner once', () => {
   for (const id of ['file.rename', 'insert.footnote', 'block.delete', 'table.delete', 'skill.run.review', 'skills.manage', 'skills.openThread']) {

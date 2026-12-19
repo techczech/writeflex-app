@@ -37,7 +37,9 @@ function listContentColumn(line: string): number | null {
   return match ? indentColumns(match[0]) : null
 }
 
-function hasOwnBlockSyntax(line: string): boolean {
+/** A line whose own syntax (list marker, heading, quote, fence, table) always starts a block: it never
+ *  continues the list item above it. */
+export function hasOwnBlockSyntax(line: string): boolean {
   const content = line.trimStart().replace(/\r$/, '')
   if (listPrefix.test(line)) return true
   if (/^#{1,6}(?:[ \t]+|$)/.test(content)) return true

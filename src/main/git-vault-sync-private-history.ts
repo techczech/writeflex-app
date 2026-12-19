@@ -180,7 +180,8 @@ async function sourceComputer(c:Repository,path:string,bytes:Buffer):Promise<str
  }
  return 'another computer'
 }
-async function archiveSource(c:Repository,path:string,bytes:Buffer,from:string,plan:import('./git-vault-sync-files').FileChange[]) {
+/** Plans one Mac's journal bytes as a `.from-…` tail with its source record, as a fork keeps them. */
+export async function archiveSource(c:Pick<Repository,'root'>,path:string,bytes:Buffer,from:string,plan:import('./git-vault-sync-files').FileChange[]) {
  const dates=bytes.toString().split('\n').flatMap(row=>{try{const ts=JSON.parse(row).ts;return typeof ts==='number'&&Number.isFinite(ts)&&Math.abs(ts)<=8640000000000000?[new Date(ts).toISOString().slice(0,10)]:[]}catch{return []}}).sort()
  const range=dates.length?dates[0]===dates.at(-1)?dates[0]:`${dates[0]}–${dates.at(-1)}`:'an undated period'
  const meta=Buffer.from(JSON.stringify({version:1,from,range,prefixHash:hash(''),prefixBytes:0,sourceHash:hash(bytes)})+'\n')

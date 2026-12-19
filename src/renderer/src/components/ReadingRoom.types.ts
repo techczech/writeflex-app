@@ -2,6 +2,19 @@ import type { ReaderAnnotation, ReaderHostChord, ReaderSelectionAnnotation } fro
 import type { ReadingRoomDocument, ReadingRoomWriteResult, ShelfRow } from '../../../preload'
 import type { ReadingRoomSide } from '../reading-room-resize'
 import type { ReadingRoomRailView } from './ReadingRoomRail'
+import type { ReadingHighlightColour, ReadingRoomMarkMode } from '../reading-room-marks'
+
+/** A rail action App asks the Room to run from a command (ADR-0032, Command discovery). */
+export type ReadingRoomMarkAction = 'highlight' | 'colour' | 'area' | 'dropBookmark' | 'goToBookmark'
+export type ReadingRoomMarkRequest = { action: ReadingRoomMarkAction; token: number }
+
+/** What App's commands need from the Room to be honest: availability and the live colour and mode. */
+export type ReadingRoomCommandState = {
+  documentOpen: boolean
+  bookmarkCount: number
+  colour: ReadingHighlightColour
+  mode: ReadingRoomMarkMode
+}
 
 export type ReadingRoomProps = {
   onClose: () => void
@@ -13,6 +26,12 @@ export type ReadingRoomProps = {
   onHostChord: (chord: ReaderHostChord) => void
   /** Bumped by the `Reading Room: Highlights view` command; each bump raises the harvest. */
   highlightsRequest: number
+  /** A rail action requested by a command. Each new token runs the SAME handler as the rail button
+   *  once; App's counter survives a Room remount, so the initial value never runs. */
+  markRequest: ReadingRoomMarkRequest | null
+  /** Reports what the rail shows, so the commands' disabled states and live labels agree with it;
+   *  null as the Room unmounts. */
+  onCommandState: (state: ReadingRoomCommandState | null) => void
   /** The set of highlights Zotero has not taken may have changed, so the one quiet indicator can
    *  refresh. Nothing else reacts to it — the mark itself must look identical whether or not it has
    *  synced (ADR-0029). Called on a queue, on opening a document, and on raising the harvest, so the

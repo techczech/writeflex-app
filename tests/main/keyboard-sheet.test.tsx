@@ -1,20 +1,17 @@
 import { describe, expect, test } from 'bun:test'
-import { renderToStaticMarkup } from 'react-dom/server'
 import { EditorState } from '@codemirror/state'
 import { markdown } from '@codemirror/lang-markdown'
 import { ensureSyntaxTree, syntaxTree } from '@codemirror/language'
 import { markdownDialect } from '../../src/shared/markdown/dialect'
 import { livePreview } from '../../src/renderer/src/editor/live-preview'
 import { actionLayoutAt } from '../../src/renderer/src/commands/actions-here'
-import { KEYBOARD_SHEET_TEXT, keyboardSheet, sheetRows, splitColumns } from '../../src/renderer/src/commands/keyboard-sheet'
+import { keyboardSheet, sheetRows, splitColumns } from '../../src/renderer/src/commands/keyboard-sheet'
 import { TASK_GROUPS } from '../../src/renderer/src/commands/command-task-groups'
 import { actionsAt, placeLabel, type Place } from '../../src/renderer/src/commands/place'
 import { commandRegistry } from '../../src/renderer/src/commands/registry'
-import { CheatSheet } from '../../src/renderer/src/components/CheatSheet'
-import { ActionsHereContext, type ActionsHereApi } from '../../src/renderer/src/components/ActionsHere'
 
 // Onboarding ticket 04: the keyboard sheet's data. Here is `actionsAt`, the tasks are the registry, the
-// chords are the effective ones. The sheet render test draws the same data; the keyboard is in the e2e.
+// chords are the effective ones. The drawn sheet and its keyboard are tests/e2e/keyboard-sheet.spec.ts (release).
 const DOC = `# The long way
 
 ## The wall builders
@@ -170,37 +167,4 @@ test('the two columns cut where the row count is closest to half', () => {
   // weights 11.5, 2.5, 2.5, 9.5 (rows + 1.5): the second group's midpoint (12.75) is still within half of 26 (13)
   expect([left.length, right.length]).toEqual([2, 2])
   expect(splitColumns([group(3)])).toEqual([[group(3)], []])
-})
-
-describe('the sheet draws the data', () => {
-  const api: ActionsHereApi = { runCommand: () => true, canRun: () => true, openPalette: () => {}, overrides: {}, editorState: () => null }
-  const draw = (props: Partial<Parameters<typeof CheatSheet>[0]>): string => renderToStaticMarkup(
-    <ActionsHereContext.Provider value={api}><CheatSheet onClose={() => {}} {...props} /></ActionsHereContext.Provider>,
-  )
-
-  test('it opens on Here with its heading, then the ten tasks in the rail', () => {
-    const html = draw({ place: 'heading', editorState: stateAt('The wall builders', 3) })
-    expect(html).toContain('aria-label="Keyboard shortcuts"')
-    expect(html).toContain('placeholder="Filter all commands"')
-    expect(html.indexOf('Here: on a heading')).toBeGreaterThan(0)
-    expect(html).toMatch(/data-section="here" aria-current="true"/)
-    expect(html).toContain('<h3>Insert<span>1</span></h3>')
-    const tasks = TASK_GROUPS.map((title) => html.indexOf(`data-section="${title}"`))
-    expect(tasks.every((at) => at > html.indexOf('data-section="here"'))).toBe(true)
-  })
-
-  test('a chosen task with a filter shows a rebound row marked with what it was, and a row with no key', () => {
-    const html = draw({ overrides: { 'navigation.nextFolderFile': '⌃⌥]' }, startOn: 'Find and manage files', startQuery: 'file' })
-    expect(html).toContain(`${KEYBOARD_SHEET_TEXT.rebound} · ${KEYBOARD_SHEET_TEXT.was} <kbd class="was">⌥⌘]</kbd>`)
-    expect(html).toContain('<kbd class="new">⌃⌥]</kbd>')
-    expect(html).toContain('<span class="nokey">no key</span>')
-    expect(html).toMatch(/data-section="Find and manage files" aria-current="true"/)
-    expect(html).toMatch(/data-section="Listen"[^>]*class="ks-item( zero)?"/)
-  })
-
-  test('with no document open it opens on the first task and has no Here item', () => {
-    const html = draw({})
-    expect(html).not.toContain('data-section="here"')
-    expect(html).toMatch(/data-section="Write" aria-current="true"/)
-  })
 })

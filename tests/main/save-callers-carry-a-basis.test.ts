@@ -1,7 +1,7 @@
 // Every caller of the editor's save (`window.writeflex.saveFile`, IPC `file:save`) says which version of the
-// file its text was based on. These tests read the renderer and the preload and fail on a call that passes a
-// stand-in basis, so a new route cannot bypass main's comparison by accident. The count of every caller,
-// e2e specs included, is in save-callers-carry-a-basis-e2e.test.ts.
+// file its text was based on (spec-save-only-over-the-version-you-saw.md, "The seam", item 3). These tests read
+// the renderer and the preload and fail on a call that passes a stand-in basis, so a new route cannot bypass
+// main's comparison by accident.
 import { expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { join, relative } from 'node:path'

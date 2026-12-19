@@ -75,6 +75,11 @@ type Input = {
   git: SyncGit; root: string; prefix: string; ours: Map<string, TreeEntry>; theirs: Map<string, TreeEntry>
   set: (path: string, entry?: TreeEntry) => Promise<void>; warnings: GitSyncWarning[]
   ownName: string; otherName: string; live?: Map<string, Buffer>
+  /** Ticket 14: paths whose forked journal is not projected at all (a held store: its entries stay at ours). */
+  hold?: (path: string) => boolean
+  /** Ticket 14: never archive this Mac's live journal bytes (a stopped receive: they may describe flagged writing and
+   *  stay on this Mac until a send can commit them). The committed bytes on both sides are still projected. */
+  keepLiveLocal?: boolean
 }
 const cache = new Map<string,Buffer>();let cacheBytes=0, loads=0
 export const journalReadStats=()=>({loads})
@@ -190,7 +195,8 @@ export async function preserveJournalFork(input: Input, path: string, _fresh = f
   }
 
   const live = input.live?.get(path) ?? await diskBytes(join(input.root,path)) ?? own
-  await archive(live, input.ownName); await archive(other, input.otherName)
+  if (!input.keepLiveLocal) await archive(live, input.ownName)
+  await archive(other, input.otherName)
   await write(forkMarker(path), Buffer.from(JSON.stringify(m) + '\n'))
   await input.set(path, { mode: '100644', oid: m.canonicalOid })
   const liveRows = new Set(chunks(live).map(hash)), livePrefixes = prefixes(live)
@@ -221,7 +227,7 @@ export async function preserveJournalFork(input: Input, path: string, _fresh = f
 }
 export async function projectJournalForks(input: Input): Promise<Set<string>> {
   const paths = new Set([...forkedJournals(input.ours), ...forkedJournals(input.theirs)])
-  for (const path of paths) if (path.startsWith(input.prefix)) await preserveJournalFork(input, path)
+  for (const path of paths) if (path.startsWith(input.prefix) && !input.hold?.(path)) await preserveJournalFork(input, path)
   return paths
 }
 /** A deliberately private live journal is pending only when it has unpublished bytes. */

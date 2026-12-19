@@ -72,7 +72,8 @@ async function replace(path: string, bytes: Buffer, mode: number, beforeRename?:
     await chmod(temp, mode); beforeRename?.(identity!); await rename(temp, path); return identity!
   } finally { await unlink(temp).catch(error => { if (error.code !== 'ENOENT') throw error }) }
 }
-export async function applyFiles(root: string, plan: FileChange[], checkpoint: GitVaultSyncOptions['checkpoint'], prefix = '', preserved?: (path: string) => void, ownWrite?: GitVaultSyncOptions['ownWrite'], withFileLock: NonNullable<GitVaultSyncOptions['withFileLock']> = async (_path, work) => work()): Promise<{ rollback: () => Promise<void>; deferred: string[] }> {
+/** `landed`: told, under the file's lock, that a planned file is on disk (`true`) or is about to be put back (`false`). */
+export async function applyFiles(root: string, plan: FileChange[], checkpoint: GitVaultSyncOptions['checkpoint'], prefix = '', preserved?: (path: string) => void, ownWrite?: GitVaultSyncOptions['ownWrite'], withFileLock: NonNullable<GitVaultSyncOptions['withFileLock']> = async (_path, work) => work(), landed?: (path: string, on: boolean) => Promise<void>): Promise<{ rollback: () => Promise<void>; deferred: string[] }> {
   const written: FileChange[] = [], created: string[] = [], deferred = new Set<string>()
   const rollback = async () => {
     for (const change of [...written].reverse()) {
@@ -82,6 +83,7 @@ export async function applyFiles(root: string, plan: FileChange[], checkpoint: G
       const stillOurs = change.after === null ? current === null : current !== null && current.mode === change.after.mode && current.bytes.equals(change.after.bytes)
       // Compensate only our write. A newer app save/ledger append must never be rolled back over.
       if (!stillOurs) { preserved?.(change.path.startsWith(prefix) ? change.path.slice(prefix.length) : change.path); return }
+      await landed?.(change.path, false)
       if (change.before) { await replace(path, change.before.bytes, change.before.mode); await utimes(path, change.before.atime, change.before.mtime) }
       else await unlink(path).catch(error => { if (error.code !== 'ENOENT') throw error })
       })
@@ -112,7 +114,7 @@ export async function applyFiles(root: string, plan: FileChange[], checkpoint: G
         catch(error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error }
         if (!equal(current,change.before)) refuse('local-changes','A newer save was kept instead of the incoming writing.',change.path.slice(prefix.length))
       }
-      if (change.after) { const identity = await replace(path, change.after.bytes, change.after.mode, expected => { ownWrite?.(path, expected); check(); written.push(change) }) }
+      if (change.after) { const identity = await replace(path, change.after.bytes, change.after.mode, expected => { ownWrite?.(path, expected); check(); written.push(change) }); await landed?.(change.path, true) }
       else { ownWrite?.(path, 'absent'); check(); written.push(change); await unlink(path) }
       })
       await checkpoint?.('after-write')

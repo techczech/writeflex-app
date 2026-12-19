@@ -11,6 +11,8 @@ import { bundledGitEnv, developerToolsSeams } from '../../src/main/developer-too
 export const bundledGitFolder = developerToolsSeams.git
 export const bundledGitleaksFolder = developerToolsSeams.gitleaks
 export const bundledGit = join(bundledGitFolder, 'bin', 'git')
+/** Git LFS as the bundled Git runs it: from its own exec path, never a Homebrew copy. */
+export const bundledGitLfs = join(bundledGitFolder, 'libexec', 'git-core', 'git-lfs')
 /** Exec path, templates and no system configuration: what every bundled Git command needs. */
 export const bundledEnv = bundledGitEnv()
 

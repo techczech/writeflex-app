@@ -1,29 +1,30 @@
 /** Main-process two-way Git sync. No timers, renderer, commands or quit hook live here. */
 import { selectSyncFiles, selectedWorktreeDiff, largeTreePaths, type SyncSelection } from './git-vault-sync-selection'
 import { checkLargeFileContents } from './git-vault-sync-large-check'
+import { changedPaths, heldPaths, heldSet, inStores, knownKind, storeOf, touchesHeld, uncovered, type HeldSet } from './git-vault-sync-flagged'
 import { renameStopMessage, syncGitRenameVerdict, type RenameProbe } from './git-vault-sync-rename-probe'
 import { spawn } from 'node:child_process'
 import { bundledScannerFailureSentence, bundledToolSentence, futureLargeFileSentence } from '../shared/git-sync-view'
 import { createHash, randomUUID } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
-import { extname, join, resolve, sep } from 'node:path'
+import { basename, extname, join, resolve, sep } from 'node:path'
 import { readFile, writeFile, lstat, mkdtemp, rm, realpath } from 'node:fs/promises'
-import { createGitleaksScanner, type ScanBlob } from '@app-patterns/vault-sync'
+import { createGitleaksScanner, type ScanBlob, type SecretFinding } from '@app-patterns/vault-sync'
 import { releaseLiveJournals, protectLiveJournals, skipPrivateJournals } from './git-vault-sync-private-history'
 import { forkedJournals, projectJournalForks, journalPublished, packedHistoryBlobs } from './git-vault-sync-journals'
 import { friendlyComputerName } from './git-vault-sync-computer'
 import { incomingComputer } from './git-vault-sync-label'
 import { inspectGitVault } from './git-vault-discovery'
 import { bundledGitleaks, bundledToolFault } from './developer-tools'
-import { internalKind, sharedInternal, reconcileInternals, warn } from './git-vault-sync-internals'
-import { acquireIndex, recoverTransaction, prepareTransaction, clearTransaction } from './git-vault-sync-transaction'
+import { internalKind, sharedInternal, reconcileInternals, mergeLedger, warn } from './git-vault-sync-internals'
+import { acquireIndex, recoverTransaction, prepareTransaction, clearTransaction, ledgerMarks } from './git-vault-sync-transaction'
 import { boundedPaths, enrich, factsRecord, newFacts, type SyncFacts } from './git-vault-sync-facts'
 import type { SyncBeginRecord, SyncEndRecord } from './git-sync-events'
 import { syncGit, entries, nul, safePath, machineState, excludedSyncPath, checkConversions, type SyncGit, type TreeEntry } from './git-vault-sync-git'
 import { cleanSyncTemps, applyFiles, planFiles, observeFiles, checkObserved, image, type FileImage, type FileChange } from './git-vault-sync-files'
 import { refuse, siblingBlocked, GitSyncFailure, isLargeSyncRefusal, type GitSyncRetryBlock, type GitSyncDocument, type GitSyncRecord, type GitVaultSyncOptions,
-  type GitSyncCall, type GitVaultSyncResult, type GitSyncPair, type GitSyncWarning, type GitSyncReason } from './git-vault-sync-types'
+  type GitSyncCall, type GitVaultSyncResult, type GitSyncPair, type GitSyncWarning, type GitSyncReason, type GitSyncFlagged, type GitSyncHeldFile } from './git-vault-sync-types'
 export type { GitVaultSyncOptions, GitVaultSyncResult, GitSyncCall, GitSyncPair, GitSyncDocument, GitSyncReasonCode } from './git-vault-sync-types'
 
 /** The app's scanner. On macOS only WriteFlex's own gitleaks (developer-tools.ts), never one found elsewhere: when it is
@@ -49,7 +50,13 @@ export function createGitSyncScanner(configPath = fileURLToPath(new URL('../../r
   })
 }
 
-type Context = { vault: string; root: string; prefix: string; branch: string; remote: string; host: string; repository: string; localPath?: string; protocol?: 'https'; gitDir: string; index: string; git: SyncGit; machineId: string; selection?: SyncSelection }
+/** The recorded hold, as it stands now on disk (`heldNow`). */
+type HeldNow = { documents: GitSyncFlagged['documents']; deletions: string[]; stores: string[] }
+type Context = { vault: string; root: string; prefix: string; branch: string; remote: string; host: string; repository: string; localPath?: string; protocol?: 'https'; gitDir: string; index: string; git: SyncGit; machineId: string; selection?: SyncSelection
+  /** Ticket 14: whether this localTip ran the secret check, and what it held back. */
+  scanned?: boolean; held?: HeldSet
+  /** Ticket 14: the recorded hold checked against disk once, shared by `pending` and `internalPending`, and what they left out. */
+  heldNow?: Promise<HeldNow>; heldNowValue?: HeldNow; heldOut?: { stores: Set<string>; removals: number } }
 const queues = new Map<string, Promise<unknown>>()
 const containsRoot = (a: string, b: string) => a === b || b.startsWith(a.endsWith(sep) ? a : a + sep)
 const relatedRoots = (a: string, b: string) => containsRoot(a,b) || containsRoot(b,a)
@@ -70,6 +77,21 @@ const isDocument = (c: Context, path: string) => path.startsWith(c.prefix) && !e
 const localPath = (c: Context, path: string) => path.slice(c.prefix.length)
 const key = (vault: string, kind: string) => `git-vault-sync.${kind}.${digest(vault)}`
 const objectId = (value: unknown): value is string => typeof value === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(value)
+/** The vault folder as a repository store folder ('' at the repository root). */
+const vaultFolder = (c: Context) => c.prefix.replace(/\/$/, '')
+const storeToRecord = (c: Context, store: string) => store === vaultFolder(c) ? '' : store.slice(c.prefix.length)
+const storeFromRecord = (c: Context, store: string) => store === '' ? vaultFolder(c) : c.prefix + store
+const forgetHeldNow = (c: Context) => { delete c.heldNow; delete c.heldNowValue; delete c.heldOut }
+/** The sync record's `flagged`, or undefined when it is not that shape (it is then dropped whole). */
+function validFlagged(value: unknown): GitSyncFlagged | undefined {
+  const f = value as Record<string, unknown> | null
+  if (!f || typeof f !== 'object' || !Array.isArray(f.documents) || !Array.isArray(f.deletions) || !Array.isArray(f.stores)) return undefined
+  const documents = f.documents as Array<Record<string, unknown> | null>
+  if (!documents.every(d => d && typeof d === 'object' && typeof d.path === 'string' && safePath(d.path) && objectId(d.blob))) return undefined
+  if (!f.deletions.every(p => typeof p === 'string' && safePath(p))) return undefined
+  if (!f.stores.every(folder => typeof folder === 'string' && (folder === '' || safePath(folder)))) return undefined
+  return { documents: documents.map(d => ({ path: d!.path as string, blob: d!.blob as string, kind: knownKind(d!.kind) })), deletions: [...f.deletions as string[]], stores: [...f.stores as string[]] }
+}
 
 export function createGitVaultSync(options: GitVaultSyncOptions) {
   const started=new Set<string>()
@@ -115,14 +137,18 @@ export function createGitVaultSync(options: GitVaultSyncOptions) {
         r.reason = { code: 'operation-failed', message: 'Git could not finish contacting the repository.' }
       }
       if (!objectId(r.remoteTip)) delete r.remoteTip
+      if (r.flagged !== undefined) { const flagged = validFlagged(r.flagged); if (flagged) r.flagged = flagged; else delete r.flagged }
       return r
     } catch { return empty }
   }
   const save = (vault: string, r: GitSyncRecord) => options.settings.set(key(vault, 'record'), JSON.stringify(r), 'Git vault sync state', { log: false })
   function result(vault: string, r = record(vault), pending: GitSyncDocument[] = [], c?: Context, internalPending: string[] = [], pendingUnknown = false): GitVaultSyncResult {
     const on = enabled(vault)
-    return { state: !on ? 'off' : r.reason ? 'stopped' : r.pairs.length ? 'needs-you' : (pending.length || internalPending.length) ? 'waiting-to-send' : c?.selection?.candidates.some(p => inVault(c,p.path)) ? 'held' : r.incoming.length ? 'incoming' : 'up-to-date',
-      enabled: on, computerName, held: c ? c.selection?.candidates.filter(p => inVault(c,p.path)).map(p => ({path:localPath(c,p.path),cause:p.cause,state:p.state === 'changed' ? 'changed' as const : 'needs-checking' as const})) ?? [] : [], pending, incoming: r.incoming, pairs: r.pairs, warnings: r.warnings ?? [], internalPending, ...(pendingUnknown ? { pendingUnknown: true as const } : {}),
+    const secret: GitSyncHeldFile[] = c?.heldNowValue?.documents.map(d => ({ path: d.path, cause: 'secret' as const, state: 'changed' as const, kind: d.kind })) ?? []
+    const held: GitSyncHeldFile[] = c ? [...(c.selection?.candidates.filter(p => inVault(c,p.path)).map(p => ({path:localPath(c,p.path),cause:p.cause,state:p.state === 'changed' ? 'changed' as const : 'needs-checking' as const})) ?? []), ...secret] : []
+    const heldHistory = c && secret.length ? { folders: [...c.heldOut?.stores ?? []].sort().map(folder => ({ folder, name: folder === '' ? basename(c.vault) : folder.split('/').at(-1)! })), removals: c.heldOut?.removals ?? 0 } : undefined
+    return { state: !on ? 'off' : r.reason ? 'stopped' : r.pairs.length ? 'needs-you' : (pending.length || internalPending.length) ? 'waiting-to-send' : held.length ? 'held' : r.incoming.length ? 'incoming' : 'up-to-date',
+      enabled: on, computerName, held, pending, incoming: r.incoming, pairs: r.pairs, warnings: r.warnings ?? [], internalPending, ...(heldHistory ? { heldHistory } : {}), ...(pendingUnknown ? { pendingUnknown: true as const } : {}),
       ...(on && r.reason ? { reason: r.reason, ...(isLargeSyncRefusal(r.reason.code)&&r.retryBlock?{retryBlock:r.retryBlock}:{}) } : {}), ...(r.lastSentAt !== undefined ? { lastSentAt: r.lastSentAt } : {}),
       ...(r.lastReceived ? { lastReceived: r.lastReceived } : {}), ...(r.checkedAt !== undefined ? { checkedAt: r.checkedAt } : {}),
       ...(c ? { location: { host: c.host, repository: c.repository, branch: c.branch, localPath: c.localPath } } : {}) }
@@ -187,16 +213,47 @@ export function createGitVaultSync(options: GitVaultSyncOptions) {
     for (const d of await changes(c, 'HEAD')) map.set(d.path, d)
     for (const path of nul(await c.git.ok(['ls-files', '--others', '--exclude-standard', '--full-name', '-z']))) if (isDocument(c, path)) map.set(localPath(c, path), { path: localPath(c, path), kind: 'new' })
     for (const doc of map.values()) { const large=selected.large.get(c.prefix+doc.path); if(large&&!selected.candidates.some(p=>p.path===large.path))selected.candidates.push({...large,state:'needs-checking'}) }
-    return [...map.values()].filter(d => !selected.large.has(c.prefix+d.path))
+    // Ticket 14: a document still held for the secret check, and a held removal, are not waiting to be sent.
+    const held = await heldNow(c, r), documents = new Set(held.documents.map(d => d.path)), out = c.heldOut ??= { stores: new Set(), removals: 0 }
+    out.removals = 0
+    const listed: GitSyncDocument[] = []
+    for (const d of map.values()) {
+      if (selected.large.has(c.prefix + d.path) || documents.has(d.path)) continue
+      if (held.deletions.includes(d.path) && !await lstat(join(c.root, c.prefix + d.path)).then(() => true, () => false)) { out.removals++; continue }
+      listed.push(d)
+    }
+    return listed
+  }
+  /** Ticket 14: the recorded held documents whose bytes are still those that were held, with the recorded deletions and
+   *  stores while at least one is. Never reads a large file, a link, a non-file or a file over the scan's limit. */
+  function heldNow(c: Context, r: GitSyncRecord): Promise<HeldNow> {
+    return c.heldNow ??= (async () => {
+      const selected = await selection(c), documents: HeldNow['documents'] = []
+      for (const doc of r.flagged?.documents ?? []) {
+        const path = c.prefix + doc.path, file = join(c.root, path)
+        if (selected.large.has(path)) continue
+        const st = await lstat(file).catch(() => null)
+        if (!st || !st.isFile() || st.isSymbolicLink() || st.size > 10 * 1024 * 1024) continue
+        const blob = await c.git.text(['hash-object', `--path=${path}`, '--', file]).catch(() => undefined)
+        if (blob === doc.blob) documents.push(doc)
+      }
+      const value = documents.length ? { documents, deletions: r.flagged!.deletions, stores: r.flagged!.stores } : { documents: [], deletions: [], stores: [] }
+      c.heldNowValue = value
+      return value
+    })()
   }
   async function internalPending(c: Context, r: GitSyncRecord): Promise<string[]> {
     const selected = await selection(c)
     const paths = await dirty(c)
     if (r.remoteTip) for (const path of nul(await c.git.ok(['diff', '--no-ext-diff', '--no-textconv', '--name-only', '--no-renames', '-z', r.remoteTip, 'HEAD']))) paths.add(path)
     const tree = await entries(c.git, 'HEAD'), forked = new Set(forkedJournals(tree)), pending: string[] = []
+    const stores = new Set((await heldNow(c, r)).stores.map(store => storeFromRecord(c, store))), out = c.heldOut ??= { stores: new Set(), removals: 0 }
+    out.stores = new Set()
     for(const path of forked) paths.add(path)
     for (const path of paths) if (path.startsWith(c.prefix) && sharedInternal(path)) {
       if (selected.large.has(path)) continue
+      // Ticket 14: a held Collection's history waits with its held document.
+      if (inStores(path, stores, p => inVault(c, p))) { out.stores.add(storeToRecord(c, storeOf(path)!)); continue }
       if (forked.has(path)) {
         const views = new Map<string, FileImage>(); await observeFiles(c.root, [path], views)
         const bytes = views.get(path)?.bytes
@@ -210,8 +267,10 @@ export function createGitVaultSync(options: GitVaultSyncOptions) {
     const fault = await bundledToolFault('gitleaks', 'Git LFS')
     if (fault) refuse('tools-missing', bundledToolSentence(fault))
   }
-  async function scan(c: Context, parent: string, tree: string) {
-    const docs = await changes(c, parent, tree), paths = docs.filter(d => d.kind !== 'removed').map(d => c.prefix + d.path)
+  /** The secret check of every blob `tree` adds over `parent`, after every fail-closed check, without refusing on a
+   *  finding (ticket 14). `direct`: the paths scanned as their own blob, not as an entry unpacked from a history pack. */
+  async function scanFindings(c: Context, parent: string, tree: string): Promise<{ findings: SecretFinding[]; direct: Set<string> }> {
+    const docs = await changes(c, parent, tree), paths = docs.filter(d => d.kind !== 'removed').map(d => c.prefix + d.path), direct = new Set<string>()
     // Compare merges against their remote parent: received bytes are not newly sent bytes.
     const all = nul(await c.git.ok(['diff', '--no-ext-diff', '--no-textconv', '--name-only', '--no-renames', '--diff-filter=ACMRT', '-z', parent, tree, '--']))
     const map = await entries(c.git, tree), blobs: ScanBlob[] = []; let total = 0
@@ -221,7 +280,7 @@ export function createGitVaultSync(options: GitVaultSyncOptions) {
       const size = Number(await c.git.text(['cat-file', '-s', e.oid]))
       if (size > 10 * 1024 * 1024 || (total += size) > 64 * 1024 * 1024) refuse('scanner-unavailable', 'The document is too large for the secret check. Nothing was committed.', inVault(c, path) ? localPath(c, path) : path)
       const bytes = await c.git.ok(['cat-file', 'blob', e.oid])
-      blobs.push({path,oid:e.oid,bytes})
+      blobs.push({path,oid:e.oid,bytes}); direct.add(path)
       for(const packed of packedHistoryBlobs(path,bytes)) { if((total+=packed.bytes.length)>64*1024*1024)refuse('scanner-unavailable','The preserved history is too large for the secret check.',path); blobs.push({path:packed.path,oid:e.oid,bytes:packed.bytes}) }
     }
     if (await bundledToolFault('gitleaks')) refuse('scanner-unavailable', bundledToolSentence('gitleaks'), docs[0]?.path ?? all[0])
@@ -232,21 +291,28 @@ export function createGitVaultSync(options: GitVaultSyncOptions) {
       if (await bundledToolFault('gitleaks')) refuse('scanner-unavailable', bundledToolSentence('gitleaks'))
       refuse('scanner-unavailable', bundledGitleaks() ? bundledScannerFailureSentence : 'The secret check is unavailable. Install or repair gitleaks, then try again.', docs[0]?.path ?? all[0])
     }
-    if (checked.findings.length) {
-      const path = checked.findings[0].path
-      refuse('secret-found', 'A possible password or key was found. Remove it from the document, then try again.', inVault(c, path) ? localPath(c, path) : path)
-    }
+    return { findings: checked.findings, direct }
   }
-  async function commit(c: Context, tree: string, parents: string[]): Promise<string> {
-    await scan(c, parents[parents.length - 1], tree)
+  function secretFound(c: Context, path: string): never {
+    return refuse('secret-found', 'A possible password or key was found. Remove it from the document, then try again.', inVault(c, path) ? localPath(c, path) : path)
+  }
+  /** Refuses on any finding. Every commit WriteFlex makes and every outgoing commit passes this. */
+  async function scan(c: Context, parent: string, tree: string) {
+    const { findings } = await scanFindings(c, parent, tree)
+    if (findings.length) secretFound(c, findings[0].path)
+  }
+  /** `scannedClean`: the tree localTip has just scanned against the same parent with no finding; it is not scanned twice. */
+  async function commit(c: Context, tree: string, parents: string[], scannedClean?: string): Promise<string> {
+    if (scannedClean !== tree) await scan(c, parents[parents.length - 1], tree)
     const count = (await changes(c, parents[0], tree)).length
     const subject = count === 0 ? 'version history' : count + (count === 1 ? ' document' : ' documents')
     return (await c.git.ok(['-c', `user.name=WriteFlex on ${computerName}`, '-c', 'user.email=writeflex@localhost', 'commit-tree', tree,
       ...parents.flatMap(p => ['-p', p])], {}, Buffer.from(`WriteFlex: ${subject} from ${computerName}\n\nWriteFlex-Sync: vault-v1\nWriteFlex-Computer: ${computerName}\n`))).toString().trim()
   }
   const timing = { now, sleep, wait: options.lockWaitMs ?? 180_000, poll: options.lockPollMs ?? 1000 }
-  async function localTip(c: Context, scratch: string, head: string, paths: Set<string>): Promise<string> {
+  async function localTip(c: Context, scratch: string, head: string, paths: Set<string>, remote: string): Promise<string> {
     const env = { GIT_INDEX_FILE: join(scratch, 'vault-index') }
+    c.scanned = false; delete c.held
     await c.git.ok(['read-tree', head], env)
     const staged = new Set(nul(await c.git.ok(['diff', '--no-ext-diff', '--no-textconv', '--cached', '--name-only', '--no-renames', '-z', head, '--'])))
     for (const path of nul(await selectedWorktreeDiff(c.git, c.root, ['diff', '--no-ext-diff', '--no-textconv', '--name-only', '--no-renames', '-z'], await selection(c)))) {
@@ -268,9 +334,37 @@ export function createGitVaultSync(options: GitVaultSyncOptions) {
       tree = await c.git.text(['write-tree'], env)
     }
     const old = await c.git.text(['rev-parse', `${head}^{tree}`])
+    if (tree === old) return head
+    c.scanned = true
+    const found = await scanFindings(c, head, tree)
+    if (!found.findings.length) return commit(c, tree, [head], tree)
+    // Ticket 14 (ADR-0055): a flagged document is held back with its copies, its Collections' history and their removals;
+    // the rest is committed. Anything the held set does not account for stops the whole send, as before.
+    const t0 = await entries(c.git, tree), where = { isDocument: (p: string) => isDocument(c, p), inVault: (p: string) => inVault(c, p), vaultFolder: vaultFolder(c) }
+    const held = heldSet(found.findings, found.direct, headTree, t0, where)
+    if ('tooMany' in held) secretFound(c, held.tooMany)
+    const first = [...held.documents.keys()][0], loose = uncovered(found.findings, held, where.inVault)
+    if (loose || !first) secretFound(c, first ?? loose!.path)
+    // The other copy touched what is held: no hold. A send stops; a receive takes the stopped receive.
+    const base = await c.git.run(['merge-base', head, remote])
+    if (base.code !== 0) secretFound(c, first)
+    const theirs = nul(await c.git.ok(['diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--name-only', '-z', base.out.toString().trim(), remote]))
+    if (touchesHeld(theirs, held, where.inVault)) secretFound(c, first)
+    // Remove every held path first, so a path that is a file on one side and a folder on the other can be restored.
+    const restore = heldPaths(held, headTree, t0, where.inVault)
+    await c.git.ok(['update-index', '--force-remove', '-z', '--stdin'], env, Buffer.from(restore.join('\0') + '\0'))
+    const lines = restore.flatMap(path => { const e = headTree.get(path); return e ? [`${e.mode} ${e.oid}\t${path}\0`] : [] })
+    if (lines.length) await c.git.ok(['update-index', '--add', '-z', '--index-info'], env, Buffer.from(lines.join('')))
+    tree = await c.git.text(['write-tree'], env)
+    // A guard against a build error, not a replacement for the scan `commit` runs on what is committed.
+    const committed = await entries(c.git, tree)
+    if (changedPaths(headTree, committed).some(path => held.blobs.has(committed.get(path)?.oid ?? '') || inStores(path, held.stores, where.inVault))) secretFound(c, first)
+    c.held = held
     return tree === old ? head : commit(c, tree, [head])
   }
-  async function integrate(c: Context, scratch: string, head: string, ours: string, remote: string, unsaved: readonly string[], warnings: GitSyncWarning[], from: string, live: Map<string, Buffer>) {
+  /** `keepLiveLocal`: a stopped receive; this Mac's uncommitted journal bytes never enter the merge (ticket 14). A hold in
+   *  `c.held` keeps its stores at ours, and the merged tree is checked against it before anything is committed. */
+  async function integrate(c: Context, scratch: string, head: string, ours: string, remote: string, unsaved: readonly string[], warnings: GitSyncWarning[], from: string, live: Map<string, Buffer>, keepLiveLocal = false) {
     const oursTree = await entries(c.git, ours), theirsTree = await entries(c.git, remote)
     const base = await c.git.text(['merge-base', head, remote])
     const selected = (await selection(c)).large
@@ -320,7 +414,8 @@ export function createGitVaultSync(options: GitVaultSyncOptions) {
     for (const path of selected.keys()) await set(path,oursTree.get(path))
     const eligibleTree=(tree:Map<string,TreeEntry>)=>new Map([...tree].filter(([p])=>!selected.has(p)))
     await reconcileInternals({ git: c.git, root: c.root, prefix: c.prefix, ours: eligibleTree(oursTree), theirs: eligibleTree(theirsTree),
-      base: eligibleTree(await entries(c.git, base)), ownName: computerName, otherName: from, live, oursFirst: ours < remote, conflicts: new Set(conflicts), set, warnings })
+      base: eligibleTree(await entries(c.git, base)), ownName: computerName, otherName: from, live, oursFirst: ours < remote, conflicts: new Set(conflicts), set, warnings,
+      keepLiveLocal, ...(c.held ? { hold: (path: string) => inStores(path, c.held!.stores, p => inVault(c, p)) } : {}) })
     // Rename detection is advisory for pair labels only. Tree merging and all change sets use no-renames.
     const renames = new Map<string, string>(), renameFields = nul(await c.git.ok(['diff', '--no-ext-diff', '--no-textconv', '--find-renames', '--name-status', '-z', base, remote, '--', '.', ...[...selected.keys()].map(p=>`:(top,exclude,literal)${p}`)]))
     for (let i = 0; i < renameFields.length;) {
@@ -359,12 +454,22 @@ export function createGitVaultSync(options: GitVaultSyncOptions) {
     }
     for (const path of localChanged) if (isDocument(c, path) && oursTree.has(path) && resolved.get(path)?.oid !== oursTree.get(path)!.oid) refuse('operation-failed', 'The prepared update did not preserve this Mac’s document. No writing was changed.', localPath(c, path))
     tree = await c.git.text(['write-tree'], env)
+    if (c.held) await checkMergedHold(c, c.held, oursTree, theirsTree, await entries(c.git, tree))
     const oursTreeId = await c.git.text(['rev-parse', `${ours}^{tree}`]), remoteTreeId = await c.git.text(['rev-parse', `${remote}^{tree}`])
     let tip: string
     if (tree === remoteTreeId && (await c.git.run(['merge-base', '--is-ancestor', ours, remote])).code === 0) tip = remote
     else if (tree === oursTreeId && (await c.git.run(['merge-base', '--is-ancestor', remote, ours])).code === 0) tip = ours
     else tip = await commit(c, tree, ours === remote ? [ours] : [ours, remote])
     return { tip, tree, pairs, incoming: (await changes(c, ours, tree)).filter(d=>!selected.has(c.prefix+d.path)) }
+  }
+  /** Ticket 14: the merged tip carries every held path exactly as one side had it, and nothing it changes from the remote
+   *  has a flagged blob. A guard against a build error in the merge, not a replacement for the scans. */
+  async function checkMergedHold(c: Context, held: HeldSet, ours: Map<string, TreeEntry>, theirs: Map<string, TreeEntry>, merged: Map<string, TreeEntry>) {
+    const first = [...held.documents.keys()][0], heldPath = (p: string) => held.documents.has(p) || held.deletions.has(p) || inStores(p, held.stores, q => inVault(c, q))
+    for (const path of new Set([...ours.keys(), ...theirs.keys(), ...merged.keys()])) {
+      if (heldPath(path) && !sameEntry(merged.get(path), ours.get(path)) && !sameEntry(merged.get(path), theirs.get(path))) secretFound(c, first)
+    }
+    if (changedPaths(theirs, merged).some(path => held.blobs.has(merged.get(path)?.oid ?? ''))) secretFound(c, first)
   }
   async function preparedIndex(c: Context, scratch: string, original: Buffer, head: string, tip: string, deferred = new Set<string>()) {
     const path = join(scratch, 'final-index'), env = { GIT_INDEX_FILE: path }
@@ -433,6 +538,15 @@ export function createGitVaultSync(options: GitVaultSyncOptions) {
     let held: Awaited<ReturnType<typeof acquireIndex>> | undefined
     let scratch: string | undefined
     let retrySnapshot: (() => GitSyncRetryBlock) | undefined
+    // Ticket 14: what the latest secret check held back, once one has run in this attempt (null: it ran and held nothing).
+    let flagged: HeldSet | null | undefined
+    const keepFlagged = (r: GitSyncRecord) => {
+      if (flagged === undefined) return r
+      delete r.flagged
+      if (flagged) r.flagged = { documents: [...flagged.documents].map(([path, d]) => ({ path: localPath(c, path), blob: d.blob, kind: d.kind })),
+        deletions: [...flagged.deletions].sort().map(path => localPath(c, path)), stores: [...flagged.stores].sort().map(store => storeToRecord(c, store)) }
+      return r
+    }
     const warnings: GitSyncWarning[] = []
     try {
       // Pin the preparation snapshot; revalidate again after the short installation lock.
@@ -481,11 +595,12 @@ export function createGitVaultSync(options: GitVaultSyncOptions) {
         await observeFiles(c.root, affected, observed)
         let blocked: GitSyncReason | undefined
         const receiveDeferred = new Set<string>(selected.large.keys())
-        try { ours = await localTip(c, scratch, head, paths) }
+        try { ours = await localTip(c, scratch, head, paths, remote); if (c.scanned) flagged = c.held ?? null }
         catch (error) {
           if (send || !(error instanceof GitSyncFailure) || !['secret-found', 'scanner-unavailable'].includes(error.reason.code)) throw error
           // Receiving never commits flagged local bytes. Keep every dirty vault path uncommitted,
-          // including the original staged version; only integrate the already committed head.
+          // including the original staged version; only integrate the already committed head. The previous hold record
+          // stays (a refused scan holds nothing new); this Mac's live journal bytes stay out of the merge (integrate).
           blocked = error.reason
           for (const path of paths) if (inVault(c, path)) receiveDeferred.add(path)
           for (const path of call.unsavedPaths ?? []) {
@@ -495,7 +610,7 @@ export function createGitVaultSync(options: GitVaultSyncOptions) {
           ours = head
         }
         await checkObserved(c.root, observed, c.prefix)
-        const merged = await integrate(c, scratch, head, ours, remote, blocked ? [] : call.unsavedPaths ?? [], warnings, from, new Map([...observed].flatMap(([p,image]) => image ? [[p,image.bytes] as const] : [])))
+        const merged = await integrate(c, scratch, head, ours, remote, blocked ? [] : call.unsavedPaths ?? [], warnings, from, new Map([...observed].flatMap(([p,image]) => image ? [[p,image.bytes] as const] : [])), !!blocked)
         const newTree = await entries(c.git, merged.tip)
         const planned = await planFiles(c.git, c.root, c.prefix, new Map([...oldTree].filter(([p])=>!selected.large.has(p))), new Map([...newTree].filter(([p])=>!selected.large.has(p))), paths, observed)
         const privateJournals = new Set(forkedJournals(newTree).filter(path => path.startsWith(c.prefix) && (observed.get(path) ?? planned.find(p=>p.path===path)?.before)))
@@ -506,6 +621,30 @@ export function createGitVaultSync(options: GitVaultSyncOptions) {
             const before=await image(join(c.root,packed.path))
             if(before?.bytes.equals(packed.bytes))plan.push({path:packed.path,before,after:null})
           }
+        }
+        let indexSkip = receiveDeferred
+        const outsideGit = new Set<string>()
+        if (blocked) {
+          // Ticket 14, receiving while stopped: what the other Mac changed in a deferred ledger is merged with this Mac's
+          // rows on disk only (the merged bytes may carry this Mac's flagged text, so they never enter Git's object store).
+          const forked = new Set([...forkedJournals(oldTree), ...forkedJournals(newTree)])
+          const blob = async (e?: TreeEntry) => e ? c.git.ok(['cat-file', 'blob', e.oid]) : null
+          for (const path of [...receiveDeferred]) {
+            if (selected.large.has(path) || forked.has(path) || sameEntry(oldTree.get(path), newTree.get(path))) continue
+            const kind = internalKind(path)
+            if (kind === 'value') throw new GitSyncFailure(blocked)
+            if (kind !== 'ledger') continue
+            const before = observed.get(path) ?? null
+            const merged = mergeLedger(path, await blob(oldTree.get(path)), before?.bytes ?? null, await blob(newTree.get(path)), true)
+            if (merged === 'fork' || merged.damaged) throw new GitSyncFailure(blocked)
+            receiveDeferred.delete(path)
+            for (let i = plan.length - 1; i >= 0; i--) if (plan[i].path === path) plan.splice(i, 1)
+            if (!before || !before.bytes.equals(merged.bytes)) { plan.push({ path, before, after: { bytes: merged.bytes, mode: before ? before.mode : 0o644 } }); outsideGit.add(path) }
+          }
+          // The index takes the merged tip's entry for every deferred path except large files and the writer's own staged version.
+          const original = join(scratch, 'original-index'); await writeFile(original, originalIndex)
+          const staged = nul(await c.git.ok(['diff', '--no-ext-diff', '--no-textconv', '--cached', '--name-only', '--no-renames', '-z', head, '--'], { GIT_INDEX_FILE: original }))
+          indexSkip = new Set([...selected.large.keys(), ...staged])
         }
         if (blocked) for (const path of receiveDeferred) {
           if (selected.large.has(path)) continue
@@ -520,7 +659,7 @@ export function createGitVaultSync(options: GitVaultSyncOptions) {
         }
         // A dirty sibling which staged exactly the incoming bytes must still not have its index changed.
         for (const path of paths) if (!path.startsWith(c.prefix) && (oldTree.get(path)?.oid !== newTree.get(path)?.oid || oldTree.get(path)?.mode !== newTree.get(path)?.mode)) siblingBlocked()
-        const index = await preparedIndex(c, scratch, originalIndex, head, merged.tip, receiveDeferred)
+        const index = await preparedIndex(c, scratch, originalIndex, head, merged.tip, indexSkip)
         const writePaths = plan.filter(change => change.after).map(change => change.path)
         await checkConversions(c.git, writePaths)
         const attrsEnv = { GIT_INDEX_FILE: join(scratch, 'incoming-attributes') }
@@ -566,9 +705,9 @@ export function createGitVaultSync(options: GitVaultSyncOptions) {
         const latest = await context(c.vault)
         if (latest.gitDir !== c.gitDir || latest.branch !== c.branch || latest.remote !== c.remote || latest.host !== c.host || latest.repository !== c.repository) refuse('repository-changed', 'The repository changed while sync was preparing.')
         if (await c.git.text(['rev-parse', 'HEAD']) !== head || !(await readFile(c.index)).equals(originalIndex)) refuse('repository-changed', 'Another tool changed the repository while sync was preparing. Try again.')
-        await prepareTransaction(c, head, merged.tip, originalIndex, index, plan, {prefix:c.prefix,from,at:now()})
+        await prepareTransaction(c, head, merged.tip, originalIndex, index, plan, {prefix:c.prefix,from,at:now()}, outsideGit)
         let application: Awaited<ReturnType<typeof applyFiles>>
-        try { application = await applyFiles(c.root, plan, options.checkpoint, c.prefix, path => warn(warnings, { code: 'local-write-preserved', path, message: 'A newer local save was kept during rollback.' }), options.ownWrite, options.withFileLock) }
+        try { application = await applyFiles(c.root, plan, options.checkpoint, c.prefix, path => warn(warnings, { code: 'local-write-preserved', path, message: 'A newer local save was kept during rollback.' }), options.ownWrite, options.withFileLock, ledgerMarks(c)) }
         catch(error) { await clearTransaction(c); if(error instanceof GitSyncFailure && error.reason.code==='local-changes' && error.reason.document && isDocument(c,c.prefix+error.reason.document))error.clash={document:error.reason.document,from}; throw error }
         let advanced = false, installed = false
         try {
@@ -594,7 +733,8 @@ export function createGitVaultSync(options: GitVaultSyncOptions) {
         for (const path of application.deferred) warn(warnings, { code: 'internal-write-deferred', path: localPath(c, path), message: 'An internal file changed during sync. Its latest local bytes were kept for the next round.' })
         for (const pair of merged.pairs) facts.pairs.set(pair.id, pair['local'])
         if (merged.incoming.length) facts.received = { count: merged.incoming.length, paths: boundedPaths(merged.incoming.map(d => d.path)), from }
-        const r = record(c.vault)
+        if (flagged?.documents.size) facts.held = { count: flagged.documents.size, paths: boundedPaths([...flagged.documents.keys()].map(path => localPath(c, path))) }
+        const r = keepFlagged(record(c.vault))
         // Arrivals stay listed until the next send: a receive that brings nothing new (a follow-up queued behind
         // 'Sync now', or a periodic check) must not replace an arrival the writer has not seen with 'Up to date'.
         // The kept list keeps its own source and time; `received` is what this operation itself brought in.
@@ -605,7 +745,7 @@ export function createGitVaultSync(options: GitVaultSyncOptions) {
       }
       return refuse('push-rejected', 'The other copy kept changing. Try again shortly.')
     } catch (error) {
-      const r = { ...record(c.vault), warnings }
+      const r = keepFlagged({ ...record(c.vault), warnings })
       if (error instanceof GitSyncFailure && isLargeSyncRefusal(error.reason.code) && retrySnapshot) {
         r.retryBlock = { ...retrySnapshot(), ...(error.reason.retryAt !== undefined ? { expiresAt: error.reason.retryAt } : {}) }
         await save(c.vault, r)
@@ -670,7 +810,7 @@ export function createGitVaultSync(options: GitVaultSyncOptions) {
           const provenanceNotices=(record(vault).warnings??[]).filter(w=>w.message.includes('computer could not be confirmed'))
           const uncertain=await protectLiveJournals(c!,forkedJournals(await entries(c!.git,'HEAD')).filter(p=>p.startsWith(c!.prefix)&&!initialSelection.large.has(p)),options)
           if(uncertain.length){const r=record(vault);for(const path of uncertain)warn(provenanceNotices,{code:'history-kept',path:localPath(c!,path),message:'Version history is kept but not shown in the list on this Mac because its computer could not be confirmed.'});for(const notice of provenanceNotices)warn(r.warnings??=[],notice);await save(vault,r)}
-          await recoverTransaction(c!, timing, options, async pairs=>{if(pairs.length){const r=record(vault),known=new Set(r.pairs.map(p=>p.id));for(const pair of pairs)if(!known.has(pair.id))facts.pairs.set(pair.id,pair['local']);await save(vault,{...r,pairs:[...new Map([...r.pairs,...pairs].map(p=>[p.id,p])).values()]})}})
+          await recoverTransaction(c!, timing, options, async pairs=>{if(pairs.length){const r=record(vault),known=new Set(r.pairs.map(p=>p.id));for(const pair of pairs)if(!known.has(pair.id))facts.pairs.set(pair.id,pair['local']);await save(vault,{...r,pairs:[...new Map([...r.pairs,...pairs].map(p=>[p.id,p])).values()]})}},provenanceNotices)
           const selected = await selection(c!, ['HEAD'])
           if (record(vault).reason?.code === 'large-file-needs-checking') { const r = record(vault); delete r.reason; save(vault, r) }
           let largeChecks: import('./git-vault-sync-types').GitSyncLargeCheck[] | undefined
@@ -691,10 +831,10 @@ export function createGitVaultSync(options: GitVaultSyncOptions) {
             }
           }
           if(provenanceNotices.length){const r=record(vault);for(const notice of provenanceNotices)warn(r.warnings??=[],notice);await save(vault,r)}
-          delete c!.selection
+          delete c!.selection; forgetHeldNow(c!)
           return { ...result(vault, record(vault), await pending(c!, record(vault)), c, await internalPending(c!, record(vault))), received, ...(largeChecks ? { largeChecks } : {}) }
         } catch (error) {
-          delete c!.selection
+          delete c!.selection; forgetHeldNow(c!)
           const r = record(vault)
           r.reason = error instanceof GitSyncFailure ? error.reason : { code: 'operation-failed', message: 'Sync could not finish. Your local writing was kept.' }
           save(vault, r)

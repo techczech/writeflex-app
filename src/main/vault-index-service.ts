@@ -151,7 +151,7 @@ export class VaultIndexService {
 
   async #detect(ws: Workspace, settings: VaultWorkSettings, cache: RootCache): Promise<{ index: VaultIndex; listed: MarkdownFile[]; folders: string[] }> {
     const root = ws.root
-    const [listed, folders] = await Promise.all([ws.listFiles(), ws.listFolders()])
+    const { files: listed, folders } = await ws.listFilesAndFolders()
     // One shared read of each file with search: refresh over the same in-scope listing search uses.
     await ws.searchIndex.refresh(listed.filter((file) => isPathInSearchScope(file.path)))
     const byPath = new Map(listed.map((file) => [file.path, file]))

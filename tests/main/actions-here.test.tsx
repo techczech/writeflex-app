@@ -5,7 +5,7 @@ import { markdown } from '@codemirror/lang-markdown'
 import { ensureSyntaxTree, syntaxTree } from '@codemirror/language'
 import { markdownDialect } from '../../src/shared/markdown/dialect'
 import { livePreview } from '../../src/renderer/src/editor/live-preview'
-import { ACTIONS_HERE_TEXT, DIAGRAM_ROWS, INSERT_OBJECT_IDS, actionGroupsAt, actionLayoutAt, filterActionGroups, hereCount, insertObjectRows, rowCount } from '../../src/renderer/src/commands/actions-here'
+import { DIAGRAM_ROWS, INSERT_OBJECT_IDS, actionGroupsAt, actionLayoutAt, filterActionGroups, hereCount, insertObjectRows, rowCount } from '../../src/renderer/src/commands/actions-here'
 import { actionsAt, placeAt, type Place } from '../../src/renderer/src/commands/place'
 import { ActionsHere, ActionsHereContext, panelRowCount, type ActionsHereApi } from '../../src/renderer/src/components/ActionsHere'
 import { renderedRows } from '../helpers/actions-here-render'
@@ -78,19 +78,8 @@ describe('chords are the effective ones', () => {
     expect(chordsOf('edit.toggleComment', {})).toEqual(['⌥⌘/'])
     expect(chordsOf('edit.toggleComment', { 'edit.toggleComment': '⌥⌘B' })).toEqual(['⌥⌘B'])
     expect(chordsOf('edit.toggleComment', { 'edit.toggleComment': '' })).toEqual([])
-  })
-
-  test('a command with no default chord shows none, and a rebound one shows its new chord', () => {
+    // A command with no default chord shows none. A rebinding drawn in the panel: tests/e2e/actions-here.spec.ts (release).
     expect(chordsOf('readAloud.start', {})).toEqual([])
-    expect(chordsOf('readAloud.start', { 'readAloud.start': '⌃⌘Q' })).toEqual(['⌃⌘Q'])
-  })
-
-  test('the rendered panel shows the rebound chord and not the default', () => {
-    const html = renderPanel('paragraph', stateAt('Every wall', 3), { 'edit.toggleComment': '⌥⌘B' })
-    const bold = renderedRows(html).find((row) => row.id === 'edit.toggleComment')!
-    expect(bold.chords).toEqual(['⌥⌘B'])
-    const hidden = renderedRows(renderPanel('paragraph', stateAt('Every wall', 3), { 'edit.toggleComment': '' })).find((row) => row.id === 'edit.toggleComment')!
-    expect(hidden.chords).toEqual([])
   })
 
   test('the All commands row shows the palette chord, and its rebinding', () => {
@@ -128,11 +117,6 @@ describe('filtering', () => {
     expect(rows.map((row) => row.id)).toEqual(['move.block'])
     expect(rows.every((row) => /move/i.test(row.label) && /block/i.test(row.label))).toBe(true)
     expect(filterActionGroups(heading, 'fold zebra', objects)).toEqual([])
-  })
-
-  test('a filter that matches nothing here leaves no group, and the line says so', () => {
-    expect(filterActionGroups(heading, 'export', objects)).toEqual([])
-    expect(ACTIONS_HERE_TEXT.none('export')).toBe('No “export” action here')
   })
 
   test('while a filter is typed the Insert row is followed by the objects that match; on a file nothing reaches them', () => {

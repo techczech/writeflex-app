@@ -2,7 +2,7 @@ import { afterAll, expect } from 'bun:test'
 import { execFileSync } from 'node:child_process'
 import { constants } from 'node:fs'
 import { createHash } from 'node:crypto'
-import { cp, mkdtemp, mkdir, writeFile, readFile, readdir, lstat, rm, realpath, open, chmod } from 'node:fs/promises'
+import { access, cp, mkdtemp, mkdir, writeFile, readFile, readdir, lstat, rm, realpath, open, chmod } from 'node:fs/promises'
 import { join, dirname } from 'node:path'
 import { tmpdir } from 'node:os'
 import { SnapshotStore } from '@bridle/core'
@@ -10,6 +10,7 @@ import { ChangeStore } from '../../src/main/changes'
 import { VersionStore } from '../../src/main/versions'
 import { Workspace } from '../../src/main/workspace'
 import { bundledGitEnv, systemGit } from '../../src/main/developer-tools'
+import { bundledGitLfs } from '../helpers/bundled-git'
 // This import fails first until the main-process module exists; no Electron or installed app is involved.
 const { createGitVaultSync } = await import('../../src/main/git-vault-sync')
 const { SettingsStore } = await import('../../src/main/settings')
@@ -85,7 +86,7 @@ export function fixtureForFile() {
     for (const result of await Promise.allSettled(templates.values())) {
       if (result.status === 'fulfilled') await result.value.close()
     }
-  })
+  }, 60_000)
   return async (subfolder = false, enabled = true) => {
     // A case that changes TMPDIR owns and removes that directory early.
     if (tmpdir() !== runTemp) return fixture(subfolder, enabled)
@@ -161,10 +162,11 @@ export function largeFixtureForFile(sizes = LARGE_FIXTURE_SIZES) {
       throw error
     }
   }
+  // Removing a template with large-file baselines can outlast Bun's 5 s hook limit on a loaded Mac.
   afterAll(async () => {
     const template = await pending?.catch(() => undefined)
     await template?.close()
-  })
+  }, 60_000)
   const base = async () => (await (pending ??= prepare())).base
   return {
     base,
@@ -174,6 +176,8 @@ export function largeFixtureForFile(sizes = LARGE_FIXTURE_SIZES) {
 
 /** Run real LFS clean, smudge, and local transfer once before copying a large baseline. */
 export async function prepareLargeFiles(f: Fixture, sizes: number[]) {
+  // Never let `git lfs` fall back to a copy on PATH: these tests must run the Git LFS WriteFlex ships.
+  await access(bundledGitLfs, constants.X_OK).catch(() => { throw new Error(`WriteFlex's own Git LFS is missing at ${bundledGitLfs}: run bun scripts/fetch-git-tools.ts`) })
   const paths = ['inspection.lfs', 'large.bin']
   const log = join(f.base, 'lfs-calls.txt'), filter = join(f.base, 'lfs-filter')
   const quote = (s: string) => "'" + s.replaceAll("'", "'\\''") + "'"
@@ -181,7 +185,8 @@ export async function prepareLargeFiles(f: Fixture, sizes: number[]) {
     '#!/bin/sh',
     'log="${0%/*}/lfs-calls.txt"',
     `printf '%s\\n' "$1" >> "$log"`,
-    'exec /opt/homebrew/bin/git-lfs "$@" 2>> "$log"',
+    // The Git LFS WriteFlex carries, as sync runs it; never the machine's own (the Studio has no Homebrew copy).
+    `exec ${quote(bundledGitLfs)} "$@" 2>> "$log"`,
     '',
   ].join('\n'))
   await chmod(filter, 0o755)

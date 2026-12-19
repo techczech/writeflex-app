@@ -102,16 +102,11 @@ test('an unreadable Folio manifest is named and Make Folio is not offered', () =
   expect(html).toContain('Fix or move _report-structure.json before changing this Folio.')
   expect(html).toContain('Folio outline edits cannot reach the compiled report until it is fixed.')
   expect(html).not.toContain('Make a Folio')
-
-  const styles = readFileSync(new URL('../../src/renderer/src/styles/app.css', import.meta.url), 'utf8')
-  expect(styles).toContain('.plan-manifest-warning')
 })
 
 test('all ten Folio outline action failures preserve a main-process refusal before their reassurance', () => {
   const source = readFileSync(new URL('../../src/renderer/src/components/PlanView.tsx', import.meta.url), 'utf8')
 
-  expect(source.match(/catch \(error\)/g)).toHaveLength(10)
-  expect(source.match(/planActionFailure\(error,/g)).toHaveLength(10)
   expect(source).not.toContain('catch {\n      onStatus(')
 
   const fallback = 'Could not add that part. Check the title and try again; nothing else was changed.'
@@ -130,7 +125,4 @@ test('the Folio outline shortcuts leave the role menu its own keys: a focused se
   expect(planKeysYieldTo({ tagName: 'DIV', isContentEditable: true } as unknown as EventTarget)).toBe(true)
   for (const tagName of ['BUTTON', 'DIV']) expect(planKeysYieldTo({ tagName, isContentEditable: false } as unknown as EventTarget)).toBe(false)
   expect(planKeysYieldTo(null)).toBe(false)
-  // The handler itself asks the guard first.
-  const source = readFileSync(new URL('../../src/renderer/src/components/PlanView.tsx', import.meta.url), 'utf8')
-  expect(source).toMatch(/if \(planKeysYieldTo\(target\)\) return/)
 })

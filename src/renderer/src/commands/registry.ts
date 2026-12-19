@@ -83,9 +83,10 @@ type CommandDefinition = { keyAliases?: readonly string[]; noMenu?: string; id: 
  * each state; `labelNamed` is the same with `{name}` filled in from a parameter the live row supplies (a folder).
  */
 export function commandLabel(command: Pick<CommandDefinition, 'label' | 'labelWhenOn' | 'labelWhenOff' | 'labelNamed'>, live?: { checked?: boolean; name?: string }): string {
+  // A named label with no toggle state reads as its `on` form (Highlight text with Cyan).
+  if (live?.name && command.labelNamed) return (live.checked === false ? command.labelNamed.off : command.labelNamed.on).replace('{name}', live.name)
   if (live?.checked === undefined) return command.label
   const on = live.checked
-  if (live.name && command.labelNamed) return (on ? command.labelNamed.on : command.labelNamed.off).replace('{name}', live.name)
   return (on ? command.labelWhenOn : command.labelWhenOff) ?? command.label
 }
 
@@ -579,6 +580,15 @@ const commandDefinitions: CommandDefinition[] = [
   // proposed ⌘⇧O, which Open Outline has held since 0.6 — so, by the ADR-0019 standing rule, the
   // Shelf takes a free chord in the Room's own ⌃⌘ family (⌃⌘R Room, ⌃⌘S Shelf) and carries on.
   { id: 'readingRoom.searchShelf', label: 'Search the Shelf', keys: '⌃⌘S', group: 'Reading room', surfaces: ['palette', 'sheet'], sheetColumn: 2 },
+  // The rail's Mark and bookmark actions (ADR-0032, Command discovery). Keyless by design: the locked
+  // mockup's ⌘B and ⌘⇧K are taken (⌘B bold; ⇧⌘K Quick Open, reserved), so each ships palette-listed,
+  // in the sheet and rebindable. App runs each through the same Room handler as its rail button, and
+  // the highlight row names the retained colour live (labelNamed, filled from the Room's own state).
+  { id: 'readingRoom.startHighlighting', label: 'Reading Room: Highlight text', labelNamed: { on: 'Reading Room: Highlight text with {name}', off: 'Reading Room: Highlight text with {name}' }, keywords: ['highlight', 'mark', 'colour', 'color', 'annotate'], group: 'Reading room', surfaces: ['palette', 'sheet'], sheetColumn: 2 },
+  { id: 'readingRoom.chooseHighlightColour', label: 'Reading Room: Choose highlight colour…', keywords: ['highlight', 'colour', 'color', 'yellow', 'cyan', 'rose', 'green', 'violet'], group: 'Reading room', surfaces: ['palette', 'sheet'], sheetColumn: 2 },
+  { id: 'readingRoom.captureArea', label: 'Reading Room: Capture chart or table', keywords: ['area', 'image', 'figure', 'chart', 'table', 'capture', 'snapshot'], group: 'Reading room', surfaces: ['palette', 'sheet'], sheetColumn: 2 },
+  { id: 'readingRoom.dropBookmark', label: 'Reading Room: Drop Reading Bookmark', keywords: ['bookmark', 'position', 'place'], group: 'Reading room', surfaces: ['palette', 'sheet'], sheetColumn: 2 },
+  { id: 'readingRoom.goToBookmark', label: 'Reading Room: Go to Reading Bookmark…', keywords: ['bookmark', 'jump', 'position', 'thumb index'], group: 'Reading room', surfaces: ['palette', 'sheet'], sheetColumn: 2 },
   // Citing an item you have no PDF of is the commonest citation case (ADR-0009), so this is reachable
   // without opening any document: the Shelf becomes a picker and the chip lands at the caret.
   { id: 'citation.insertReference', label: 'Insert reference…', group: 'Capture and ideas', surfaces: ['palette', 'sheet'], sheetColumn: 1 },

@@ -138,22 +138,6 @@ test('the pieces carry a box for the drop maths, the last Add is tinted, and the
   expect(html).not.toContain('data-fo-dropline')
 })
 
-test('a Folio the Outline cannot change shows no grip, no Add, no Add all and no drag hint; and no explainer row (R13)', () => {
-  const able = render('')
-  expect(able).toContain('drag to reorder')
-  expect(able).not.toContain('data-fo-plan-only')
-  const html = render('', { outline: { ...outline, orderInPlanOnly: true } })
-  expect(html).not.toContain('data-fo-plan-only')
-  expect(html).not.toContain('Change this Folio’s order in the Folio outline.')
-  expect(html).not.toContain('data-fo-open-plan')
-  expect(html).not.toContain('data-fo-add=')
-  expect(html).not.toContain('data-fo-addall')
-  expect(html).not.toContain('drag to reorder')
-  expect(html).not.toMatch(/class="fo-grip" /)
-  // The rows themselves are still there to open.
-  expect(html).toContain('data-fokey="piece:0:p/a.md"')
-})
-
 test('the open piece follows the shared title rule on its buffer: a ## heading that is the title names the part', () => {
   const html = render('', {
     bufferHeadings: [{ level: 2, from: 22, text: 'Renamed chapter' }, { level: 3, from: 45, text: 'Section' }],

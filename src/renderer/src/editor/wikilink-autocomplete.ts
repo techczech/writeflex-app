@@ -59,7 +59,10 @@ export function wikilinkCompletionEdit(doc: string, from: number, to: number, la
 function pickerState(state: EditorState, previous: WikilinkPickerState, pieces: () => WikilinkCompletionPiece[]): WikilinkPickerState {
   const selection = state.selection.main
   if (!selection.empty) return CLOSED_PICKER
-  const target = detectWikilinkPickerTarget(state.doc.toString(), selection.head)
+  // A target never leaves the caret's line, so only that line is read (this runs on every transaction).
+  const line = state.doc.lineAt(selection.head)
+  const inLine = detectWikilinkPickerTarget(line.text, selection.head - line.from)
+  const target = inLine && { from: line.from + inLine.from, query: inLine.query }
   if (!target) return CLOSED_PICKER
   const matches = wikilinkPickerMatches(pieces(), target.query)
   if (!matches.length) return CLOSED_PICKER

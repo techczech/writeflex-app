@@ -5,6 +5,7 @@ const { createHash } = require('node:crypto')
 const { closeSync, openSync, readFileSync, readSync, readdirSync } = require('node:fs')
 const { createRequire } = require('node:module')
 const { dirname, join, relative, resolve } = require('node:path')
+const { electronHelpers, executableMemory, gitleaksPath, readPlist, signedEntitlements, verifyHelperExecutable } = require('./lib/macos-signing.cjs')
 
 const builderRequire = createRequire(require.resolve('app-builder-lib'))
 const { FuseV1Options, FuseVersion, getCurrentFuseWire } = builderRequire('@electron/fuses')
@@ -38,10 +39,6 @@ function* machoFiles(root) {
   }
 }
 
-function readPlist(path, input) {
-  return JSON.parse(execFileSync('/usr/bin/plutil', ['-convert', 'json', '-o', '-', '--', path], { input, encoding: 'utf8' }))
-}
-
 function codesignDetails(path) {
   // codesign sends the description to stderr. Capture both streams without printing them.
   const result = spawnSync('/usr/bin/codesign', ['-dvv', path], { encoding: 'utf8' })
@@ -56,7 +53,7 @@ function verifyBackupExecutable(resources, suffix = '') {
   return path
 }
 
-function verifyMac(app, { fusesOnly, adhoc }) {
+function verifyMac(app, { fusesOnly, adhoc, product }) {
   const contents = join(app, 'Contents')
   const backup = verifyBackupExecutable(join(contents, 'Resources'))
   const info = readPlist(join(contents, 'Info.plist'))
@@ -76,11 +73,18 @@ function verifyMac(app, { fusesOnly, adhoc }) {
   if (!files.includes(main)) throw new Error('main executable missing from the Mach-O inventory')
   // gitleaks embeds a WebAssembly engine that makes native code at start; under the hardened runtime it is killed
   // at launch without this one entitlement. No other file may carry it, and gitleaks may carry nothing else.
-  const gitleaks = join(contents, 'Resources', 'gitleaks', 'gitleaks')
-  const executableMemory = 'com.apple.security.cs.allow-unsigned-executable-memory'
+  const gitleaks = join(app, gitleaksPath)
   if (!files.includes(gitleaks)) throw new Error('bundled gitleaks missing from the Mach-O inventory')
-  const renderers = files.filter(file => /\/Frameworks\/[^/]+ \(Renderer\)\.app\/Contents\/MacOS\//.test(file))
-  if (renderers.length !== 1) throw new Error('expected one Electron renderer helper')
+  const { sanitizeFileName } = builderRequire('builder-util/out/filename')
+  const helpers = new Set()
+  let renderer
+  for (const helper of electronHelpers(app, product ?? sanitizeFileName(info.CFBundleName, true))) {
+    if (!files.includes(helper.executable)) continue
+    verifyHelperExecutable(helper)
+    helpers.add(helper.executable)
+    if (helper.renderer) renderer = helper.executable
+  }
+  if (!renderer) throw new Error('expected Electron renderer helper missing from the Mach-O inventory')
   for (const file of files) {
     const label = relative(app, file)
     const details = codesignDetails(file)
@@ -92,22 +96,19 @@ function verifyMac(app, { fusesOnly, adhoc }) {
     if (executable && hardened !== !adhoc) {
       throw new Error(`unexpected hardened runtime state: ${label}`)
     }
-    const xml = execFileSync('/usr/bin/codesign', ['-d', '--entitlements', ':-', file], { encoding: 'utf8' })
-    const values = xml.trim() ? readPlist('-', xml) : {}
-    if (!values || typeof values !== 'object' || Array.isArray(values)) throw new Error(`invalid entitlement dictionary: ${label}`)
-    const electronHelper = /\/Frameworks\/[^/]+ Helper(?: \([^)]+\))?\.app\/Contents\/MacOS\//.test(file)
-    for (const [name, value] of Object.entries(values)) {
-      const allowed = file === gitleaks ? name === executableMemory && value === true
-        : name === jit && value === true && (file === main || electronHelper)
-      if (!allowed) {
-        throw new Error(`unexpected entitlement ${name} on ${label}`)
+    for (const { arch, values } of signedEntitlements(file)) {
+      const slice = `${label} (${arch})`
+      for (const [name, value] of Object.entries(values)) {
+        const allowed = file === gitleaks ? name === executableMemory && value === true
+          : name === jit && value === true && (file === main || helpers.has(file))
+        if (!allowed) throw new Error(`unexpected entitlement ${name} on ${slice}`)
       }
-    }
-    if ((file === main || renderers.includes(file)) && values[jit] !== true) {
-      throw new Error(`missing JIT entitlement on ${label}`)
-    }
-    if (file === gitleaks && values[executableMemory] !== true) {
-      throw new Error(`missing executable-memory entitlement on ${label}`)
+      if ((file === main || file === renderer) && values[jit] !== true) {
+        throw new Error(`missing JIT entitlement on ${slice}`)
+      }
+      if (file === gitleaks && values[executableMemory] !== true) {
+        throw new Error(`missing executable-memory entitlement on ${slice}`)
+      }
     }
   }
   const proof = adhoc ? 'ad-hoc signatures and entitlements' : `team ${team} signatures, hardened runtime and entitlements`
@@ -139,7 +140,7 @@ exports.afterSign = async context => {
     const unsignedDirectory = context.targets.length === 0 &&
       (process.env.CSC_IDENTITY_AUTO_DISCOVERY === 'false' || context.packager.platformSpecificBuildOptions.identity === null) &&
       /^Signature=adhoc$/m.test(codesignDetails(app))
-    await verify(app, { fusesOnly: unsignedDirectory })
+    await verify(app, { fusesOnly: unsignedDirectory, product: context.packager.appInfo.sanitizedProductName })
   }
 }
 
