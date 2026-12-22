@@ -9,23 +9,43 @@ export const LARGE_SYNC_BYTES = 100_000_000
 export type LargeCandidate = { path: string; cause: 'lfs' | 'size'; state: 'metadata-equal' | 'needs-checking' | 'changed'; evidence: string; indexMtime?: number }
 export type SyncSelection = { large: Map<string, LargeCandidate>; candidates: LargeCandidate[]; exclude: string[] }
 
-/** Index debug output is NUL-delimited at the path; its following stat block has a fixed grammar.
- * Parsing a missing/unknown stat block never grants equality. Git's object sizes do not unpack blobs. */
-export async function selectSyncFiles(git: SyncGit, root: string, revisions: string[] = ['HEAD']): Promise<SyncSelection> {
-  const indexPath = await git.text(['rev-parse', '--path-format=absolute', '--git-path', 'index'])
-  const indexTime = (await lstat(indexPath, { bigint: true })).mtimeNs
-  const debug = (await git.ok(['ls-files', '--stage', '--debug', '-z'])).toString()
-  const staged = new Map<string, { mode: string; oid: string; stat: string }>()
+export type IndexEntry = { mode: string; oid: string; stat: string; mtime: number; flags: string }
+/** Every stage-0 entry of the index `env` names, with its cached stat block. Reads the index only, never the worktree. */
+export async function indexEntries(git: SyncGit, env: Record<string, string> = {}): Promise<Map<string, IndexEntry>> {
+  const debug = (await git.ok(['ls-files', '--stage', '--debug', '-z'], env)).toString()
+  const staged = new Map<string, IndexEntry>()
   let offset = 0
   while (offset < debug.length) {
     const end = debug.indexOf('\0', offset)
     if (end < 0) refuse('unsupported', 'Git returned unreadable file metadata.')
     const line = debug.slice(offset, end), match = /^(\d+) ([a-f0-9]+) 0\t([\s\S]+)$/.exec(line)
-    const stats = /^  ctime: \d+:\d+\n  mtime: \d+:\d+\n  dev: \d+\tino: \d+\n  uid: \d+\tgid: \d+\n  size: \d+\tflags: [0-9a-f]+\n/.exec(debug.slice(end + 1))
+    const stats = /^  ctime: \d+:\d+\n  mtime: (\d+):\d+\n  dev: \d+\tino: \d+\n  uid: \d+\tgid: \d+\n  size: \d+\tflags: ([0-9a-f]+)\n/.exec(debug.slice(end + 1))
     if (!match || !stats || !safePath(match[3])) refuse('unsupported', 'Git returned unreadable file metadata.')
-    staged.set(match[3], { mode: match[1], oid: match[2], stat: stats[0] })
+    staged.set(match[3], { mode: match[1], oid: match[2], stat: stats[0], mtime: Number(stats[1]), flags: stats[2] })
     offset = end + 1 + stats[0].length
   }
+  return staged
+}
+/** Git checks a cached entry by content only while its mtime is not older than the index file's (racy rule). Every index
+ *  WriteFlex installs with new bytes is newer than the one it replaces, so an entry it keeps (a sibling, a deferred or an
+ *  unchanged path) that was racy against `second` would stop being checked and hide a same-size in-place edit from every
+ *  later diff. Re-adding each such entry with the same mode and blob clears its stat block, so Git checks its bytes next
+ *  time; nothing is read. `keep` entries (held large files) keep their stat; flagged entries (skip-worktree,
+ *  assume-unchanged, intent-to-add), gitlinks and conflicts are left as they are. */
+export async function clearRacyStats(git: SyncGit, env: Record<string, string>, second: number, keep: (path: string) => boolean) {
+  const racy: string[] = []
+  for (const [p, e] of await indexEntries(git, env)) {
+    if (keep(p) || e.flags !== '0' || !['100644', '100755', '120000'].includes(e.mode) || e.mtime < second) continue
+    racy.push(`${e.mode} ${e.oid}\t${p}\0`)
+  }
+  if (racy.length) await git.ok(['update-index', '-z', '--index-info'], env, Buffer.from(racy.join('')))
+}
+/** Index debug output is NUL-delimited at the path; its following stat block has a fixed grammar.
+ * Parsing a missing/unknown stat block never grants equality. Git's object sizes do not unpack blobs. */
+export async function selectSyncFiles(git: SyncGit, root: string, revisions: string[] = ['HEAD']): Promise<SyncSelection> {
+  const indexPath = await git.text(['rev-parse', '--path-format=absolute', '--git-path', 'index'])
+  const indexTime = (await lstat(indexPath, { bigint: true })).mtimeNs
+  const staged = await indexEntries(git)
   const trees = await Promise.all(revisions.map(r => entries(git, r)))
   const untracked = nul(await git.ok(['ls-files', '--others', '--exclude-standard', '--full-name', '-z']))
   const paths = [...new Set([...staged.keys(), ...trees.flatMap(t => [...t.keys()]), ...untracked])]

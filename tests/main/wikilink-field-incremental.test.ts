@@ -135,6 +135,23 @@ function countDocumentCopies(): { count: number; restore: () => void } {
   return copies
 }
 
+test('a resolution change indexes targets once across all link lines without copying the document', () => {
+  const doc = 'See [[Target]] and [[Missing]].\n'.repeat(500)
+  const state = EditorState.create({ doc, extensions: [wikilinkField] })
+  let reads = 0
+  const resolutions = [{ get target() { reads++; return 'Target' }, display: 'Target', to: 'target.md' }]
+  const copies = countDocumentCopies()
+  try {
+    const next = state.update({ effects: setWikilinkResolutions.of(resolutions) }).state
+    const marks = drawn(next.field(wikilinkField).decorations)
+    expect(reads).toBe(1)
+    expect(copies.count).toBe(0)
+    expect(marks).toEqual(expected(next))
+  } finally {
+    copies.restore()
+  }
+})
+
 test('typing a letter and asking for the link at the caret never copy the document', () => {
   const doc = Array.from({ length: 2000 }, (_, i) => `Line ${i} links [[Piece ${i % 50}]] and [[Idea ${i}|an idea]] in passing.`).join('\n')
   let state = EditorState.create({ doc, extensions: [wikilinkField] })

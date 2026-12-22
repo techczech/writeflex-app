@@ -187,9 +187,12 @@ export async function reconcileInternals(input: {
 }
 /**
  * Recovery's ledger merge: the interrupted `after` joins a ledger saved again since the crash. `before` is the ledger the
- * plan replaced (null: absent or unknown). In the change ledger a row the writer has since decided or removed stays as
- * the writer left it; the incoming row is taken only where the current one is still the `before` row. Other ledgers are
- * only appended to, so they merge as a receive merges them.
+ * plan replaced (null: absent or unknown). In the change ledger, per id: where the current row is still the `before` row
+ * the incoming row is taken; where the incoming row is still the `before` row, or the current row already carries every
+ * field it changed, the current row stays; where both Macs changed the row, the two meet as a receive meets them
+ * (`mergeChangeJournalCopies`: a decision over pending stands, two different rows are both kept), so the other Mac's row
+ * is never dropped. A row the writer removed stays removed. Other ledgers are only appended to, so they merge as a
+ * receive merges them.
  */
 export function recoverLedger(path: string, before: Buffer | null, current: Buffer | null, after: Buffer): { bytes: Buffer; damaged: boolean } | 'fork' {
   if (!current) return { bytes: after, damaged: false }
@@ -197,11 +200,22 @@ export function recoverLedger(path: string, before: Buffer | null, current: Buff
   const own = lines(current), other = lines(after), rows = own.valid.map(parseChangeLine), incoming = other.valid.map(parseChangeLine)
   if (!CHANGES.test(path) || own.chained || other.chained || !rows.every(r => r !== null) || !incoming.every(r => r !== null)) return mergeLedger(path, before, current, after, true)
   const was = new Map(lines(before ?? EMPTY).valid.map(parseChangeLine).flatMap(r => r ? [[r.id, JSON.stringify(r)] as const] : []))
-  const theirs = new Map(incoming.map(r => [r.id, r])), mine = new Set(rows.map(r => r.id))
-  const kept = rows.map(r => was.get(r.id) === JSON.stringify(r) ? theirs.get(r.id) ?? r : r)
+  const theirs = new Map(incoming.map(r => [r.id, r])), mine = new Set(rows.map(r => r.id)), both: typeof incoming = []
+  const kept = rows.map(r => {
+    const base = was.get(r.id), t = theirs.get(r.id)
+    if (base === JSON.stringify(r)) return t ?? r
+    if (t && JSON.stringify(t) !== base && !carries(r, t, base)) both.push(t)
+    return r
+  })
   // With a damaged line the missing row may be the damaged one, so it is restored instead of read as removed.
   const added = incoming.filter(r => !mine.has(r.id) && (own.damaged || !was.has(r.id)))
-  return { bytes: Buffer.from(serializeChanges(mergeChangeJournalCopies(kept, [added]))), damaged: own.damaged }
+  return { bytes: Buffer.from(serializeChanges(mergeChangeJournalCopies(kept, [[...both, ...added]]))), damaged: own.damaged }
+}
+/** Whether `current` already holds every field `incoming` changed from `base` (an edit made on top of the incoming row). */
+function carries(current: object, incoming: object, base: string | undefined): boolean {
+  if (base === undefined) return JSON.stringify(current) === JSON.stringify(incoming)
+  const was = JSON.parse(base) as Record<string, unknown>, r = current as Record<string, unknown>, t = incoming as Record<string, unknown>
+  return [...new Set([...Object.keys(was), ...Object.keys(t)])].every(k => JSON.stringify(t[k]) === JSON.stringify(was[k]) || JSON.stringify(t[k]) === JSON.stringify(r[k]))
 }
 const CHANGES = /\/changes(?:[- ].*)?\.jsonl$/
 const EMPTY = Buffer.alloc(0)

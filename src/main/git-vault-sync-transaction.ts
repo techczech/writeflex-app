@@ -7,12 +7,14 @@ import { archiveSource } from './git-vault-sync-private-history'
 import type { GitSyncPair, GitSyncWarning, GitVaultSyncOptions } from './git-vault-sync-types'
 /** Short index ownership and durable index-before-branch recovery; never reclaim an unknown lock. */
 import { randomUUID, createHash } from 'node:crypto'
-import { open, readFile, lstat, unlink, rename, rm, mkdir, chmod } from 'node:fs/promises'
-import { constants } from 'node:fs'
+import { open, readFile, lstat, link, unlink, rename, rm, mkdir, chmod } from 'node:fs/promises'
+import { constants, lstatSync, renameSync, type BigIntStats } from 'node:fs'
 import { refuse } from './git-vault-sync-types'
 import type { SyncGit } from './git-vault-sync-git'
 type Repository = { root: string; index: string; branch: string; git: SyncGit; machineId: string }
-type Owner = { app: 'WriteFlex'; machineId: string; pid: number; nonce: string; ino: number; dev: number; birthtimeMs: number }
+/** `restored`: written just before a rollback puts the original index file's times on the lock. On APFS a time earlier
+ *  than the file's creation also moves its birth time back, so from then on the lock is known by its bytes and that time. */
+type Owner = { app: 'WriteFlex'; machineId: string; pid: number; nonce: string; ino: number; dev: number; birthtimeMs: number; restored?: { size: number; hash: string; mtimeMs: number } }
 /** `data`, `oldIndex` and `nextIndex` are the inline base64 form written before December 2026; still read, never written. */
 type Transaction = { prefix?:string; from?:string; at?:number; app: 'WriteFlex'; machineId: string; branch: string; before: string; after: string; oldIndex?: string; oldIndexFile?: string; oldIndexSize?: number; nextHash: string; nextIndex?: string; nextIndexFile?: string; nextIndexSize?: number
   files?: {path:string;beforeHash:string|null;afterHash:string|null;oid?:string;data?:string;blobFile?:string;size?:number;mode?:number;beforeSize?:number}[] }
@@ -26,6 +28,9 @@ const blobDir = (c: Repository) => `${c.index}.writeflex-transaction-blobs`
 export const transactionLimits = { json: 64 * 1024 * 1024, blob: 1024 * 1024 * 1024 }
 const markPath = (c: Repository, path: string) => join(blobDir(c), `landed-${hash(Buffer.from(path))}`)
 const present = (path: string) => lstat(path).then(() => true, () => false)
+/** Seconds a microsecond before `ns`. Node sets file times through a double (a few hundred nanoseconds either side), and an
+ *  index file a little older only checks more entries by content, never fewer. */
+const justBefore = (ns: bigint) => Math.max(1, Number(ns / 1_000_000_000n) + Number(ns % 1_000_000_000n) / 1e9 - 1e-6) // second 0 turns Git's racy check off
 /** Marks each ledger whose planned bytes reached the disk. Its rows cannot show that afterwards: a writer who reverses
  *  an incoming decision leaves the row exactly as it was before the sync. */
 export const ledgerMarks = (c: Repository) => async (path: string, on: boolean): Promise<void> => {
@@ -71,14 +76,64 @@ async function durable(path: string, data: unknown) {
     await rename(temp, path)
   } finally { await unlink(temp).catch(() => undefined) }
 }
+/** The recorded lock: same device and inode, and either its birth time or (after a rollback set its times) its exact bytes
+ *  and restored time. A foreign lock on a reused inode is new, so it has neither. */
+async function owned(path: string, owner: Owner): Promise<boolean> {
+  let handle: Awaited<ReturnType<typeof open>> | undefined
+  try {
+    // Reject links and special files even where O_NOFOLLOW is unavailable.
+    const entry = await lstat(path)
+    if (!entry.isFile() || entry.ino !== owner.ino || entry.dev !== owner.dev) return false
+    handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+    const lock = await handle.stat()
+    if (!lock.isFile() || lock.ino !== owner.ino || lock.dev !== owner.dev) return false
+    if (lock.birthtimeMs === owner.birthtimeMs) return true
+    const r = owner.restored
+    if (!r || !Number.isSafeInteger(r.size) || typeof r.hash !== 'string' || typeof r.mtimeMs !== 'number' || lock.size !== r.size || Math.abs(lock.mtimeMs - r.mtimeMs) > 1) return false
+    return hash(await handle.readFile()) === r.hash
+  } catch { return false } finally { await handle?.close() }
+}
+function busy(): never {
+  refuse('index-busy', 'Another Git operation is using this repository. Try again after it finishes.')
+}
+/** The first check avoids disturbing a known foreign lock. Only the second authorises deletion:
+ *  the public name may have changed right up to the rename. Apply the same rule to the owner
+ *  record, since another WriteFlex process can acquire the lock as soon as we move it. */
+async function removeOwned(path: string, matches: (candidate: string) => Promise<boolean>) {
+  if (!await matches(path)) return false
+  const saved = `${path}.${randomUUID()}.tmp`
+  try { await rename(path, saved) }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') busy(); throw error }
+  if (!await matches(saved)) {
+    // A copy could strand Git's open handle on the wrong file. Restore the inode itself.
+    try { await link(saved, path) }
+    catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (code !== 'ENOENT' && code !== 'EEXIST') {
+        // Without hard links Node has no exclusive rename. Check and restore in the
+        // same tick, leaving the displaced file alone if the name is already taken.
+        try { if (!lstatSync(path, { throwIfNoEntry: false })) renameSync(saved, path) }
+        catch { /* preserve the private name if restoration fails */ }
+      }
+      busy()
+    }
+    await unlink(saved)
+    busy()
+  }
+  await unlink(saved)
+  return true
+}
+async function release(c: Repository, owner: Owner) {
+  const lock = `${c.index}.lock`
+  // A transient read failure must not orphan a lock by dropping its recovery record.
+  if (!await removeOwned(lock, path => owned(path, owner)) && await present(lock)) return
+  await removeOwned(ownerPath(c), async path => (await json(path) as Owner | null)?.nonce === owner.nonce)
+}
 async function reclaim(c: Repository) {
   const owner = await json(ownerPath(c)) as Owner | null
   if (!owner || owner.app !== 'WriteFlex' || owner.machineId !== c.machineId || !Number.isSafeInteger(owner.pid) || owner.pid <= 0 || !/^[a-f0-9-]{36}$/.test(owner.nonce)) return
   try { process.kill(owner.pid, 0); return } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') return }
-  const lock = await lstat(`${c.index}.lock`).catch(() => null)
-  if (lock && !lock.isSymbolicLink() && lock.ino === owner.ino && lock.dev === owner.dev && lock.birthtimeMs === owner.birthtimeMs) await unlink(`${c.index}.lock`)
-  // An unmatched lock belongs to someone else. Never delete it or adopt its identity.
-  if (!lock || (lock.ino === owner.ino && lock.dev === owner.dev && lock.birthtimeMs === owner.birthtimeMs)) await unlink(ownerPath(c)).catch(() => undefined)
+  await release(c, owner)
 }
 export async function acquireIndex(c: Repository, timing: { now: () => number; sleep: (ms: number) => Promise<void>; wait: number; poll: number }) {
   await reclaim(c)
@@ -88,33 +143,90 @@ export async function acquireIndex(c: Repository, timing: { now: () => number; s
     try { handle = await open(path, 'wx', 0o600) }
     catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
-      if (timing.now() >= deadline) refuse('index-busy', 'Another Git operation is using this repository. Try again after it finishes.')
+      if (timing.now() >= deadline) busy()
       await timing.sleep(Math.min(timing.poll, deadline - timing.now())); continue
     }
-    const identity = await handle.stat(), nonce = randomUUID()
-    let installed = false
-    try { await durable(ownerPath(c), { app: 'WriteFlex', machineId: c.machineId, pid: process.pid, nonce, ino: identity.ino, dev: identity.dev, birthtimeMs: identity.birthtimeMs } satisfies Owner) }
+    let identity = await handle.stat()
+    // Empty FAT locks can share a rounded inode number and birth time. Allocate
+    // a cluster before recording ownership. A positional write leaves offset 0.
+    if (!Number.isSafeInteger(identity.ino)) {
+      try {
+        await handle.write(Buffer.of(0), 0, 1, 0)
+        identity = await handle.stat()
+      } catch (error) {
+        // No owner record exists yet, so nothing could reclaim this lock later (a full FAT
+        // volume fails here with ENOSPC). Remove it now if it is still the file we created.
+        await handle.close()
+        const created: Owner = { app: 'WriteFlex', machineId: c.machineId, pid: process.pid, nonce: randomUUID(), ino: identity.ino, dev: identity.dev, birthtimeMs: identity.birthtimeMs }
+        await removeOwned(path, candidate => owned(candidate, created)).catch(() => false)
+        throw error
+      }
+    }
+    const nonce = randomUUID()
+    const owner: Owner = { app: 'WriteFlex', machineId: c.machineId, pid: process.pid, nonce, ino: identity.ino, dev: identity.dev, birthtimeMs: identity.birthtimeMs }
+    let closed = false
+    try { await durable(ownerPath(c), owner) }
     catch (error) {
       await handle.close()
-      const live = await lstat(path).catch(() => null)
-      if (live?.ino === identity.ino && live.dev === identity.dev && live.birthtimeMs === identity.birthtimeMs) await unlink(path)
+      await removeOwned(path, candidate => owned(candidate, owner))
       throw error
     }
     return {
-      async install(bytes: Buffer) {
+      /** `earlier`: the times of the index file these bytes were read from, put back on them (a rollback). Git checks an
+       *  entry by content only while its mtime is not older than the index file's (racy rule); restored bytes in a newer
+       *  file would stop checking an entry that was racy and hide a same-size in-place edit from every later diff. */
+      async install(bytes: Buffer, earlier?: BigIntStats) {
         const live = await lstat(path)
         if (live.ino !== identity.ino || live.dev !== identity.dev) refuse('repository-changed', 'The index lock changed while sync was applying.')
-        await handle.truncate(0); await handle.writeFile(bytes); await handle.sync(); await handle.close()
-        await rename(path, c.index); installed = true
+        // The index already holds these bytes: leave it, and its time, which Git's racy check reads (close drops the lock).
+        if (bytes.equals(await readFile(c.index))) { await handle.close(); return }
+        await handle.writeFile(bytes); await handle.truncate(bytes.length)
+        if (earlier) {
+          // Recorded first: a crash from here to the rename leaves a lock recovery still knows as its own (reclaim).
+          const mtime = justBefore(earlier.mtimeNs)
+          owner.restored = { size: bytes.length, hash: hash(bytes), mtimeMs: mtime * 1000 }
+          await durable(ownerPath(c), owner)
+          await handle.utimes(justBefore(earlier.atimeNs), mtime)
+        }
+        await handle.sync()
+        // FAT/exFAT can change the inode on the first write. Only trust our open handle.
+        const written = await handle.stat()
+        if (written.ino !== owner.ino) {
+          owner.ino = written.ino
+          owner.birthtimeMs = written.birthtimeMs
+          await durable(ownerPath(c), owner)
+        }
+        await handle.close()
+        // Keep Git excluded until close. Install only from a private name, even
+        // without hard links: renaming index.lock directly could install a replacement.
+        const prepared = `${path}.${randomUUID()}.tmp`
+        let copy
+        try { await link(path, prepared) }
+        catch (error) {
+          const code = (error as NodeJS.ErrnoException).code
+          if (code === 'ENOENT' || code === 'EEXIST' || !await owned(path, owner)) busy()
+          copy = await open(prepared, 'wx', 0o600)
+        }
+        try {
+          if (copy) {
+            try {
+              await copy.writeFile(bytes)
+              if (earlier) await copy.utimes(justBefore(earlier.atimeNs), justBefore(earlier.mtimeNs))
+              await copy.sync()
+            } finally { await copy.close() }
+          } else if (!await owned(prepared, owner)) busy()
+          if (!await owned(path, owner)) busy()
+          await rename(prepared, c.index)
+        } catch (error) {
+          await unlink(prepared).catch(() => undefined)
+          throw error
+        }
       },
       async close() {
+        if (closed) return
+        closed = true
         await handle.close().catch(() => undefined)
-        if (!installed) {
-          const live = await lstat(path).catch(() => null)
-          if (live?.ino === identity.ino && live.dev === identity.dev) await unlink(path)
-        }
-        const owner = await json(ownerPath(c)) as Owner | null
-        if (owner?.nonce === nonce) await unlink(ownerPath(c)).catch(() => undefined)
+        await release(c, owner)
       },
     }
   }

@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.29.0-alpha.16] — 2026-12-22
+
+Git sync is experimental and off by default.
+
+### Changed
+- Typing in long notes with many wiki links is faster.
+
+### Fixed
+- Git sync could miss an edit that kept a document the same length and landed within a second of a sync. The other Mac's version could later overwrite that edit with no conflict copy.
+- After a crash, Git sync could in some cases stay stuck for good, including on USB sticks and SD cards formatted for both Mac and Windows.
+- If the same line was edited on both Macs and WriteFlex crashed in the middle of a sync, Git sync now keeps the other Mac's version, as it does when changes arrive normally.
+- When a document is held back because it is flagged as private, Git sync no longer writes its text into the vault's local Git store.
+
 ## [0.29.0-alpha.15] — 2026-12-19
 
 Git sync is experimental and off by default.

@@ -2,7 +2,7 @@ import { afterAll, expect } from 'bun:test'
 import { execFileSync } from 'node:child_process'
 import { constants } from 'node:fs'
 import { createHash } from 'node:crypto'
-import { access, cp, mkdtemp, mkdir, writeFile, readFile, readdir, lstat, rm, realpath, open, chmod } from 'node:fs/promises'
+import { access, cp, mkdtemp, mkdir, writeFile, readFile, readdir, lstat, rm, realpath, open, chmod, utimes } from 'node:fs/promises'
 import { join, dirname } from 'node:path'
 import { tmpdir } from 'node:os'
 import { SnapshotStore } from '@bridle/core'
@@ -114,6 +114,32 @@ export async function snapshot(f: Awaited<ReturnType<typeof fixture>>, root = f.
   return { tree: await tree(root), index: (await readFile(join(root, '.git/index'))).toString('base64'), head: f.git(root, 'rev-parse', 'HEAD') }
 }
 export async function text(root: string, path: string) { return readFile(join(root, path), 'utf8') }
+// Git sync's racy cases (git-vault-sync-racy-edit.test.ts): an in-place edit Git can only see by its bytes.
+/** Write `next` into `path` in place (same inode) and leave the clone's index exactly as a same-second checkout would:
+ *  the entry carries the edited file's full stat block but the old blob, and the index file is as new as the file. */
+export async function racyInPlaceEdit(f: Fixture, next: string | ((file: string) => Promise<void>), root: string, path: string, before: string) {
+  const file = join(root, path), index = join(root, '.git/index')
+  if (typeof next === 'string') expect(Buffer.byteLength(next)).toBe(Buffer.byteLength(before))
+  const old = f.git(root, 'rev-parse', ':' + path)
+  const second = Math.floor(Date.now() / 1000) - 60
+  if (typeof next === 'string') await writeFile(file, next); else await next(file)
+  await utimes(file, second, second)
+  // Record the edited file's stat block (ctime included) in the index, then put the old blob back under it.
+  f.git(root, 'update-index', '--', path)
+  const fresh = f.git(root, 'rev-parse', ':' + path)
+  const bytes = await readFile(index), at = bytes.indexOf(Buffer.from(fresh, 'hex'))
+  expect(at).toBeGreaterThan(0); expect(bytes.indexOf(Buffer.from(fresh, 'hex'), at + 1)).toBe(-1)
+  Buffer.from(old, 'hex').copy(bytes, at)
+  createHash('sha1').update(bytes.subarray(0, -20)).digest().copy(bytes, bytes.length - 20)
+  await writeFile(index, bytes)
+  await utimes(index, second, second)
+  expect(f.git(root, 'rev-parse', ':' + path)).toBe(old)
+  if (typeof next === 'string') expect(await text(root, path)).toBe(next)
+}
+/** What Git sees as changed against HEAD by content, through sync's own read-only diff (the real index is not rewritten,
+ *  which a plain `git diff` would do, smudging racy entries itself and hiding the state under test). */
+export const gitSees = async (f: Fixture, root = f.a) => (await (await import('../../src/main/git-vault-sync-git')).syncGit(root, f.gitEnv).run(['diff', '--name-only', 'HEAD'])).out.toString().trim()
+
 
 
 // Shared app history for the internal-folder, private-history, secret and rollback cases.
