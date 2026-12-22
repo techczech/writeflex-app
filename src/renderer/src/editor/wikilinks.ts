@@ -27,9 +27,16 @@ function resolutionKey(target: string): string {
   return target.trim().startsWith('./') ? `path:${target}` : `name:${target.toLocaleLowerCase()}`
 }
 
+function indexResolutions(resolutions: WikilinkResolution[]): Map<string, WikilinkResolution> {
+  return new Map(resolutions.map((item) => [resolutionKey(item.target), item]))
+}
+
 /** Pure parser/classifier used by the StateField and headless regression tests. */
 export function wikilinkRanges(doc: string, resolutions: WikilinkResolution[]): WikilinkRange[] {
-  const byTarget = new Map(resolutions.map((item) => [resolutionKey(item.target), item]))
+  return scanLinks(doc, indexResolutions(resolutions))
+}
+
+function scanLinks(doc: string, byTarget: ReadonlyMap<string, WikilinkResolution>): WikilinkRange[] {
   return [...doc.matchAll(WIKILINK)].map((match) => {
     const raw = match[1]
     const separator = raw.indexOf('|')
@@ -74,10 +81,12 @@ function linkMark(link: WikilinkRange): Range<Decoration> {
  */
 function linesRanges(doc: Text, fromLine: number, toLine: number, resolutions: WikilinkResolution[]): WikilinkRange[] {
   const ranges: WikilinkRange[] = []
+  let byTarget: Map<string, WikilinkResolution> | undefined
   for (let number = fromLine; number <= toLine; number++) {
     const line = doc.line(number)
     if (!line.text.includes('[[')) continue
-    for (const link of wikilinkRanges(line.text, resolutions)) ranges.push({ ...link, from: link.from + line.from, to: link.to + line.from })
+    byTarget ??= indexResolutions(resolutions)
+    for (const link of scanLinks(line.text, byTarget)) ranges.push({ ...link, from: link.from + line.from, to: link.to + line.from })
   }
   return ranges
 }

@@ -3,7 +3,7 @@
 // Real `git`, a bare remote and two clones through the shared fixture; no Electron.
 import { test, expect } from 'bun:test'
 import { randomBytes, randomUUID } from 'node:crypto'
-import { readdir, unlink } from 'node:fs/promises'
+import { open, readFile, readdir, rm, unlink, utimes, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { SnapshotStore } from '@bridle/core'
@@ -12,7 +12,7 @@ import { gatedSnapshots } from '../../src/main/gated-snapshots'
 import { setSyncAppendProtection } from '../../src/main/git-vault-sync-private-history'
 // These vaults model vault sync switched on at launch, where history appends protect forked journals.
 setSyncAppendProtection(true)
-import { fixtureForFile, tree, snapshot, text, seed, running, hash } from './git-vault-sync-fixture'
+import { fixtureForFile, tree, snapshot, text, seed, running, hash, racyInPlaceEdit, gitSees } from './git-vault-sync-fixture'
 import { testWithSafeSyncGitAndGitleaks, missingSyncPrerequisite } from './git-sync-prerequisites'
 
 const fixture = fixtureForFile()
@@ -276,3 +276,48 @@ test.skipIf(process.platform !== 'darwin')('a protected restore point still save
     expect((await f.A.send(f.av)).reason?.code).toBe('tools-missing')
   } finally { developerToolsSeams.gitleaks = original; await f.close() }
 }, limit)
+
+// Turning sync off returns the journal to ordinary Git by changing the real index. Git's own writer would read every racy
+// entry (large files included); sync edits a copy Git reads nothing from, keeps racy entries racy, and installs it.
+testWithSafeSyncGitAndGitleaks('releasing forked history reads no file and keeps a racy in-place edit visible for the next receive',async()=>{
+ const {f}=await seeded()
+ try{
+  const counter=join(f.base,'clean-runs');await writeFile(counter,'')
+  f.git(f.a,'config','filter.spy.clean',`echo run >> '${counter}'; cat`);await f.put(f.a,'.git/info/attributes','spy.txt filter=spy\n')
+  await f.put(f.a,'spy.txt','Spy.\n');f.git(f.a,'add','spy.txt');f.git(f.a,'commit','-qm','Spy');f.git(f.a,'push','-q')
+  // spy.txt is racy (its mtime is not older than the index file's) once racyInPlaceEdit dates the index a minute back.
+  const later=Math.floor(Date.now()/1000)-30;await utimes(join(f.a,'spy.txt'),later,later);f.git(f.a,'update-index','--refresh')
+  await racyInPlaceEdit(f,'A document in fork ROUND.\n',f.a,'draft.md','A document in fork round.\n')
+  expect(f.git(f.a,'ls-files','-v',J)).toStartWith('S ')
+  await writeFile(counter,'')
+  await f.A.releaseHistory(f.av)
+  expect(f.git(f.a,'ls-files','-v',J)).toStartWith('H ')
+  expect(await readFile(counter,'utf8')).toBe('')
+  expect((await gitSees(f)).split('\n')).toContain('draft.md')
+  f.git(f.a,'config','--unset','filter.spy.clean');await rm(join(f.a,'.git/info/attributes'))
+  await f.put(f.b,'draft.md','Mac B rewrote the draft here.\n');expect((await f.B.send(f.bv)).reason).toBeUndefined()
+  const result=await f.A.fetchAndIntegrate(f.av)
+  expect(await text(f.a,'draft.md')).toBe('A document in fork ROUND.\n')
+  const pair=result.pairs.find(p=>p['local']==='draft.md')
+  expect(pair).toBeDefined();expect(await text(f.a,pair!.other)).toBe('Mac B rewrote the draft here.\n')
+ }finally{await f.close()}
+},limit)
+
+// A held large file (here over 100 MB) is never read by sync. Turning sync off must still leave its racy entry for ordinary
+// Git to check by content: with a fresh index time and its stat kept, a same-second in-place edit drops out of `git status`
+// and the next pull overwrites it.
+testWithSafeSyncGitAndGitleaks('turning sync off keeps a racy in-place edit of a held large file visible, so a later pull refuses to overwrite it',async()=>{
+ const {f}=await seeded()
+ try{
+  const size=100_000_001,sparse=async(root:string,head:string)=>{const file=await open(join(root,'long.md'),'w');try{await file.truncate(size);await file.write(head,0)}finally{await file.close()}}
+  await sparse(f.a,'TEXT');f.git(f.a,'add','long.md');f.git(f.a,'commit','-qm','Long');f.git(f.a,'push','-q')
+  f.git(f.b,'pull','-q','--ff-only');await sparse(f.b,'BBBB');f.git(f.b,'commit','-qam','B replaces long');f.git(f.b,'push','-q')
+  await racyInPlaceEdit(f,async file=>{const h=await open(file,'r+');try{await h.write('AAAA',0)}finally{await h.close()}},f.a,'long.md','')
+  expect(f.git(f.a,'diff-files','--name-only')).toContain('long.md')
+  await f.A.setEnabled(f.av,false)
+  expect(f.git(f.a,'ls-files','-v',J)).toStartWith('H ')
+  expect(f.git(f.a,'status','--porcelain','--','long.md')).toBe(' M long.md')
+  expect(()=>f.git(f.a,'pull','-q','--ff-only')).toThrow()
+  const kept=await open(join(f.a,'long.md'),'r');try{const head=Buffer.alloc(4);await kept.read(head,0,4,0);expect(head.toString()).toBe('AAAA')}finally{await kept.close()}
+ }finally{await f.close()}
+},limit)

@@ -332,7 +332,7 @@ for (const phase of ['after-write', 'after-index-install']) testWithSafeSyncGitA
   } finally { await f.close() }
 }, 180000)
 
-testWithSafeSyncGitAndGitleaks('S4f a later decision stands, once, and the other Mac’s rows arrive when the crash came before the incoming ledger was written', async () => {
+testWithSafeSyncGitAndGitleaks('S4f when both Macs decided the same change before the incoming ledger was written, both decisions are kept, as a receive keeps them, and the other Mac’s rows arrive', async () => {
   const f = await fixture()
   try {
     const common = await seed(f), second = await addChange(changesOn(f.a), 'Second change')
@@ -343,9 +343,43 @@ testWithSafeSyncGitAndGitleaks('S4f a later decision stands, once, and the other
     await addChange(changesOn(f.b), 'B incoming'); running(await f.B.send(f.bv))
     expect(await child(f, crashBefore('changes.jsonl'), 'fetchAndIntegrate')).toBe(93)
     await changesOn(f.a).setStatus(common.id, 'held')
-    await expectDecisions(f, ['A unsent: pending', 'B incoming: pending', 'Common change: held', 'Second change: rejected'])
+    // Without the crash a receive keeps both decisions (the other Mac's under a derived id); recovery does the same.
+    await expectDecisions(f, ['A unsent: pending', 'B incoming: pending', 'Common change: held', 'Common change: rejected', 'Second change: rejected'])
+    expect((await changesOn(f.a).list()).find(c => c.id === common.id)?.status).toBe('held')
   } finally { await f.close() }
 }, 180000)
+
+testWithSafeSyncGitAndGitleaks('S4l a document renamed after a crash before the incoming ledger was written keeps the other Mac’s decision on its comment', async () => {
+  const f = await fixture()
+  try {
+    await seed(f)
+    const comment = await changesOn(f.a).add({ path: 'draft.md', provenance: 'writer', editClass: 'content', summary: 'A comment', oldText: 'Words', newText: 'Words', isCorrection: false })
+    running(await f.A.send(f.av)); running(await f.B.fetchAndIntegrate(f.bv))
+    await changesOn(f.b).setStatus(comment.id, 'rejected'); running(await f.B.send(f.bv))
+    expect(await child(f, crashBefore('changes.jsonl'), 'fetchAndIntegrate')).toBe(93)
+    // The rename moves the still-open comment, so its row changes on this Mac too.
+    expect(await changesOn(f.a).followRename('draft.md', 'renamed.md')).toBe(1)
+    await expectDecisions(f, ['A comment: pending', 'A comment: rejected', 'Common change: pending'])
+    for (const root of [f.a, f.b]) {
+      const rows = (await changesOn(root).list()).filter(c => c.summary === 'A comment')
+      expect(rows.find(c => c.id === comment.id)).toMatchObject({ path: 'renamed.md', status: 'pending' })
+      expect(rows.find(c => c.id !== comment.id)).toMatchObject({ path: 'draft.md', status: 'rejected' })
+    }
+  } finally { await f.close() }
+}, 180000)
+
+test('recovery keeps a row edited on top of the incoming one once, and meets two different edits as a receive does', () => {
+  const path = '.writeflex/changes.jsonl', row = (o: object) => JSON.stringify({ id: 'c_1', path: 'draft.md', provenance: 'agent', editClass: 'content', category: null, summary: 'S', oldText: 'a', newText: 'b', isCorrection: false, status: 'pending', ts: 1, ...o }) + '\n'
+  const base = Buffer.from(row({})), incoming = Buffer.from(row({ status: 'rejected' }))
+  // The incoming row landed and the writer renamed on top of it (the instant before its mark): one row, nothing lost.
+  const onTop = Buffer.from(row({ status: 'rejected', path: 'renamed.md' }))
+  expect(recoverLedger(path, base, onTop, incoming)).toEqual({ bytes: onTop, damaged: false })
+  // The other Mac left the row alone: the writer's edit stands alone.
+  expect(recoverLedger(path, base, onTop, base)).toEqual({ bytes: onTop, damaged: false })
+  // Both Macs changed it: both rows are kept.
+  const renamed = Buffer.from(row({ path: 'renamed.md' })), merged = recoverLedger(path, base, renamed, incoming)
+  expect(merged !== 'fork' && merged.bytes.toString().trimEnd().split('\n').map(l => JSON.parse(l)).map(r => `${r.id === 'c_1'}:${r.path}:${r.status}`)).toEqual(['true:renamed.md:pending', 'false:draft.md:rejected'])
+})
 
 testWithSafeSyncGitAndGitleaks('S4g a ledger deferred in the interrupted round still takes the incoming rows after the index was installed', async () => {
   const f = await fixture()
@@ -470,6 +504,12 @@ for (const kind of ['restore points', 'chained rows'] as const) testWithSafeSync
     expect(copy).toBeDefined(); expect(await text(f.a, copy!)).toBe(theirs); expect((await lstat(join(f.a, copy!))).mode & 0o777).toBe(0o600)
     expect((await f.A.send(f.av)).reason).toBeUndefined(); expect((await f.B.fetchAndIntegrate(f.bv)).reason).toBeUndefined()
     expect(await text(f.a, path)).toBe(ours); expect(await rowsOn(f.a)).toEqual(all); expect(await rowsOn(f.b)).toEqual(all)
+    // Pinned, not designed: for chained rows the send leaves B's live journal holding A's rows, with B's own row only in
+    // its `.from-…` tail (nothing is lost). Without a crash each Mac keeps its own live journal. No code writes chained rows.
+    if (kind === 'chained rows') {
+      const own = theirs.trimEnd().split('\n').at(-1)!
+      expect(await text(f.b, path)).toBe(ours); expect((await rowsOn(f.b)).has(own)).toBe(true)
+    }
   } finally { await f.close() }
 }, 180000)
 
@@ -498,6 +538,45 @@ testWithSafeSyncGitAndGitleaks('recovering a ledger kept outside Git puts its by
     await rm(c.index + '.lock'); await recoverTransaction(c, timing); expect(await exists(blobs)).toBe(false)
   } finally { await f.close() }
 }, timeout)
+
+testWithSafeSyncGitAndGitleaks('a crashed receive recovers more than 64 MiB of merged ledgers from a small transaction record', async () => {
+  const f = await fixture()
+  try {
+    // Each local ledger exceeds the 10 MiB scan limit, so the receive must merge it outside Git.
+    // Keep each merge under the separate 32 MiB file read limit.
+    const paths = ['.writeflex/versions.jsonl', '.writeflex/folio-versions.jsonl', '.bridle/journal.jsonl']
+    const local = Array.from({ length: 352 }, (_, id) => JSON.stringify({ id, text: 'a'.repeat(64 * 1024) }) + '\n').join('')
+    const incoming = (path: string) => JSON.stringify({ id: 'B', path }) + '\n'
+    for (const path of paths) {
+      await f.put(f.a, path, local)
+      await f.put(f.b, path, incoming(path))
+    }
+    await addChange(changesOn(f.b), 'B incoming')
+    running(await f.B.send(f.bv))
+    expect(await child(f, 'ownWrite:()=>process.exit(93)', 'fetchAndIntegrate')).toBe(93)
+
+    expect((await lstat(record(f))).size).toBeLessThan(16 * 1024)
+    const { files } = JSON.parse(await readFile(record(f), 'utf8'))
+    const planned = (path: string) => files.find((entry: { path: string }) => entry.path === path)
+    const blobs = join(f.a, '.git/index.writeflex-transaction-blobs')
+    let total = 0
+    for (const path of paths) {
+      const file = planned(path)
+      expect(file.blobFile).toBe(hashOf(local + incoming(path)))
+      total += (await lstat(join(blobs, file.blobFile))).size
+    }
+    expect(total).toBeGreaterThan(transactionLimits.json)
+    expect(planned('.writeflex/changes.jsonl').oid)
+      .toBe(f.git(f.b, 'rev-parse', 'HEAD:.writeflex/changes.jsonl'))
+
+    expect((await f.A.status(f.av)).reason).toBeUndefined()
+    for (const path of paths) expect(hashOf(await text(f.a, path))).toBe(hashOf(local + incoming(path)))
+    expect(await summaries(f.a)).toEqual(new Set(['B incoming']))
+    expect(f.git(f.a, 'rev-parse', 'HEAD')).toBe(f.git(f.b, 'rev-parse', 'HEAD'))
+    expect(await exists(record(f))).toBe(false)
+    expect(await exists(blobs)).toBe(false)
+  } finally { await f.close() }
+}, limit)
 
 testWithSafeSyncGitAndGitleaks('outsideGit payloads live in a private folder outside Git’s objects, recover past the record cap and fail closed when altered', async () => {
   const f = await fixture()

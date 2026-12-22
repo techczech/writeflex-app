@@ -5,7 +5,7 @@ const { createHash } = require('node:crypto')
 const { closeSync, openSync, readFileSync, readSync, readdirSync } = require('node:fs')
 const { createRequire } = require('node:module')
 const { dirname, join, relative, resolve } = require('node:path')
-const { electronHelpers, executableMemory, gitleaksPath, readPlist, signedEntitlements, verifyHelperExecutable } = require('./lib/macos-signing.cjs')
+const { electronHelpers, executableMemory, gitleaksPath, readPlist, signedEntitlements } = require('./lib/macos-signing.cjs')
 
 const builderRequire = createRequire(require.resolve('app-builder-lib'))
 const { FuseV1Options, FuseVersion, getCurrentFuseWire } = builderRequire('@electron/fuses')
@@ -53,7 +53,7 @@ function verifyBackupExecutable(resources, suffix = '') {
   return path
 }
 
-function verifyMac(app, { fusesOnly, adhoc, product }) {
+function verifyMac(app, { fusesOnly, adhoc }) {
   const contents = join(app, 'Contents')
   const backup = verifyBackupExecutable(join(contents, 'Resources'))
   const info = readPlist(join(contents, 'Info.plist'))
@@ -61,6 +61,7 @@ function verifyMac(app, { fusesOnly, adhoc, product }) {
   const embedded = info.ElectronAsarIntegrity?.['Resources/app.asar']
   const hash = createHash('sha256').update(getRawHeader(asar).headerString).digest('hex')
   if (embedded?.algorithm !== 'SHA256' || embedded.hash !== hash) throw new Error('missing or incorrect embedded app.asar integrity hash')
+  const helpers = new Set(electronHelpers(app).values())
   if (fusesOnly) {
     console.log('PASS app.asar integrity header (unsigned package stage)')
     return
@@ -75,16 +76,9 @@ function verifyMac(app, { fusesOnly, adhoc, product }) {
   // at launch without this one entitlement. No other file may carry it, and gitleaks may carry nothing else.
   const gitleaks = join(app, gitleaksPath)
   if (!files.includes(gitleaks)) throw new Error('bundled gitleaks missing from the Mach-O inventory')
-  const { sanitizeFileName } = builderRequire('builder-util/out/filename')
-  const helpers = new Set()
-  let renderer
-  for (const helper of electronHelpers(app, product ?? sanitizeFileName(info.CFBundleName, true))) {
-    if (!files.includes(helper.executable)) continue
-    verifyHelperExecutable(helper)
-    helpers.add(helper.executable)
-    if (helper.renderer) renderer = helper.executable
+  for (const executable of helpers) {
+    if (!files.includes(executable)) throw new Error(`Electron helper missing from the Mach-O inventory: ${executable}`)
   }
-  if (!renderer) throw new Error('expected Electron renderer helper missing from the Mach-O inventory')
   for (const file of files) {
     const label = relative(app, file)
     const details = codesignDetails(file)
@@ -103,7 +97,7 @@ function verifyMac(app, { fusesOnly, adhoc, product }) {
           : name === jit && value === true && (file === main || helpers.has(file))
         if (!allowed) throw new Error(`unexpected entitlement ${name} on ${slice}`)
       }
-      if ((file === main || file === renderer) && values[jit] !== true) {
+      if ((file === main || helpers.has(file)) && values[jit] !== true) {
         throw new Error(`missing JIT entitlement on ${slice}`)
       }
       if (file === gitleaks && values[executableMemory] !== true) {
@@ -140,7 +134,7 @@ exports.afterSign = async context => {
     const unsignedDirectory = context.targets.length === 0 &&
       (process.env.CSC_IDENTITY_AUTO_DISCOVERY === 'false' || context.packager.platformSpecificBuildOptions.identity === null) &&
       /^Signature=adhoc$/m.test(codesignDetails(app))
-    await verify(app, { fusesOnly: unsignedDirectory, product: context.packager.appInfo.sanitizedProductName })
+    await verify(app, { fusesOnly: unsignedDirectory })
   }
 }
 

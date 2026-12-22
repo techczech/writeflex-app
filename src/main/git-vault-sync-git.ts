@@ -1,7 +1,7 @@
 import { bundledToolSentence, macHttpsAuthSentence, remoteNotFoundSentence } from '../shared/git-sync-view'
 /** Argument-array Git transport, bounded in time/output. Raw stderr never leaves this module. */
 import { spawn } from 'node:child_process'
-import { mkdtemp, readFile, writeFile, rm, stat } from 'node:fs/promises'
+import { chmod, mkdtemp, open, writeFile, rm, stat, utimes } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { refuse, GitSyncFailure } from './git-vault-sync-types'
@@ -25,10 +25,20 @@ export function syncGit(cwd: string, trustedEnv: Record<string, string> = {}, ti
       const folder = await mkdtemp(join(tmpdir(), 'writeflex-diff-'))
       try {
         const index = await text(['rev-parse', '--path-format=absolute', '--git-path', 'index'])
-        const copy = join(folder, 'index')
-        await writeFile(copy, await readFile(index))
+        const copy = join(folder, 'index'), handle = await open(index, 'r')
+        let second: number
+        try { second = Math.floor((await handle.stat()).mtimeMs / 1000); await writeFile(copy, await handle.readFile()) } finally { await handle.close() }
+        // Git checks an entry by content only while its mtime is not older than the index file's (racy rule): a
+        // same-size in-place edit in the checkout's second matches the old stat block. A copy newer than the index
+        // would hide that edit, so it keeps the index's second (rounded down: more entries checked, never fewer).
+        await utimes(copy, second, second)
+        // Git never runs its index writer here, whose racy pass would read every racy entry (large files included), not
+        // only the pathspec's; the copy is thrown away, so the write was never needed. A read-only folder stops Git
+        // creating the lock; where chmod does not apply (Windows), a lock already beside the copy does the same.
+        if (process.platform === 'win32') await writeFile(copy + '.lock', '', { flag: 'wx' })
+        else await chmod(folder, 0o500)
         return await run(['-c', 'diff.autoRefreshIndex=true', ...args], { ...extra, GIT_INDEX_FILE: copy }, input, limitMs)
-      } finally { await rm(folder, { recursive: true, force: true }) }
+      } finally { await chmod(folder, 0o700).catch(() => {}); await rm(folder, { recursive: true, force: true }) }
     }
     return new Promise((resolve, reject) => {
       const env = bundled ? bundledGitEnvironment({ ...trustedEnv, ...extra }) : { ...inherited, ...trustedEnv, ...nonInteractiveGitEnv, ...extra }

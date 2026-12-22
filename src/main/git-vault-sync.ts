@@ -1,5 +1,5 @@
 /** Main-process two-way Git sync. No timers, renderer, commands or quit hook live here. */
-import { selectSyncFiles, selectedWorktreeDiff, largeTreePaths, type SyncSelection } from './git-vault-sync-selection'
+import { selectSyncFiles, selectedWorktreeDiff, largeTreePaths, clearRacyStats, type SyncSelection } from './git-vault-sync-selection'
 import { checkLargeFileContents } from './git-vault-sync-large-check'
 import { changedPaths, heldPaths, heldSet, inStores, knownKind, storeOf, touchesHeld, uncovered, type HeldSet } from './git-vault-sync-flagged'
 import { renameStopMessage, syncGitRenameVerdict, type RenameProbe } from './git-vault-sync-rename-probe'
@@ -9,7 +9,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { basename, extname, join, resolve, sep } from 'node:path'
-import { readFile, writeFile, lstat, mkdtemp, rm, realpath } from 'node:fs/promises'
+import { readFile, writeFile, lstat, realpath, utimes } from 'node:fs/promises'
 import { createGitleaksScanner, type ScanBlob, type SecretFinding } from '@app-patterns/vault-sync'
 import { releaseLiveJournals, protectLiveJournals, skipPrivateJournals } from './git-vault-sync-private-history'
 import { forkedJournals, projectJournalForks, journalPublished, packedHistoryBlobs } from './git-vault-sync-journals'
@@ -23,6 +23,7 @@ import { boundedPaths, enrich, factsRecord, newFacts, type SyncFacts } from './g
 import type { SyncBeginRecord, SyncEndRecord } from './git-sync-events'
 import { syncGit, entries, nul, safePath, machineState, excludedSyncPath, checkConversions, type SyncGit, type TreeEntry } from './git-vault-sync-git'
 import { cleanSyncTemps, applyFiles, planFiles, observeFiles, checkObserved, image, type FileImage, type FileChange } from './git-vault-sync-files'
+import { privateObjects, scratchFolder } from './git-vault-sync-private-objects'
 import { refuse, siblingBlocked, GitSyncFailure, isLargeSyncRefusal, type GitSyncRetryBlock, type GitSyncDocument, type GitSyncRecord, type GitVaultSyncOptions,
   type GitSyncCall, type GitVaultSyncResult, type GitSyncPair, type GitSyncWarning, type GitSyncReason, type GitSyncFlagged, type GitSyncHeldFile } from './git-vault-sync-types'
 export type { GitVaultSyncOptions, GitVaultSyncResult, GitSyncCall, GitSyncPair, GitSyncDocument, GitSyncReasonCode } from './git-vault-sync-types'
@@ -311,8 +312,20 @@ export function createGitVaultSync(options: GitVaultSyncOptions) {
   }
   const timing = { now, sleep, wait: options.lockWaitMs ?? 180_000, poll: options.lockPollMs ?? 1000 }
   async function localTip(c: Context, scratch: string, head: string, paths: Set<string>, remote: string): Promise<string> {
-    const env = { GIT_INDEX_FILE: join(scratch, 'vault-index') }
     c.scanned = false; delete c.held
+    // Staged and scanned in a private object folder: only a tree that passed the check reaches the repository's store.
+    const shared = c.git, objects = await privateObjects(shared, scratch)
+    let tree: string
+    c.git = objects.git
+    try { tree = await checkedTree(c, scratch, head, paths, remote) } finally { c.git = shared }
+    if (tree === await c.git.text(['rev-parse', `${head}^{tree}`])) return head
+    await objects.keep(tree, head)
+    return commit(c, tree, [head], tree)
+  }
+  /** The tree to commit over `head`, its new objects in the private folder: `head`'s own tree, or one the secret check
+   *  passed, with any flagged document held back (ticket 14). */
+  async function checkedTree(c: Context, scratch: string, head: string, paths: Set<string>, remote: string): Promise<string> {
+    const env = { GIT_INDEX_FILE: join(scratch, 'vault-index') }
     await c.git.ok(['read-tree', head], env)
     const staged = new Set(nul(await c.git.ok(['diff', '--no-ext-diff', '--no-textconv', '--cached', '--name-only', '--no-renames', '-z', head, '--'])))
     for (const path of nul(await selectedWorktreeDiff(c.git, c.root, ['diff', '--no-ext-diff', '--no-textconv', '--name-only', '--no-renames', '-z'], await selection(c)))) {
@@ -334,10 +347,10 @@ export function createGitVaultSync(options: GitVaultSyncOptions) {
       tree = await c.git.text(['write-tree'], env)
     }
     const old = await c.git.text(['rev-parse', `${head}^{tree}`])
-    if (tree === old) return head
+    if (tree === old) return tree
     c.scanned = true
     const found = await scanFindings(c, head, tree)
-    if (!found.findings.length) return commit(c, tree, [head], tree)
+    if (!found.findings.length) return tree
     // Ticket 14 (ADR-0055): a flagged document is held back with its copies, its Collections' history and their removals;
     // the rest is committed. Anything the held set does not account for stops the whole send, as before.
     const t0 = await entries(c.git, tree), where = { isDocument: (p: string) => isDocument(c, p), inVault: (p: string) => inVault(c, p), vaultFolder: vaultFolder(c) }
@@ -360,7 +373,9 @@ export function createGitVaultSync(options: GitVaultSyncOptions) {
     const committed = await entries(c.git, tree)
     if (changedPaths(headTree, committed).some(path => held.blobs.has(committed.get(path)?.oid ?? '') || inStores(path, held.stores, where.inVault))) secretFound(c, first)
     c.held = held
-    return tree === old ? head : commit(c, tree, [head])
+    // The check `commit` would run, here, before any of the tree's objects leave the private folder.
+    if (tree !== old) await scan(c, head, tree)
+    return tree
   }
   /** `keepLiveLocal`: a stopped receive; this Mac's uncommitted journal bytes never enter the merge (ticket 14). A hold in
    *  `c.held` keeps its stores at ours, and the merged tree is checked against it before anything is committed. */
@@ -473,8 +488,10 @@ export function createGitVaultSync(options: GitVaultSyncOptions) {
   }
   async function preparedIndex(c: Context, scratch: string, original: Buffer, head: string, tip: string, deferred = new Set<string>()) {
     const path = join(scratch, 'final-index'), env = { GIT_INDEX_FILE: path }
+    const indexSecond = Math.floor((await lstat(c.index)).mtimeMs / 1000)
     await writeFile(path, original)
-    const newestHeld=[...(await selection(c)).large.values()].filter(p=>p.indexMtime).sort((a,b)=>b.indexMtime!-a.indexMtime!)[0]
+    const large = (await selection(c)).large
+    const newestHeld=[...large.values()].filter(p=>p.indexMtime).sort((a,b)=>b.indexMtime!-a.indexMtime!)[0]
     if(newestHeld){
       // Git's index writer hashes racily clean entries, even outside --index-info's paths.
       // Let the disposable copy genuinely become newer than the held entry's cached second.
@@ -492,16 +509,19 @@ export function createGitVaultSync(options: GitVaultSyncOptions) {
         if(Math.floor((await lstat(path)).mtimeMs/1000)<=newestHeld.indexMtime!)refuse('local-changes','The clock changed while Git was preparing a large file. Try again.',document)
       }
     }
-    const old = await entries(c.git, head), next = await entries(c.git, tip), lines: string[] = []
+    const old = await entries(c.git, head), next = await entries(c.git, tip), lines: string[] = [], written = new Set<string>()
     for (const p of new Set([...old.keys(), ...next.keys()])) {
       if (deferred.has(p) || (p.startsWith(c.prefix) && (internalKind(p) === 'local' || excludedSyncPath(p)))) continue
       const a = old.get(p), b = next.get(p)
       if (a?.oid === b?.oid && a?.mode === b?.mode) continue
-      lines.push(b ? `${b.mode} ${b.oid}\t${p}\0` : `0 ${'0'.repeat(head.length)}\t${p}\0`)
+      lines.push(b ? `${b.mode} ${b.oid}\t${p}\0` : `0 ${'0'.repeat(head.length)}\t${p}\0`); written.add(p)
     }
     for(const p of forkedJournals(old).filter(p=>p.startsWith(c.prefix))) await c.git.ok(['update-index','--no-skip-worktree','--',p],env)
     if (lines.length) await c.git.ok(['update-index', '-z', '--index-info'], env, Buffer.from(lines.join('')))
     await skipPrivateJournals(c.git,forkedJournals(next).filter(p=>p.startsWith(c.prefix)),env)
+    // Unchanged bytes are never installed (acquireIndex), so the index keeps its time and every racy entry stays racy.
+    if ((await readFile(path)).equals(original)) return original
+    await clearRacyStats(c.git, env, indexSecond, p => written.has(p) || large.has(p))
     return readFile(path)
   }
   async function checkOwnOutsideCommits(c: Context, tip: string, remote: string) {
@@ -536,7 +556,7 @@ export function createGitVaultSync(options: GitVaultSyncOptions) {
   }
   async function attempt(c: Context, send: boolean, call: GitSyncCall, facts: SyncFacts = newFacts()): Promise<GitSyncRecord & { received?: GitSyncDocument[] }> {
     let held: Awaited<ReturnType<typeof acquireIndex>> | undefined
-    let scratch: string | undefined
+    let scratch: string | undefined, removeScratch: (() => Promise<void>) | undefined
     let retrySnapshot: (() => GitSyncRetryBlock) | undefined
     // Ticket 14: what the latest secret check held back, once one has run in this attempt (null: it ran and held nothing).
     let flagged: HeldSet | null | undefined
@@ -558,7 +578,7 @@ export function createGitVaultSync(options: GitVaultSyncOptions) {
       const originalIndex = await readFile(c.index), head = await c.git.text(['rev-parse', 'HEAD'])
       let paths = await dirty(c)
       const oldTree = await entries(c.git, head), observed = new Map<string, FileImage>()
-      scratch = await mkdtemp(join(tmpdir(), 'writeflex-git-sync-'))
+      const made = await scratchFolder(tmpdir()); scratch = made.folder; removeScratch = made.done
       let ours: string | undefined
       const tries = Math.max(1, Math.min(options.pushAttempts ?? 3, 5))
       for (let retry = 0; retry < tries; retry++) {
@@ -705,6 +725,8 @@ export function createGitVaultSync(options: GitVaultSyncOptions) {
         const latest = await context(c.vault)
         if (latest.gitDir !== c.gitDir || latest.branch !== c.branch || latest.remote !== c.remote || latest.host !== c.host || latest.repository !== c.repository) refuse('repository-changed', 'The repository changed while sync was preparing.')
         if (await c.git.text(['rev-parse', 'HEAD']) !== head || !(await readFile(c.index)).equals(originalIndex)) refuse('repository-changed', 'Another tool changed the repository while sync was preparing. Try again.')
+        // The times of the index file the rollback puts back (acquireIndex: install).
+        const originalTimes = await lstat(c.index, { bigint: true })
         await prepareTransaction(c, head, merged.tip, originalIndex, index, plan, {prefix:c.prefix,from,at:now()}, outsideGit)
         let application: Awaited<ReturnType<typeof applyFiles>>
         try { application = await applyFiles(c.root, plan, options.checkpoint, c.prefix, path => warn(warnings, { code: 'local-write-preserved', path, message: 'A newer local save was kept during rollback.' }), options.ownWrite, options.withFileLock, ledgerMarks(c)) }
@@ -724,7 +746,7 @@ export function createGitVaultSync(options: GitVaultSyncOptions) {
             if (installed) {
               await held.close(); held = await acquireIndex(c, timing)
               if (!(await readFile(c.index)).equals(index)) refuse('repository-changed', 'Another tool changed the index after sync installation.')
-              await held.install(originalIndex)
+              await held.install(originalIndex, originalTimes)
             }
             await application.rollback(); await clearTransaction(c)
           } catch { refuse('rollback-failed', 'Sync stopped while restoring the repository. Keep the folder here and try again.') }
@@ -752,7 +774,7 @@ export function createGitVaultSync(options: GitVaultSyncOptions) {
       } else save(c.vault, r)
       throw error
     }
-    finally { try { await held?.close() } finally { if (scratch) await rm(scratch, { recursive: true, force: true }) } }
+    finally { try { await held?.close() } finally { await removeScratch?.() } }
   }
   async function inspectAfterRefusal(c: Context, r: GitSyncRecord): Promise<GitVaultSyncResult> {
     const documents = await pending(c, r).catch(() => undefined)
@@ -847,10 +869,28 @@ export function createGitVaultSync(options: GitVaultSyncOptions) {
       save(vault, r); return result(vault, r, [], c, [], true)
     }
   }
+  /** Changes the real index outside a sync round. Git's index writer never runs on the real index: it reads every racy
+   *  entry, held large files included. The change is made on a copy dated 0, for which Git skips that pass (nothing is
+   *  read); every entry racy against the real index, held large files included, has its stat cleared (nothing is read),
+   *  so ordinary Git checks it by content once sync is off; the copy goes in under WriteFlex's lock. */
+  async function editIndex(c: Context, edit: (env: Record<string, string>) => Promise<unknown>) {
+    const made = await scratchFolder(tmpdir())
+    try {
+      const held = await acquireIndex(c, timing)
+      try {
+        const path = join(made.folder, 'index'), env = { GIT_INDEX_FILE: path }
+        const second = Math.floor((await lstat(c.index)).mtimeMs / 1000)
+        await writeFile(path, await readFile(c.index)); await utimes(path, 0, 0)
+        await edit(env)
+        await utimes(path, 0, 0); await clearRacyStats(c.git, env, second, () => false)
+        await held.install(await readFile(path))
+      } finally { await held.close() }
+    } finally { await made.done() }
+  }
   /** Called with the repository queue held. Forked journals rejoin ordinary Git, with their exact history kept. */
   async function releaseHistory(c: Context): Promise<string | undefined> {
     const paths = forkedJournals(await entries(c.git, 'HEAD')).filter(path => path.startsWith(c.prefix))
-    await releaseLiveJournals(c, paths, options)
+    await releaseLiveJournals(c, paths, options, edit => editIndex(c, edit))
     return paths[0]
   }
   async function noteHistoryRelease(c: Context, released: string | undefined): Promise<void> {

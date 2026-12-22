@@ -3,18 +3,18 @@
 const { lstatSync, realpathSync } = require('node:fs')
 const { createRequire } = require('node:module')
 const { resolve } = require('node:path')
-const { electronHelpers, gitleaksPath, verifyHelperExecutable } = require('./lib/macos-signing.cjs')
+const { electronHelpers, gitleaksPath } = require('./lib/macos-signing.cjs')
 const builderRequire = createRequire(require.resolve('app-builder-lib'))
 const { sign } = builderRequire('./codeSign/macCodeSign.js')
 const gitleaksEntitlements = resolve(__dirname, '../build/entitlements.gitleaks.plist')
 
-module.exports = async (options, packager) => {
+module.exports = async options => {
   const app = resolve(options.app)
   const gitleaks = resolve(app, gitleaksPath)
   if (!lstatSync(gitleaks).isFile() || realpathSync(gitleaks) !== resolve(realpathSync(app), gitleaksPath)) {
     throw new Error(`bundled gitleaks must be a regular file at ${gitleaks}`)
   }
-  const helpers = electronHelpers(app, packager.appInfo.sanitizedProductName)
+  const helpers = electronHelpers(app)
   return sign({
     ...options,
     optionsForFile(file) {
@@ -24,9 +24,7 @@ module.exports = async (options, packager) => {
       const target = resolve(file)
       if (target === gitleaks) return { ...policy, entitlements: gitleaksEntitlements }
       // Signing an app bundle applies the plist to its declared main executable.
-      const helper = helpers.find(({ bundle }) => bundle === target)
-      if (helper) verifyHelperExecutable(helper)
-      return target === app || helper ? policy : { ...policy, entitlements: [] }
+      return target === app || helpers.has(target) ? policy : { ...policy, entitlements: [] }
     },
   })
 }

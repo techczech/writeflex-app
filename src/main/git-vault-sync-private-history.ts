@@ -152,7 +152,7 @@ export async function protectLiveJournals(c:Repository,paths:Iterable<string>,op
 }
 
 /** Off rejoins Git's normal live file, retaining exact private history as recovery evidence. */
-export async function releaseLiveJournals(c:Repository,paths:string[],options:Pick<GitVaultSyncOptions,'ownWrite'|'withFileLock'|'computerName'>) {
+export async function releaseLiveJournals(c:Repository,paths:string[],options:Pick<GitVaultSyncOptions,'ownWrite'|'withFileLock'|'computerName'>,editIndex:(edit:(env:Record<string,string>)=>Promise<unknown>)=>Promise<void>) {
  for(const path of paths) {
   await protectLiveJournals(c,[path],options)
   const current=await image(join(c.root,path)),tracked=await c.git.ok(['show',`HEAD:${path}`])
@@ -160,7 +160,7 @@ export async function releaseLiveJournals(c:Repository,paths:string[],options:Pi
   if(current&&!current.bytes.equals(tracked)&&!await journalPublished(c.git,await entries(c.git,'HEAD'),path,current.bytes))await archiveSource(c,path,current.bytes,options.computerName??friendlyComputerName(),plan)
   if(current&&!current.bytes.equals(tracked))plan.push({path,before:current,after:{bytes:tracked,mode:current.mode}})
   const applied=await applyFiles(c.root,plan,undefined,'',undefined,options.ownWrite,options.withFileLock)
-  try{await c.git.ok(['update-index','--no-skip-worktree','--',path])}catch(e){await applied.rollback();throw e}
+  try{await editIndex(env=>c.git.ok(['update-index','--no-skip-worktree','--',path],env))}catch(e){await applied.rollback();throw e}
   writers.delete(join(c.root,path))
   await durable(join(c.gitDir,'writeflex-live-history',hash(path)+'.off'),Buffer.from('off'))
  }
