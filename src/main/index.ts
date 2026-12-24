@@ -30,6 +30,7 @@ import { CUSTOM_PAGES, MENU_COMMAND_CHANNEL, OPEN_SETTINGS_CHANNEL, SETTINGS_PAG
 import { schema as settingsSchema } from '../shared/settings-schema'
 import { AuthKeySlots } from './key-slots'
 import { registerAssetProtocol } from './wf-asset'
+import { documentReader } from './document-read'
 import { configureMainProcessDiagnostics, recordMainProcessDiagnostic, waitForCleanupWithTimeout } from './shutdown'
 import { classifyOpenPath, parseWriteflexUrl } from './writeflex-url'
 import { SkillsRegistry } from './skills'
@@ -169,6 +170,7 @@ if (!app.requestSingleInstanceLock()) {
   app.whenReady().then(async () => {
     configureMainProcessDiagnostics(join(app.getPath('userData'), 'main-process.log'))
     recordMainProcessDiagnostic('app.ready')
+    documentReader.warm()
     // Electron's sandboxed preload cache writes can hold native shutdown while they create this
     // directory. Prepare the default session's directory alongside startup work, before any window
     // loads a preload. An unavailable cache is optional and must never prevent startup.
@@ -806,8 +808,7 @@ function readRunningAppMetadata(): unknown {
 async function routePath(manager: WindowManager, from: WindowState | null, candidate: string, line?: number): Promise<void> {
   try {
     const kind = classifyOpenPath(candidate)
-    if (kind === 'folder') await manager.openFolder(from, candidate)
-    else if (kind === 'file') await manager.openFile(from, candidate, line)
+    if (kind) await manager.openFromOutside(from, kind, candidate, line)
   } catch {
     // A path that vanished between resolution and open is not worth surfacing.
   }
@@ -829,7 +830,8 @@ async function handleWriteflexUrl(manager: WindowManager, settings: SettingsStor
     await recordMainProcessDiagnostic('app.open-url.refused', { reason: 'Path is not an existing file or folder.' })
     return
   }
-  await recordMainProcessDiagnostic('app.open-url.accepted', { kind })
+  // Not waited for: the log is a file too, and the document comes first.
+  void recordMainProcessDiagnostic('app.open-url.accepted', { kind })
   await routePath(manager, focusedState(), parsed.path, parsed.line)
 }
 

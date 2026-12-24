@@ -153,11 +153,11 @@ export async function makeFolders(ws: Workspace, path: string): Promise<string[]
  * the command line's words. The folder to move into must exist. Renaming a file to the same name in
  * another letter case is allowed on a disk that ignores case. With `expect`, what stands at `from`
  * must be that very file or folder (device and inode), or nothing is moved. `beforeCommit` is the guarded
- * move's: run in the tick of the move, told the identity of what is moved.
+ * move's: run in the tick of the move, told the identity of what is moved. `again`: the guarded move's too.
  */
-export async function movePath(ws: Workspace, from: string, to: string, kind: PathKind, seams: WriteSeams = {}, expect?: PathIdentity, beforeCommit?: (commit: MoveCommit) => void): Promise<void> {
+export async function movePath(ws: Workspace, from: string, to: string, kind: PathKind, seams: WriteSeams = {}, expect?: PathIdentity, beforeCommit?: (commit: MoveCommit) => void, again?: () => Promise<void>): Promise<void> {
   try {
-    await moveDocumentGuarded(ws, from, to, kind, { seams, ...(expect ? { expect } : {}), ...(beforeCommit ? { beforeCommit } : {}) })
+    await moveDocumentGuarded(ws, from, to, kind, { seams, ...(expect ? { expect } : {}), ...(beforeCommit ? { beforeCommit } : {}), ...(again ? { again } : {}) })
   } catch (error) {
     if (!(error instanceof GuardedMoveRefused)) throw error
     const { code, path } = error

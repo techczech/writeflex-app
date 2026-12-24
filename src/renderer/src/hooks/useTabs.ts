@@ -76,9 +76,13 @@ export function useTabs(root: string | null | undefined, files: MarkdownFile[], 
   // open() can't read the `root` prop (stable callback, stale closure), so mirror it in a ref.
   const rootRef = useRef(root)
   rootRef.current = root
-  // A file-open focus or a held chord can arrive before hydration. Fold the last requested
-  // path into the state for this root so restoring the saved tabs cannot wipe out the request.
-  const pendingOpen = useRef<string | null>(null)
+  // A file-open focus or a held chord can arrive before hydration. Fold what was asked for into the
+  // state for this root, in order, so restoring the saved tabs cannot wipe out a request.
+  const pendingOpen = useRef<string[]>([])
+  const [asked, setAsked] = useState(0)
+  // Without a watcher the saved tabs wait for the full listing; a document asked for meanwhile does not. Until
+  // the listing adds them they are kept here, and nothing is saved over them.
+  const savedForListing = useRef<TabState | null>(null)
   // The strip follows the open file: groups are derived in main from each tab's path and never
   // stored, so the persisted TabState is exactly what it was before direction D.
   const groupOf = useTabGroups(root, state.tabs, files, boardDir)
@@ -92,7 +96,13 @@ export function useTabs(root: string | null | undefined, files: MarkdownFile[], 
       if (listingReady) {
         // Same workspace, file list changed (create/delete/rename) — prune any now-stale tabs.
         const known = files.map(file => file.path)
-        setState((prev) => reconcileTabs(prev, [...known, ...prev.tabs.filter(tab => keepTabRef.current(tab))]))
+        const saved = savedForListing.current
+        savedForListing.current = null
+        setState((prev) => {
+          const opened = prev.active === null ? prev.tabs : [...prev.tabs, prev.active] // the active one last
+          const all = saved ? opened.reduce(openTab, { ...saved, pinned: [...new Set([...saved.pinned, ...prev.pinned])] }) : prev
+          return reconcileTabs(all, [...known, ...prev.tabs.filter(tab => keepTabRef.current(tab))])
+        })
       }
       return
     }
@@ -106,12 +116,14 @@ export function useTabs(root: string | null | undefined, files: MarkdownFile[], 
     const saved = parseTabState(raw)
     const hydrate = (known: Set<string>): void => {
       loadedRoot.current = root
-      const hydrated = reconcileTabs(saved, known)
-      const queued = pendingOpen.current
-      pendingOpen.current = null
-      if (queued !== null && (known.has(queued) || queued === BOARD_TAB_ID
-        || (isWidgetWorkbenchTabId(queued) && known.has(workbenchDocumentOf(queued))))) {
-        setTabState({ state: openTab(hydrated, queued), hydratedRoot: root })
+      const complete = listingReady || canRestoreTabsEarly
+      savedForListing.current = complete ? null : saved
+      const hydrated = complete ? reconcileTabs(saved, known) : emptyTabState
+      const queued = pendingOpen.current.filter(path => known.has(path) || path === BOARD_TAB_ID
+        || (isWidgetWorkbenchTabId(path) && known.has(workbenchDocumentOf(path))))
+      pendingOpen.current = []
+      if (queued.length > 0) {
+        setTabState({ state: queued.reduce(openTab, hydrated), hydratedRoot: root })
       } else {
         setTabState({ state: hydrated, hydratedRoot: root })
         if (hydrated.active) restoredRef.current?.(hydrated.active)
@@ -121,28 +133,34 @@ export function useTabs(root: string | null | undefined, files: MarkdownFile[], 
       hydrate(new Set(files.map(file => file.path)))
       return
     }
-    if (!canRestoreTabsEarly) return
+    if (!canRestoreTabsEarly && pendingOpen.current.length === 0) return
 
     let live = true
     const documentPath = (path: string): string => isWidgetWorkbenchTabId(path) ? workbenchDocumentOf(path) : path
     const restore = async (): Promise<void> => {
-      const paths = new Set(saved.tabs.filter(path => path !== BOARD_TAB_ID).map(documentPath))
-      const queued = pendingOpen.current
-      if (queued !== null && queued !== BOARD_TAB_ID) paths.add(documentPath(queued))
-      const known = new Set(paths.size ? await window.writeflex.checkStartupTabs(root, [...paths]) : [])
-      // A focus arriving during the checks is still entitled to open. If it wasn't checked, the
-      // full listing will validate it and finish hydration.
-      const latest = pendingOpen.current
-      if (!live || (latest !== null && latest !== BOARD_TAB_ID && !paths.has(documentPath(latest)))) return
+      const checked = new Set<string>()
+      const known = new Set<string>()
+      // A focus arriving during a check is still entitled to open: it is checked in its turn, so that
+      // neither it nor the saved tabs wait for the full listing.
+      for (;;) {
+        const paths = [...new Set([...(canRestoreTabsEarly ? saved.tabs : []), ...pendingOpen.current].filter(path => path !== BOARD_TAB_ID).map(documentPath))]
+          .filter(path => !checked.has(path))
+        if (paths.length === 0) break
+        for (const path of paths) checked.add(path)
+        for (const path of await window.writeflex.checkStartupTabs(root, paths)) known.add(path)
+        if (!live) return
+      }
+      // Asked for, but not a document of this folder: the listing decides, with the saved tabs.
+      if (!canRestoreTabsEarly && known.size === 0 && !pendingOpen.current.includes(BOARD_TAB_ID)) return
       hydrate(known)
     }
     void restore().catch(() => { /* Fall back to hydration from the full listing. */ })
     return () => { live = false }
-  }, [root, files, listingReady, canRestoreTabsEarly, setState])
+  }, [root, files, listingReady, canRestoreTabsEarly, canRestoreTabsEarly ? 0 : asked, setState])
 
   const hydrated = typeof root === 'string' && hydratedRoot === root
   useEffect(() => {
-    if (!hydrated) return
+    if (!hydrated || savedForListing.current) return
     const serialized = serializeTabState(state)
     try {
       localStorage.setItem(tabStorageKey(root), serialized)
@@ -153,7 +171,8 @@ export function useTabs(root: string | null | undefined, files: MarkdownFile[], 
 
   const open = useCallback((path: string) => {
     if (typeof rootRef.current !== 'string' || loadedRoot.current !== rootRef.current) {
-      pendingOpen.current = path // pre-hydration (see above): applied when this root hydrates
+      pendingOpen.current.push(path) // pre-hydration (see above): applied when this root hydrates
+      setAsked((count) => count + 1)
       return
     }
     setState((s) => openTab(s, path))

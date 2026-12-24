@@ -26,7 +26,7 @@ export type FileVersionFacts = { id: string; name: string; ts: number; snapshotI
 export type VersionsTabSources = {
   workspace: Workspace
   folioVersions: Pick<FolioVersionStore, 'list'>
-  /** Every per-file version, by id, as `readMovedVersions` gives them (never written). */
+  /** Every per-file version, by id, as `allVersions` gives them (never written). */
   fileVersions: () => FileVersionFacts[] | Promise<FileVersionFacts[]>
   /** The saved text of a per-file version's snapshot; null when it is not there. */
   readSnapshot: (snapshotId: string) => Promise<string | null>

@@ -12,7 +12,7 @@
 import { statSync } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import { posix } from 'node:path'
-import { folioDeclaration } from './folio-declaration'
+import { folioDeclarationReady } from './folio-declaration'
 import { collectionCoverPaths } from './folio'
 import type { SettingsStore } from './settings'
 import type { Workspace } from './workspace'
@@ -61,7 +61,7 @@ async function isFile(ws: FocusWorkspace, path: string): Promise<boolean> {
 
 /** Folio declaration first, then any recognised cover, else a folder. */
 export async function folderFocusKind(ws: FocusWorkspace, path: string): Promise<FolderFocusKind> {
-  if (folioDeclaration(ws, path).isFolio) return 'folio'
+  if ((await folioDeclarationReady(ws, path)).isFolio) return 'folio'
   for (const cover of collectionCoverPaths(ws, path)) if (await isFile(ws, cover)) return 'collection'
   return 'folder'
 }

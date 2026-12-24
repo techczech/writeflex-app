@@ -8,6 +8,11 @@ import { enterUpdateTestHarness, installSmokeDialogGuard, installSmokeFatalHandl
 
 declare const __WF_UPDATE_TEST__: boolean | undefined
 
+// Before anything reads a file asynchronously, which starts Node's file threads: sixteen instead of four, so that
+// reads OneDrive never answers (bytes-here.ts allows twelve) leave some for the documents. Whatever was inherited:
+// fewer would break that.
+process.env.UV_THREADPOOL_SIZE = '16'
+
 const [mode, ...args] = process.argv.slice(process.defaultApp ? 2 : 1)
 const legacyCliPath = fileURLToPath(new URL('./writeflex-cli.js', import.meta.url))
 

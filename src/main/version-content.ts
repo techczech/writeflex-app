@@ -102,8 +102,10 @@ async function resolveVersion(
   versions: VersionStore,
   input: VersionContentRequest,
 ): Promise<Version | null> {
-  const scoped = await versions.list(input.path ? { path: input.path } : undefined)
-  return scoped.find((version) => matchesRequest(version, input)) ?? null
+  const scope = input.path ? { path: input.path } : undefined
+  // A version already read is answered at once; only one that is not there yet waits for the rest.
+  return (await versions.list(scope, { arrived: true })).find((version) => matchesRequest(version, input))
+    ?? (await versions.list(scope)).find((version) => matchesRequest(version, input)) ?? null
 }
 
 export async function readVersionContent(

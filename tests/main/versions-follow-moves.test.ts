@@ -344,7 +344,8 @@ test('saveVersionOfSavedText holds the write turn through its snapshot and journ
   }, { path: 'a.md', name: 'Racing version' })
   await started
   const moving = ws.renameFile('a.md', 'b.md')
-  // A synchronous handshake: the rename must be queued, rather than entering its turn.
+  // The rename reads the history first; it must then be queued, rather than entering its turn.
+  for (let tries = 0; !ws.writersWaiting && tries < 1_000; tries += 1) await Bun.sleep(1)
   const waiting = ws.writersWaiting
   release()
   const saved = await saving
@@ -369,6 +370,7 @@ test('failed finish logs and retries when the Collection is next opened', async 
     expect(log).toHaveBeenCalled()
     resumeCollectionWrites(root)
     await owner.open(root)
+    await owner.settled()
     expect((await readFile(join(root, '.writeflex/versions.jsonl'), 'utf8'))).toContain(`"id":"${intent.id}","state":"done"`)
     await writeFile(join(root, 'a.md'), '# Other\n')
     expect(await store.list({ path: 'a.md' })).toEqual([])
@@ -434,7 +436,7 @@ test.each(['save', 'claim'])('R2-1: interrupted unmoved intent is cancelled befo
   const { OpenCollections } = await import('../../src/main/open-collections')
   const owner = new OpenCollections()
   try {
-    if (mode === 'claim') await owner.open(root)
+    if (mode === 'claim') { await owner.open(root); await owner.settled() }
     else await ws.saveFile('a.md', '# Saved after interruption\n')
     expect((await store.list({ path: 'a.md' })).map(v => v.id)).toEqual([second.id, first.id])
     expect(await store.list({ path: 'b.md' })).toEqual([])

@@ -23,6 +23,7 @@ import { fingerprintOf } from '../guarded-document-read'
 import type { OwnWriteExpectation } from '../workspace-watcher'
 import { ChangedSinceRead, DiskChangedUnderBuffer, NameTaken, SaveWithoutBasis, type EditorSaveResult, type FileReadResult, type SaveFileOptions, type SavedFileResult, type Workspace } from '../workspace'
 import { basisAllows, isSaveBasis, type SaveBasis } from '../../shared/save-basis'
+import { historyHeld, versionHistoryRead } from '../version-moves'
 import { CommandLineWorkspace } from './guarded-workspace'
 import { ChangedSinceChecked, dropSecondName, folderIdentity, makeFolders, movePath, readBytes, realPathForTrash, writeWhole, type WriteSeams } from './guarded-fs'
 import type { CommitTarget } from '../guarded-document-write'
@@ -112,6 +113,8 @@ export async function isTheFolderMoved(ws: Workspace, move: SessionMove): Promis
 const under = (path: string, folder: string): boolean => path === folder || path.startsWith(`${folder}/`)
 
 export class WriteSession {
+  /** A path has moved on the whole history: every later move of this session, and a rollback, keeps that view. */
+  #holdsHistory = false
   readonly #moves: SessionMove[] = []
   /** Keyed by the file's CURRENT path, so a later move in the same session carries its record along. */
   #files = new Map<string, { before: Buffer; after: string }>()
@@ -289,8 +292,12 @@ export class WriteSession {
    * Move a file or folder to a free name; the folder above the new name is made if missing. All that
    * the record needs is on disk before anything is made for the move, that folder included: a move that
    * cannot be recorded (application data not writable, a record over the limit) changes nothing at all.
+   * `again` works out anew what the caller planned, when more of the history came before anything moved. A file whose
+   * text is by then not the one on record is refused: Undo would put the recorded text back over the newer one.
    */
-  async move(from: string, to: string, kind: PathKind): Promise<void> {
+  async move(from: string, to: string, kind: PathKind, again?: () => Promise<void>): Promise<void> {
+    // Read before anything is made for the move; the first move looks again in its write turn (`withMoveReady`).
+    if (!this.#holdsHistory) await versionHistoryRead(this.ws.root)
     let bytes: Buffer | null = null
     try {
       await this.options.intent?.start?.()
@@ -300,6 +307,11 @@ export class WriteSession {
       this.#failed(from, error)
       throw error
     }
+    const planned = async (): Promise<void> => {
+      await again?.()
+      // After the plan's own reading, so that a plan of any newer text is never used.
+      if (bytes && !bytes.equals(await readBytes(this.ws, from))) throw new CliError(`${from} changed while it was waiting to be moved, so it was not moved.`)
+    }
     await this.folders(posix.dirname(to))
     await this.#guard(from, async (seams) => {
       // Which folder this is, on record before it moves; the move then refuses any other folder at the name.
@@ -308,10 +320,12 @@ export class WriteSession {
       await this.options.intent?.move(move)
       this.options.onWrite?.(to)
       try {
-        await movePath(this.ws, from, to, kind, seams, identity ?? undefined, ({ moved, sameName }) => {
+        const moving = () => movePath(this.ws, from, to, kind, seams, identity ?? undefined, ({ moved, sameName }) => {
           this.options.onWrite?.(from, sameName ? moved : 'absent')
           this.options.onWrite?.(to, moved)
-        })
+        }, planned)
+        await (this.#holdsHistory ? historyHeld(this.ws.root, moving) : moving())
+        this.#holdsHistory = true
       } catch (error) {
         // Not moved: the old name is not left empty, so its record is told again with no state (delivered).
         this.options.onWrite?.(from)
@@ -412,7 +426,7 @@ export class WriteSession {
       }
       for (const move of [...this.#moves].reverse()) {
         if (!(await owned())) break
-        try { await movePath(this.ws, move.to, move.from, move.kind, {}, identityOf(move)) } catch (error) { problems.push(`${move.to}: ${reason(error)}`) }
+        try { await historyHeld(this.ws.root, () => movePath(this.ws, move.to, move.from, move.kind, {}, identityOf(move))) } catch (error) { problems.push(`${move.to}: ${reason(error)}`) }
       }
       for (const folder of [...this.#madeFolders].reverse()) {
         if (!(await owned())) break

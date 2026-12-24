@@ -68,8 +68,10 @@ function uncached(content: string): FileFacts {
 
 /**
  * A reader over `files`. For the app's Workspace this first brings the cache up to date for those
- * files (reading only the stale or new ones, 16 at a time); `listing` is the whole current listing,
- * so files that have left it are forgotten.
+ * files (reading only the stale or new ones); `listing` is the whole current listing, so files that
+ * have left it are forgotten. Rejects when the window leaves the Collection meanwhile (SearchIndexClosed):
+ * reading the rest here instead could be hundreds of downloads for a listing nobody sees. Work that goes
+ * on after that reads its files directly, as the closed index reads no more.
  */
 export async function factsReader(
   ws: ReadableWorkspace,
@@ -77,7 +79,7 @@ export async function factsReader(
   listing?: readonly FactsFile[],
 ): Promise<FactsReader> {
   const readThrough = async (path: string): Promise<FileFacts> => uncached((await ws.readFile(path)).content)
-  if (!usesCache(ws)) return { read: (file) => readThrough(file.path) }
+  if (!usesCache(ws) || ws.searchIndex.closed) return { read: (file) => readThrough(file.path) }
   const index = ws.searchIndex
   await index.ensure(files, listing ? new Set(listing.map((file) => file.path)) : undefined)
   return {

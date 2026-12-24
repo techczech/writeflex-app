@@ -36,7 +36,7 @@
  * version into the synced store; a text not written there stays in local recovery for the next open.
  */
 import { isSyncedLocation } from './sync-location'
-import { readReplicaRecordsSync, REPLICA_DIR, REPLICA_SNAPSHOT_PREFIX, replicaVersionsFor, sha256Hex, wasPublishedByThisApp, type ReplicaVersions } from './replica-versions'
+import { replicaHistoryFor, REPLICA_DIR, REPLICA_SNAPSHOT_PREFIX, replicaVersionsFor, sha256Hex, wasPublishedByThisApp, type ReplicaVersions } from './replica-versions'
 import type { HistoryRoute } from './workspace-watcher'
 import { localRecoveryBytes, localRecoveryVersions, ReplicaSaveCycles, withinGrace } from './replica-save-cycles'
 import type { Version } from '../engine'
@@ -97,6 +97,7 @@ export class SyncReplicaSession {
   readonly #waitingObjects = new Set<string>()
   readonly #historyPending = new Set<string>()
   #historyCheck: Promise<void> | null = null
+  readonly #stopListening: () => void
 
   /** A session for `workspace` when it is in OneDrive; null (nothing changes) otherwise. The app names its
    *  local recovery folder (`replicaRecoveryDir(userData)`): production never uses the temporary folder. */
@@ -117,6 +118,9 @@ export class SyncReplicaSession {
       // Refused (returns at once) while the session is closing, so disposal never waits on itself.
       onFlushed: (path) => { this.events.versionsChanged?.(); void this.reconcile([folderOf(path)]) },
     })
+    // Records another computer wrote may be online-only: the Versions list shows what has been read and is
+    // listed again as more of them arrive.
+    this.#stopListening = replicaHistoryFor(workspace.root).onArrived(() => { if (!this.#closing) this.events.versionsChanged?.() })
   }
 
   /** Whether the session still accepts work. */
@@ -398,9 +402,10 @@ export class SyncReplicaSession {
   /**
    * Texts held only in local recovery (the store could not be written yet, or a command line exited
    * first), as Versions for the existing Versions list; Compare and Restore read them by `localBytes`.
+   * Judged against the records read so far: reads no file of the Collection.
    */
   localVersions(): Version[] {
-    return localRecoveryVersions(this.cycles.recovery, readReplicaRecordsSync(this.workspace.root), this.store.device)
+    return localRecoveryVersions(this.cycles.recovery, replicaHistoryFor(this.workspace.root).arrived().records, this.store.device)
   }
 
   /** The exact bytes of a local recovery text hashing to `sha`, or null. Local disk only. */
@@ -421,6 +426,7 @@ export class SyncReplicaSession {
   dispose(): Promise<void> {
     if (this.#disposed) return this.#disposed
     this.#closing = true
+    this.#stopListening()
     this.#historyPending.clear()
     if (this.#retryTimer) clearTimeout(this.#retryTimer)
     this.#retryTimer = null

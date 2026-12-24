@@ -1,6 +1,6 @@
 import { pendingOutsideBatchChange } from '../shared/outside-batch-review'
 import { guardReaderAcceptance } from './sharing-reader-notes-run'
-import { prepareVersionRestore, versionMovesForRestore } from './version-moves'
+import { HISTORY_WAIT_IN_TURN_MS, prepareVersionRestore, versionHistoryRead, VersionHistoryNotRead, versionMovesForRestore, versionMovesHere } from './version-moves'
 import { assertCollectionWritable } from './collection-write-gate'
 import type { AssistantMode, AssistantTurnUndo, AssistantTurnsState, AssistantTurnActivity } from '../shared/assistant-turns'
 import { assistantMode, refusalMessage, isToolDiscovery, visibleAssistantTurn, latestChangedTurn } from '../shared/assistant-turns'
@@ -2092,7 +2092,10 @@ export class WorkspaceAgent {
         const selected = turns.find(turn => turn.turnId === id)
         const selectedTurns = selected && !selected.undo.undoneAt ? turns.filter(turn => !turn.undo.undoneAt && (turn.turnId === id || (includingLater && turn.startedAt >= selected.startedAt)))
           .sort((a, b) => b.startedAt - a.startedAt) : []
+        await versionMovesHere(this.workspace.root)
         const moves = versionMovesForRestore(this.workspace.root, selectedTurns)
+        // Undoing a rename carries the document's versions back, so it needs all of them.
+        if (moves.length) await versionHistoryRead(this.workspace.root, HISTORY_WAIT_IN_TURN_MS)
         const history = prepareVersionRestore(this.workspace.root, moves)
         try { return await this.bridle.turns.undo(id, { includingLater }) }
         finally { history.settle() }
@@ -2101,6 +2104,7 @@ export class WorkspaceAgent {
       return result
     } catch (error) {
       if (error instanceof WritesPausedError) return { undone: false, reason: 'writes-paused', message: error.message }
+      if (error instanceof VersionHistoryNotRead) return { undone: false, reason: 'history-not-read', message: error.message }
       if (error instanceof BridleDisposedError) return { undone: false, reason: 'disposed' }
       if (error instanceof RestoreIncompleteError) return {
         undone: false, reason: 'partially-undone',

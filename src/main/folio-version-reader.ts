@@ -24,7 +24,7 @@ import type { Workspace } from './workspace'
 export type VersionReaderSources = {
   workspace: Workspace
   folioVersions: Pick<FolioVersionStore, 'list'>
-  /** Every per-file version, by id, as `readMovedVersions` gives them (never written). */
+  /** Every per-file version, by id, as `allVersions` gives them (never written). */
   fileVersions: () => FileVersionFacts[] | Promise<FileVersionFacts[]>
   /** The exact bytes a per-file version's snapshot holds; null when there is none. */
   readSnapshotBytes: (snapshotId: string) => Promise<Buffer | null>

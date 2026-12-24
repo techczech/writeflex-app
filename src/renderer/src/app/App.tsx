@@ -36,6 +36,7 @@ import { fanOutReceipts } from './save-receipts'
 import { documentsUnder as documentsUnderFrom, folderPrefix, renameMembers } from './documents-under'
 import { useAmbientSnapshot } from '../hooks/useAmbientSnapshot'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import { Transaction, type StateCommand } from '@codemirror/state'
 import type { Command as EditorViewCommand } from '@codemirror/view'
 import { isolateHistory, redo, undo, undoDepth } from '@codemirror/commands'
@@ -4130,7 +4131,10 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
   // Assignable shortcuts (Round A T6, ADR-0028): the writer's chord overrides, parsed once from
   // their single JSON-string setting. The editor keymap and the window dispatch table below both
   // consume THIS map, so every binding surface answers to the same resolver.
-  const shortcutOverrides = useMemo(() => parseOverrides(settingValues[SHORTCUT_OVERRIDES_KEY]), [settingValues])
+  // Parsed again only when that setting itself changes: a new map takes the window's shortcut listener out and puts
+  // it back, and a key press on its way through the page at that moment would never reach it.
+  const savedShortcuts = settingValues[SHORTCUT_OVERRIDES_KEY]
+  const shortcutOverrides = useMemo(() => parseOverrides(savedShortcuts), [savedShortcuts])
   const guideProgress = useMemo(() => parseGuideProgress(settingValues[GUIDE_PROGRESS_KEY]), [settingValues])
   // What it connects to (ticket 08): read from this machine, only while this window has a Guide.
   const guideConnections = useGuideConnectionSources(guideContext.shown)
@@ -4171,9 +4175,6 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
   const resetActionBarItems = useCallback(() => {
     setSetting(ACTION_BAR_ITEMS_KEY, null, ACTION_BAR_ITEMS_LABEL, { log: false })
   }, [setSetting])
-  useEffect(() => {
-    editorRef.current?.setCommandChords(shortcutOverrides)
-  }, [shortcutOverrides])
 
   const chooseReadAloudHighlight = useCallback((preset: ReadAloudPreset) => {
     setSetting(READ_ALOUD_COLOUR_SETTING, preset, 'Read-aloud highlight', { log: false })
@@ -6597,15 +6598,19 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
 
       const { content } = read
       const mode = modeForFile(path, content)
-      setWriterMode(mode)
       // switchTo keeps a cached buffer. The owner compares it with the disk version just read.
       const action = owner.activated(path, content, () => {
         editorRef.current?.switchTo(path, content, mode)
         return editorRef.current?.currentDoc() ?? content
       }, recheck, token)
-      setLastEditablePath(path)
       loadedPath.current = path
-      setLoadedFile(path)
+      // Committed with the text, so the editor has its focus the moment the text can be seen: a commit any
+      // later would take the focus back from a shortcut pressed in between.
+      flushSync(() => {
+        setWriterMode(mode)
+        setLastEditablePath(path)
+        setLoadedFile(path)
+      })
       if (action === 'conflict') {
         raiseForOutside(path, { kind: 'conflict', diskText: content })
       } else if (standing?.kind === 'unavailable' || standing?.kind === 'removed') {
@@ -6620,7 +6625,8 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
     // rename in progress. The owner still orders writes and watcher reconciliation for that path.
     return expected ? owner.inQueue(path, readAndShow) : readAndShow()
   }, [owner, readEditorDocument, unsaved, modeForFile, raiseForOutside, reconcileExternalDiskChanges, clearExternalDiskNotice, flash, session.observe])
-  useEffect(() => {
+  // In the layout phase, so the document is asked for before anything the other effects want.
+  useLayoutEffect(() => {
     if (!active) {
       loadedPath.current = null
       setLoadedFile(null)
@@ -6628,6 +6634,21 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
     }
     void activateDocument(active)
   }, [active, activateDocument])
+  // The opening of the Collection holds its own work until the document can be read (main, text-first.ts).
+  const textShown = tabsHydrated && (active === null || loadedFile === active)
+  useEffect(() => {
+    if (!textShown || typeof root !== 'string') return
+    const frame = requestAnimationFrame(() => { void window.writeflex.reportTextShown?.(root).catch(() => {}) })
+    return () => cancelAnimationFrame(frame)
+  }, [textShown, root])
+  // A document still being downloaded says so. One on this Mac is shown before the line would be.
+  const noticeShown = active !== null && externalDiskNotices.has(active)
+  const [waitingForText, setWaitingForText] = useState<string | null>(null)
+  useEffect(() => {
+    if (!active || loadedFile === active || noticeShown) return
+    const timer = setTimeout(() => setWaitingForText(active), 300)
+    return () => { clearTimeout(timer); setWaitingForText(null) }
+  }, [active, loadedFile, noticeShown])
 
   const previousEditorCommit = useRef<{ active: string | null; loaded: string | null } | null>(null)
   const alternateReader = historicalActive || compareActive || readingVersionNow !== null || sharingPageOpen || sharesListOpen
@@ -9163,6 +9184,7 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
               }}
             />
           )}
+          {waitingForText !== null && waitingForText === active && !historicalView && <div className="cv-empty" role="status">Loading file…</div>}
           <SkillProvenanceBelt skill={activeSkillForPath(paletteSkills, root, active)} />
           <ReadAloudBar
             state={playerState}
@@ -9190,6 +9212,7 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
             writerMode={writerMode}
             viewMode={viewMode}
             focus={focusForEditor}
+            commandChords={shortcutOverrides}
             lineOverlay={lineOverlay}
             readAloudPosition={playerState.speaking ? playerState.sourceOffset : null}
             readAloudWord={playerState.speaking ? playerState.word : null}

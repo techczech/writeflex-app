@@ -5,7 +5,7 @@
  * Folio versions hold REFERENCES and marks only. The text of every file stays in Bridle's store, one
  * per-file version per file (`VersionStore`), and this journal points at those versions by id. This
  * module never writes `.writeflex/versions.jsonl` and never writes `.bridle/`: it reads the per-file
- * history (`readMovedVersions`, which never writes) and nothing more.
+ * history (`allVersions`, which never writes) and nothing more.
  *
  * Identity. A Folio is its Index Note's per-file history, not a folder path. `list(indexPath)` asks
  * which per-file versions the Index Note has NOW (the version-move projection follows an app-owned
@@ -23,7 +23,7 @@ import { join } from 'node:path'
 import { assertCollectionWritable } from './collection-write-gate'
 import { appendStoreLine, StoreAppendRefused } from './checked-store-append'
 import { readStoreFile } from './checked-store-write'
-import { readMovedVersions } from './version-moves'
+import { allVersions } from './version-moves'
 import { getFolioObject, putFolioObject } from './folio-version-objects'
 import {
   parseFolioJournalLine,
@@ -180,7 +180,7 @@ export class FolioVersionStore {
   async append(input: NewFolioVersion): Promise<FolioVersion> {
     return this.#run(async () => {
       const version = this.#wellFormed<FolioVersion>({ ...input, kind: 'folio-version', id: input.id ?? makeId('fv'), ts: input.ts ?? Date.now() })
-      const history = readMovedVersions(this.ws.root)
+      const history = await allVersions(this.ws.root)
       if (!history.some((v) => v.path === version.index.path && v.id === version.index.versionId)) {
         throw new Error('WriteFlex did not record this Folio version: its Index Note has no such file version.')
       }
@@ -202,7 +202,7 @@ export class FolioVersionStore {
   async list(indexPath?: string): Promise<ListedFolioVersion[]> {
     return this.#run(async () => {
       const read = await this.#read()
-      const own = indexPath === undefined ? null : new Set(readMovedVersions(this.ws.root).filter((v) => v.path === indexPath).map((v) => v.id))
+      const own = indexPath === undefined ? null : new Set((await allVersions(this.ws.root)).filter((v) => v.path === indexPath).map((v) => v.id))
       return [...read.versions.values()]
         .filter((version) => own === null || own.has(version.index.versionId))
         .sort((a, b) => b.ts - a.ts || (read.order.get(b.id) ?? 0) - (read.order.get(a.id) ?? 0))

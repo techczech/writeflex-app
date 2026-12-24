@@ -8,11 +8,13 @@
  * have left the listing leave the cache. Matching then runs from memory.
  *
  * The listing already carries `modifiedAt` and `size` from the walk's own `stat`, so freshness costs
- * no second stat pass. Reads run with bounded concurrency. In the desktop app the content cache
+ * no second stat pass. Reads take turns (index-read-slots.ts). In the desktop app the content cache
  * is also snapshotted under userData, per root. Across launches a saved entry is used only for a
  * file in the current listing with the same mtime and size. A rewrite while the app is closed
  * that preserves both is indistinguishable by this stamp and can reuse the earlier text until
- * the next detectable change or watcher invalidation.
+ * the next detectable change or watcher invalidation. The snapshot is read and written on a worker
+ * thread, and rewritten at most every ten minutes and on quitting; a change the app is told of in
+ * between is noted beside it, so an earlier text is never used again (search-cache-file.ts).
  *
  * Each entry's title (what the piece is called — search ranks a file whose title holds every term
  * first) is derived lazily on first ask and kept with the entry, so a refresh re-derives it only for
@@ -24,6 +26,10 @@
  * `invalidate(paths)` is the watcher's door: an external change or unlink drops the entry so the
  * next query re-reads it even when a same-size rewrite lands inside the same mtime tick.
  * It also revokes reads already queued or underway for that path.
+ *
+ * WAITING. `ensure` and `refresh` resolve when every document they asked for has been read, by their own
+ * request or by a later one that took its place. If the index closes first they reject (SearchIndexClosed),
+ * so nobody takes a part of the texts for all of them.
  *
  * THE PER-FILE FACTS CACHE (0.24.1). The same entries serve every listing that derives facts from a
  * file — Collection pieces, the agent's Digest, wikilink candidates, the vault index — so a file is
@@ -39,18 +45,22 @@
  *     forget.
  */
 
-import { createHash, randomUUID } from 'node:crypto'
-import { constants } from 'node:fs'
-import { mkdir, open, rename, unlink } from 'node:fs/promises'
-import { basename, dirname, join } from 'node:path'
+import { createHash } from 'node:crypto'
+import { join } from 'node:path'
+import { setImmediate as nextTurn } from 'node:timers/promises'
 import { isPathInSearchScope } from '../shared/search-scope'
 import { summariseTasks, type TaskSummary } from '../shared/markdown/task-lines'
+import { awaitReadSlot, leaveReadQueue, type ReadTurn } from './index-read-slots'
+import { cacheRecord, type CacheRecord, type CacheRow } from './search-cache-file'
 
 export type SearchIndexEntry = {
   mtimeMs: number
   size: number
   content: string
   tags: string[]
+  /** When its text was read, as the cache record counts (search-cache-file.ts): a save leaves it out if
+   *  any window has been told of a change since. */
+  readAt: number
   title?: string
   tasks?: TaskSummary
   /** Facts derived from `content` by `derive`, by slot name; they live and die with the entry. */
@@ -59,169 +69,166 @@ export type SearchIndexEntry = {
 /** The listing shape the index needs to decide freshness — a subset of Workspace's MarkdownFile. */
 export type IndexableFile = { path: string; modifiedAt: number; size: number }
 
-export const SEARCH_INDEX_READ_CONCURRENCY = 16
-
-const CACHE_VERSION = 1
-const MAX_CACHE_BYTES = 32 * 1024 * 1024
+/** After a change, wait for this much quiet before saving, so one burst is one save. */
 const CACHE_QUIET_MS = 750
+/**
+ * And at least this long between saves of the whole cache. macOS reports an app that writes more than
+ * about 8.6 GB in a day; a cache at its 32 MiB limit saved every ten minutes all day stays under 5 GB.
+ * What changed since the last save is in the notes (search-cache-file.ts), so a crash costs at most
+ * re-reading those documents, and quitting saves at once.
+ */
+export const SEARCH_CACHE_SAVE_INTERVAL_MS = 10 * 60_000
+/** How long quitting waits for the saves, as for the rest of its clean-up (index.ts). */
+const QUIT_LIMIT_MS = 1_500
+/** The longest `#read` keeps the main thread at a time while it looks at which files are here. */
+const LOOK_SLICE_MS = 4
 const pendingCaches = new Set<SearchIndex>()
 const oversizedCaches = new Set<string>()
-const checksum = (path: string, payload: string): string =>
-  createHash('sha256').update(basename(path)).update('\0').update(payload).digest('hex')
 
-type CacheLocation = { root: string; dir: string }
-
-/** Rejected snapshots are equivalent to a cache miss. Only the app's own regular files are read. */
-async function loadSnapshot(path: string): Promise<Map<string, SearchIndexEntry>> {
-  try {
-    const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
-    let text: string
-    try {
-      const stat = await handle.stat()
-      if (!stat.isFile() || stat.size < 1 || stat.size > MAX_CACHE_BYTES) return new Map()
-      const bytes = Buffer.allocUnsafe(stat.size)
-      const { bytesRead } = await handle.read(bytes, 0, bytes.length, 0)
-      if (bytesRead !== bytes.length) return new Map()
-      text = bytes.toString('utf8')
-    } finally {
-      await handle.close()
-    }
-
-    const envelope = JSON.parse(text) as { version?: unknown; digest?: unknown; payload?: unknown } | null
-    if (envelope?.version !== CACHE_VERSION || typeof envelope.payload !== 'string'
-      || envelope.digest !== checksum(path, envelope.payload)) return new Map()
-    const encoded: unknown = JSON.parse(envelope.payload)
-    if (!Array.isArray(encoded)) return new Map()
-    const entries = new Map<string, SearchIndexEntry>()
-    for (const row of encoded) {
-      if (!Array.isArray(row) || row.length !== 5) return new Map()
-      const [file, mtimeMs, size, content, tags] = row
-      if (typeof file !== 'string' || !file || entries.has(file)
-        || !Number.isFinite(mtimeMs) || !Number.isSafeInteger(size) || size < 0
-        || typeof content !== 'string' || !Array.isArray(tags) || !tags.every((tag) => typeof tag === 'string')) return new Map()
-      entries.set(file, { mtimeMs, size, content, tags })
-    }
-    return entries
-  } catch {
-    return new Map()
-  }
+/** The window left the Collection before the documents asked for were read. */
+export class SearchIndexClosed extends Error {
+  constructor() { super('This Collection was closed before all its documents were read.') }
 }
 
-function serialiseSnapshot(path: string, entries: Iterable<[string, SearchIndexEntry]>): string | undefined {
-  const rows: string[] = []
-  let bytes = 2 // brackets
-  for (const [file, entry] of entries) {
-    if (entry.content.length > MAX_CACHE_BYTES) return undefined
-    const row = JSON.stringify([file, entry.mtimeMs, entry.size, entry.content, entry.tags])
-    // The payload is itself a JSON string in the envelope. Count its escaped bytes.
-    bytes += Buffer.byteLength(JSON.stringify(row)) - 1 // outer quotes out, comma in
-    if (bytes > MAX_CACHE_BYTES) return undefined
-    rows.push(row)
-  }
-  const payload = '[' + rows.join(',') + ']'
-  const snapshot = JSON.stringify({ version: CACHE_VERSION, digest: checksum(path, payload), payload })
-  return Buffer.byteLength(snapshot) <= MAX_CACHE_BYTES ? snapshot : undefined
-}
+/** A document to read. `started`: its read is under way, and may already hold an earlier text. */
+type Wanted = IndexableFile & { started: boolean }
+/** Someone waiting for `paths`; those before `at` have been read. */
+type Waiter = { paths: string[]; at: number; resolve: () => void; reject: (error: Error) => void }
+type CacheLocation = { root: string; dir: string; saveIntervalMs?: number }
 
 const fileStem = (path: string): string => (path.split('/').pop() ?? path).replace(/\.(?:md|markdown|mdx)$/i, '')
 
 export class SearchIndex {
   readonly #entries = new Map<string, SearchIndexEntry>()
   /** Only the latest scheduled read for a path may update its entry. */
-  readonly #pendingReads = new Map<string, IndexableFile>()
+  readonly #pendingReads = new Map<string, Wanted>()
+  /** Those of them that wait for a slot, by the kind of file: neither kind waits behind the other. The kind is
+   *  what the last request for the file found; one that arrives on this Mac unasked waits for the next request. */
+  readonly #queuedAway = new Set<Wanted>()
+  readonly #queuedLocal = new Set<Wanted>()
+  readonly #awayTurn: ReadTurn = () => this.#startNext(this.#queuedAway, true, this.#awayTurn)
+  readonly #localTurn: ReadTurn = () => this.#startNext(this.#queuedLocal, false, this.#localTurn)
+  readonly #waiters = new Set<Waiter>()
   /** Paths `ensure` brought in: a scoped `refresh` that does not list them leaves them alone. */
   readonly #retained = new Set<string>()
-  readonly #cacheFile?: string
+  readonly #record?: CacheRecord
+  readonly #saveIntervalMs: number
   // Saved entries stay here until a listing has verified their stamp. They are invisible to get/title/derive.
   #unchecked?: Map<string, SearchIndexEntry>
   #loading?: Promise<void>
-  readonly #invalidatedBeforeLoad = new Set<string>()
   #timer?: ReturnType<typeof setTimeout>
   #writing?: Promise<void>
+  #closed = false
   #dirty = false
+  #dirtySince = 0
+  /** When the file on disk was last known good: loaded or saved. */
+  #savedAt = -Infinity
   /** Files read from disk since construction — the counter tests assert on. */
   reads = 0
 
   constructor(
     private readonly read: (path: string) => Promise<string>,
     private readonly tagsOf: (content: string) => string[],
-    private readonly concurrency = SEARCH_INDEX_READ_CONCURRENCY,
+    /** Whether a file's bytes are known not to be on this Mac, so that reading it waits for a download. */
+    private readonly onlineOnly: (path: string) => boolean = () => false,
     private readonly titleOf: (content: string, path: string) => string = (_content, path) => fileStem(path),
     cache?: CacheLocation,
   ) {
-    if (cache) this.#cacheFile = join(cache.dir, createHash('sha1').update(cache.root).digest('hex') + '.json')
+    if (cache) this.#record = cacheRecord(join(cache.dir, createHash('sha1').update(cache.root).digest('hex') + '.json'))
+    this.#saveIntervalMs = cache?.saveIntervalMs ?? SEARCH_CACHE_SAVE_INTERVAL_MS
   }
 
-  /** Flush snapshots still queued when the app is quitting, including closed windows' caches. */
-  static async flushPending(): Promise<void> {
-    await Promise.all([...pendingCaches].map((index) => index.flush()))
+  /**
+   * The app is quitting: save what is still to be saved, closed windows' caches included, but wait no longer
+   * than `limitMs`. A save given up leaves the old file and its notes, which the next launch can use.
+   */
+  static async flushPending(limitMs = QUIT_LIMIT_MS): Promise<void> {
+    const pending = [...pendingCaches]
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const late = new Promise<true>((resolve) => { timer = setTimeout(() => resolve(true), limitMs) })
+    if (await Promise.race([Promise.all(pending.map((index) => index.close())), late]) === true) {
+      for (const index of pending) index.#giveUp()
+    }
+    clearTimeout(timer)
   }
 
   /** Finish the outstanding write and any newer changes it did not include. */
   async flush(): Promise<void> {
+    while (this.#dirty || this.#writing) await (this.#writing ?? this.#startSave())
+  }
+
+  /** The window has left this Collection: one last save, and from now on no document is read or saved. A read
+   *  under way cannot be stopped, but its answer is dropped. Whoever waits for documents is told. */
+  close(): Promise<void> {
+    this.#closed = true
+    this.#dropPending()
+    leaveReadQueue(this.#awayTurn)
+    leaveReadQueue(this.#localTurn)
+    for (const waiter of this.#waiters) waiter.reject(new SearchIndexClosed())
+    this.#waiters.clear()
+    return this.flush()
+  }
+
+  get closed(): boolean { return this.#closed }
+
+  #giveUp(): void {
+    this.#dirty = false
+    this.#unchecked = undefined
+    this.#entries.clear()
+    this.#record?.giveUp()
+    pendingCaches.delete(this)
+  }
+
+  #startSave(): Promise<void> {
     clearTimeout(this.#timer)
     this.#timer = undefined
-    while (this.#dirty || this.#writing) {
-      if (!this.#writing) {
-        this.#dirty = false
-        this.#writing = this.#saveSnapshot().finally(() => {
-          this.#writing = undefined
-          if (!this.#dirty) pendingCaches.delete(this)
-        })
-      }
-      await this.#writing
-    }
+    this.#dirty = false
+    this.#savedAt = performance.now()
+    this.#writing = this.#saveSnapshot().finally(() => {
+      this.#writing = undefined
+      if (!this.#dirty) pendingCaches.delete(this)
+    })
+    return this.#writing
   }
 
   #scheduleSnapshot(): void {
-    if (!this.#cacheFile) return
+    if (!this.#record || this.#closed) return
+    const now = performance.now()
+    if (!this.#dirty) this.#dirtySince = now
     this.#dirty = true
     pendingCaches.add(this)
+    // Steady changes put the save off only so far: a long first fill saves what it has as it goes.
+    const due = Math.min(Math.max(now + CACHE_QUIET_MS, this.#savedAt + this.#saveIntervalMs), this.#dirtySince + this.#saveIntervalMs)
     clearTimeout(this.#timer)
-    this.#timer = setTimeout(() => { void this.flush() }, CACHE_QUIET_MS)
+    this.#timer = setTimeout(() => {
+      void Promise.resolve(this.#writing).then(() => { if (this.#dirty && !this.#writing) return this.#startSave() })
+    }, Math.max(0, due - now))
     this.#timer.unref()
   }
 
   async #saveSnapshot(): Promise<void> {
-    const path = this.#cacheFile
-    if (!path) return
-    let temporary: string | undefined
-    try {
-      const snapshot = serialiseSnapshot(path, new Map([
-        ...(this.#unchecked ?? []),
-        ...this.#entries,
-      ]))
-      if (snapshot === undefined) {
-        if (!oversizedCaches.has(path)) {
-          oversizedCaches.add(path)
-          console.warn('[WriteFlex] Search cache exceeds its 32 MiB disk limit. Keeping the updated cache in memory.')
-        }
-        return
-      }
-      await mkdir(dirname(path), { recursive: true, mode: 0o700 })
-      const next = path + '.' + randomUUID() + '.tmp'
-      const handle = await open(next, 'wx', 0o600)
-      temporary = next
-      try { await handle.writeFile(snapshot) }
-      finally { await handle.close() }
-      await rename(temporary, path)
-      temporary = undefined
-    } catch {
-      // A convenience cache must never interrupt a search or quit.
-    } finally {
-      if (temporary) await unlink(temporary).catch(() => {})
+    const record = this.#record
+    if (!record) return
+    const outcome = await record.save(() => {
+      if (!this.#entries.size && !this.#unchecked) return null // given up
+      const entries = new Map([...(this.#unchecked ?? []), ...this.#entries])
+      return Array.from(entries).filter(([path, entry]) => !record.changedAfter(path, entry.readAt))
+        .map(([path, entry]): CacheRow => [path, entry.mtimeMs, entry.size, entry.content, entry.tags])
+    })
+    if (outcome === 'oversized' && !oversizedCaches.has(record.path)) {
+      oversizedCaches.add(record.path)
+      console.warn('[WriteFlex] Search cache exceeds its 32 MiB disk limit. Keeping the updated cache in memory.')
     }
   }
 
   async #load(): Promise<void> {
-    if (!this.#cacheFile || this.#unchecked) return
-    this.#loading ??= loadSnapshot(this.#cacheFile).then((entries) => {
+    const record = this.#record
+    if (!record || this.#unchecked) return
+    const readAt = record.now
+    this.#loading ??= record.load().then((rows) => {
       if (this.#unchecked) return // clear() ran during the load
-      let removed = false
-      for (const path of this.#invalidatedBeforeLoad) removed = entries.delete(path) || removed
-      this.#invalidatedBeforeLoad.clear()
-      this.#unchecked = entries
-      if (removed) this.#scheduleSnapshot()
+      this.#unchecked = new Map(rows.map(([path, mtimeMs, size, content, tags]): [string, SearchIndexEntry] => [path, { mtimeMs, size, content, tags, readAt }]))
+      if (rows.length) this.#savedAt = performance.now()
     })
     await this.#loading
   }
@@ -282,24 +289,57 @@ export class SearchIndex {
   }
 
   /** Drop entries so the next refresh re-reads them (watcher change/unlink, own writes). */
-  invalidate(paths: Iterable<string>): void {
+  invalidate(changed: Iterable<string>): void {
+    const paths = [...changed]
+    const dropped = this.#record?.changed(paths) ?? false
     let removed = false
-    for (const path of paths) {
-      this.#pendingReads.delete(path)
-      if (this.#cacheFile && !this.#unchecked) this.#invalidatedBeforeLoad.add(path)
-      removed = this.#unchecked?.delete(path) || removed
-      removed = this.#entries.delete(path) || removed
+    for (const path of paths) removed = this.#forget(path) || removed
+    this.#changed(removed, dropped)
+  }
+
+  /** Drop everything in these folders too: a move has put other files at the same paths, and a file that moves
+   *  keeps its modification time, so its stamp may be that of the one that was there before. */
+  invalidateFolders(changed: Iterable<string>): void {
+    const folders = [...changed].map((folder) => folder + '/')
+    const dropped = this.#record?.changed(folders, true) ?? false
+    let removed = false
+    for (const held of [this.#pendingReads, this.#unchecked, this.#entries]) for (const path of held?.keys() ?? []) {
+      if (folders.some((folder) => path.startsWith(folder))) removed = this.#forget(path) || removed
     }
-    if (removed) this.#scheduleSnapshot()
+    this.#changed(removed, dropped)
+  }
+
+  #forget(path: string): boolean {
+    const wanted = this.#pendingReads.get(path)
+    if (wanted) {
+      this.#pendingReads.delete(path)
+      this.#queuedAway.delete(wanted)
+      this.#queuedLocal.delete(wanted)
+    }
+    const unchecked = this.#unchecked?.delete(path) ?? false
+    return this.#entries.delete(path) || unchecked
+  }
+
+  #dropPending(): void {
+    this.#pendingReads.clear()
+    this.#queuedAway.clear()
+    this.#queuedLocal.clear()
+  }
+
+  #changed(removed: boolean, cacheDropped: boolean): void {
+    this.#wake()
+    if (cacheDropped) this.#savedAt = -Infinity // no file stands: save again without waiting out the interval
+    if (removed || cacheDropped) this.#scheduleSnapshot()
   }
 
   clear(): void {
     const removed = this.#entries.size > 0 || !this.#unchecked || this.#unchecked.size > 0
     this.#entries.clear()
-    this.#pendingReads.clear()
+    this.#dropPending()
+    this.#wake()
     this.#retained.clear()
-    this.#invalidatedBeforeLoad.clear()
     this.#unchecked = new Map()
+    this.#savedAt = -Infinity // nothing on disk may be used again: replace it without waiting out the interval
     if (removed) this.#scheduleSnapshot()
   }
 
@@ -352,42 +392,82 @@ export class SearchIndex {
     if (removed || stale.length) this.#scheduleSnapshot()
   }
 
-  /** Read files into the cache with bounded concurrency; a file that cannot be read is dropped. */
+  /** Read files into the cache, each when it gets a slot; a file that cannot be read is dropped. Resolves when
+   *  none of them is still to be read. */
   async #read(stale: readonly IndexableFile[]): Promise<void> {
     if (stale.length === 0) return
-    // Give every file a distinct read identity before any worker starts, including
-    // files that will wait for a slot and later reads with the same listing stamp.
-    const queued = stale.map(({ path, modifiedAt, size }) => {
-      const request = { path, modifiedAt, size }
-      this.#pendingReads.set(path, request)
-      return request
-    })
-    let next = 0
-    const worker = async (): Promise<void> => {
-      while (next < queued.length) {
-        const file = queued[next++]
-        if (this.#pendingReads.get(file.path) !== file) continue
-        let content: string | undefined
-        try {
-          this.reads += 1
-          content = await this.read(file.path)
-        } catch {
-          // The file may have vanished between listing and reading.
-        }
-        if (this.#pendingReads.get(file.path) !== file) continue
-        this.#pendingReads.delete(file.path)
-        if (content === undefined) {
-          this.#entries.delete(file.path)
-          continue
-        }
-        this.#entries.set(file.path, {
-          mtimeMs: file.modifiedAt,
-          size: file.size,
-          content,
-          tags: this.tagsOf(content),
-        })
+    if (this.#closed) throw new SearchIndexClosed()
+    const queued: Wanted[] = []
+    for (const { path, modifiedAt, size } of stale) {
+      const pending = this.#pendingReads.get(path)
+      if (pending && !pending.started) { // the read to come serves this request too
+        pending.modifiedAt = modifiedAt
+        pending.size = size
+        queued.push(pending)
+        continue
       }
+      // A read under way may hold an earlier text: its answer is dropped, and the document read again.
+      const wanted = { path, modifiedAt, size, started: false }
+      this.#pendingReads.set(path, wanted)
+      queued.push(wanted)
     }
-    await Promise.all(Array.from({ length: Math.min(this.concurrency, queued.length) }, worker))
+    let slice = performance.now()
+    for (const wanted of queued) {
+      if (performance.now() - slice > LOOK_SLICE_MS) { await nextTurn(); slice = performance.now() }
+      if (this.#pendingReads.get(wanted.path) !== wanted || wanted.started) continue
+      // Looked at again for a read that waits already: its file may have arrived on this Mac since, or left it.
+      const away = this.onlineOnly(wanted.path)
+      const [queue, other] = away ? [this.#queuedAway, this.#queuedLocal] : [this.#queuedLocal, this.#queuedAway]
+      other.delete(wanted)
+      queue.add(wanted)
+      if (queue.size === 1) awaitReadSlot(away, away ? this.#awayTurn : this.#localTurn)
+    }
+    if (this.#closed) throw new SearchIndexClosed()
+    await new Promise<void>((resolve, reject) => {
+      this.#waiters.add({ paths: stale.map((file) => file.path), at: 0, resolve, reject })
+      this.#wake()
+    })
+  }
+
+  /** Settle those whose documents have all been read. Each looks at each of its paths once, whatever the
+   *  number of reads: a path it has passed was read after it asked. */
+  #wake(): void {
+    for (const waiter of this.#waiters) {
+      while (waiter.at < waiter.paths.length && !this.#pendingReads.has(waiter.paths[waiter.at])) waiter.at += 1
+      if (waiter.at < waiter.paths.length) continue
+      this.#waiters.delete(waiter)
+      waiter.resolve()
+    }
+  }
+
+  /** A slot is free: start on the first document in `queue`, and wait for the next slot if there are more. */
+  #startNext(queue: Set<Wanted>, away: boolean, turn: ReadTurn): Promise<void> | undefined {
+    const [wanted] = queue
+    if (!wanted) return undefined
+    queue.delete(wanted)
+    wanted.started = true
+    const reading = this.#readFile(wanted)
+    if (queue.size) awaitReadSlot(away, turn)
+    return reading
+  }
+
+  /** Never rejects. */
+  async #readFile(file: Wanted): Promise<void> {
+    const readAt = this.#record?.now ?? 0
+    let text: Pick<SearchIndexEntry, 'content' | 'tags'> | undefined
+    try {
+      this.reads += 1
+      const content = await this.read(file.path)
+      if (this.#pendingReads.get(file.path) === file) text = { content, tags: this.tagsOf(content) }
+    } catch {
+      // The file may have vanished between listing and reading.
+    }
+    if (this.#pendingReads.get(file.path) !== file) return
+    this.#pendingReads.delete(file.path)
+    if (text) {
+      this.#entries.set(file.path, { mtimeMs: file.modifiedAt, size: file.size, ...text, readAt })
+      this.#scheduleSnapshot()
+    } else this.#entries.delete(file.path)
+    this.#wake()
   }
 }

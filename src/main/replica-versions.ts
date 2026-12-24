@@ -39,12 +39,13 @@
  */
 import { createHash, randomBytes } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
-import { close, closeSync, constants, existsSync, fstatSync, fsync, fsyncSync, linkSync, lstatSync, openSync, readdirSync, realpathSync, renameSync, unlinkSync, write, writeSync } from 'node:fs'
+import { close, closeSync, constants, existsSync, fstatSync, fsync, fsyncSync, linkSync, lstatSync, openSync, realpathSync, renameSync, unlinkSync, write, writeSync } from 'node:fs'
 import { promisify } from 'node:util'
 import { hostname } from 'node:os'
 import { join, posix } from 'node:path'
 import type { Version } from '../engine'
-import { chainStands, pinChain, readPinned, readPinnedSync, type PinnedChain } from './pinned-folder-chain'
+import { chainStands, pinChain, readPinned, type PinnedChain } from './pinned-folder-chain'
+import { forgetReplicaHistories, replicaHistoryOf, type ReplicaHistory } from './replica-history'
 import { isSyncedLocation } from './sync-location'
 import { fileIdentityOf, OwnWriteTracker, type FileIdentity } from './workspace-watcher'
 
@@ -300,8 +301,13 @@ export function replicaVersionsFor(root: string, opts: { device?: string; aliase
   return store
 }
 
+/** The records of `root`'s store, read once for the process and shared by everything that lists them. */
+export function replicaHistoryFor(root: string): ReplicaHistory {
+  return replicaHistoryOf(root, { records: RECORDS, objects: OBJECTS, limit: MAX_RECORD_BYTES, parse: parseRecord })
+}
+
 /** @internal Tests: forget cached store objects (each test makes its own roots). */
-export function forgetReplicaStores(): void { stores.clear(); syncCache.clear(); publications.clear() }
+export function forgetReplicaStores(): void { stores.clear(); forgetReplicaHistories(); publications.clear() }
 
 export class ReplicaVersions {
   readonly device: string
@@ -310,7 +316,7 @@ export class ReplicaVersions {
   readonly #now: () => number
   #queue: Promise<unknown> = Promise.resolve()
   #lastTs = 0
-  readonly #cache = new Map<string, ReplicaRecord>()
+  readonly #history: ReplicaHistory
 
   constructor(readonly root: string, opts: { device?: string; aliases?: string[]; now?: () => number } = {}) {
     this.device = opts.device ?? thisDevice()
@@ -318,6 +324,7 @@ export class ReplicaVersions {
     const aliases = opts.aliases ?? (opts.device ? [] : [localComputerName()].filter((a): a is string => !!a))
     this.aliases = [...new Set(aliases.filter((a) => a !== this.device))].slice(0, 4)
     this.#now = opts.now ?? Date.now
+    this.#history = replicaHistoryFor(root)
   }
 
   #run<T>(op: () => Promise<T>): Promise<T> {
@@ -326,36 +333,12 @@ export class ReplicaVersions {
     return result
   }
 
-  /** Every readable record, oldest first; with `present`, only those whose object is here and sized right. */
+  /** Every readable record, oldest first, once each has been read (replica-history.ts: never on the main
+   *  thread's time); with `present`, only those whose object is here and sized right. */
   async records(opts: { path?: string; present?: boolean } = {}): Promise<ReplicaRecord[]> {
-    let folder: PinnedChain | null
-    let objects: PinnedChain | null = null
-    try {
-      folder = pinChain(this.root, RECORDS, false)
-      if (opts.present) objects = pinChain(this.root, OBJECTS, false)
-    } catch { return [] }
-    if (!folder || (opts.present && !objects)) return []
-    let names: string[]
-    try { names = chainStands(folder) ? readdirSync(folder.real) : [] } catch { names = [] }
-    const out: ReplicaRecord[] = []
-    for (const name of names) {
-      if (!name.endsWith('.json') || name.startsWith('.')) continue
-      if (!this.#cache.has(name)) {
-        // Not cached when unreadable or unsound: sync may still be delivering it.
-        const bytes = await readPinned(folder, name, MAX_RECORD_BYTES)
-        const parsed = bytes ? parseRecord(bytes.toString('utf8'), name) : null
-        if (!parsed) continue
-        this.#cache.set(name, parsed)
-      }
-      const record = this.#cache.get(name)
-      if (!record || (opts.path && record.path !== opts.path)) continue
-      if (objects) {
-        const info = lstatSync(join(objects.real, record.sha256), { throwIfNoEntry: false })
-        if (!info?.isFile() || info.size !== record.bytes) continue
-      }
-      out.push(record)
-    }
-    return out.sort((a, b) => a.ts - b.ts || a.id.localeCompare(b.id))
+    await this.#history.load()
+    const { records } = this.#history.arrived({ present: opts.present === true })
+    return opts.path ? records.filter((record) => record.path === opts.path) : records
   }
 
   /** The exact bytes kept under `sha`, or null (absent, unreadable, or not the bytes it is named for). */
@@ -414,7 +397,7 @@ export class ReplicaVersions {
       const recordsFolder = pinChain(this.root, RECORDS, true)!
       await writePinned(recordsFolder, `${record.id}.json`, Buffer.from(`${JSON.stringify(record)}\n`, 'utf8'), 'once',
         (identity) => published.record(`${RECORDS}/${record.id}.json`, identity))
-      this.#cache.set(`${record.id}.json`, record)
+      this.#history.add(`${record.id}.json`, record)
       return { record, created: true }
     })
   }
@@ -456,40 +439,6 @@ export class ReplicaVersions {
 async function readObject(objects: PinnedChain, sha: string): Promise<Buffer | null> {
   const bytes = await readPinned(objects, sha, MAX_REPLICA_BYTES)
   return bytes && sha256Hex(bytes) === sha ? bytes : null
-}
-
-const syncCache = new Map<string, ReplicaRecord>()
-
-/**
- * The replica records of `root` whose objects are present and sized right, read synchronously (the
- * version-history projection in version-moves.ts is synchronous). Never creates anything.
- */
-export function readReplicaRecordsSync(root: string): ReplicaRecord[] {
-  let records: PinnedChain | null
-  let objects: PinnedChain | null
-  try {
-    records = pinChain(root, RECORDS, false)
-    objects = pinChain(root, OBJECTS, false)
-  } catch { return [] }
-  if (!records || !objects) return []
-  let names: string[]
-  try { names = chainStands(records) ? readdirSync(records.real) : [] } catch { return [] }
-  const out: ReplicaRecord[] = []
-  for (const name of names) {
-    if (!name.endsWith('.json') || name.startsWith('.')) continue
-    const key = `${records.real}/${name}`
-    let record = syncCache.get(key)
-    if (!record) {
-      const bytes = readPinnedSync(records, name, MAX_RECORD_BYTES)
-      const parsed = bytes ? parseRecord(bytes.toString('utf8'), name) : null
-      if (!parsed) continue
-      record = parsed
-      syncCache.set(key, record)
-    }
-    const object = lstatSync(join(objects.real, record.sha256), { throwIfNoEntry: false })
-    if (object?.isFile() && object.size === record.bytes) out.push(record)
-  }
-  return out.sort((a, b) => a.ts - b.ts || a.id.localeCompare(b.id))
 }
 
 /** Exists only for callers that must not create the store when there is none. */

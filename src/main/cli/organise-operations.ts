@@ -119,10 +119,14 @@ export const ORGANISE_OPERATIONS: Operation[] = [
       if (to === from) throw new CliError(`${from} is already there. Nothing was changed.`)
       const nameProblem = newPathNameProblem(ws, to, { markdown: true, keepNameOf: from })
       if (nameProblem) throw new CliError(nameProblem)
-      const plan = await planRenameRepair(ws, from, to)
-      // The whole record is budgeted before anything changes; the intent still counts as it grows.
-      access.journal.budget(plannedRecord(ws, [{ from, to, kind: 'file' }], plan.writes.map((write) => write.path), (path) => (path === from ? to : path)))
-      await access.session.move(from, to, 'file')
+      const planRepair = async () => {
+        const plan = await planRenameRepair(ws, from, to)
+        // The whole record is budgeted before anything changes; the intent still counts as it grows.
+        access.journal.budget(plannedRecord(ws, [{ from, to, kind: 'file' }], plan.writes.map((write) => write.path), (path) => (path === from ? to : path)))
+        return plan
+      }
+      let plan = await planRepair()
+      await access.session.move(from, to, 'file', async () => { plan = await planRepair() })
       const repair = await applyRenameRepair(plan, ws)
       const notices = issueTexts(repair.issues)
       const undo = await access.commit(`Moved ${from} to ${to}`)

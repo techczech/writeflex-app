@@ -8,7 +8,7 @@ import { FolioVersionStore } from './folio-versions'
 import { getFolioObject } from './folio-version-objects'
 import type { FolioCompareSources } from './folio-version-compare'
 import type { VersionReaderSources } from './folio-version-reader'
-import { readMovedVersions } from './version-moves'
+import { allVersions } from './version-moves'
 import type { Workspace } from './workspace'
 
 /** The shared reader's sources over this Collection's own stores (ticket 07). */
@@ -16,7 +16,7 @@ export function defaultReaderSources(workspace: Workspace): VersionReaderSources
   return {
     workspace,
     folioVersions: new FolioVersionStore(workspace),
-    fileVersions: () => readMovedVersions(workspace.root),
+    fileVersions: () => allVersions(workspace.root),
     readSnapshotBytes: (snapshotId) => readSnapshotBytes(workspace.root, snapshotId),
     readFolioObject: (sha256) => getFolioObject(workspace.root, sha256),
   }

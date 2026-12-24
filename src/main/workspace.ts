@@ -1,16 +1,19 @@
 import { activateFolioDeclaration, invalidateFolioDeclarations, guardFolioWrite, finishFolioWrite, guardFolioFolderMove, finishFolioMove, guardFolioRemoval, carriesSetAsideIndex, EditorFolioAuthority, type FolioWriteOptions } from './folio-declaration'
 import { readStoreFile, writeStoreFile } from './checked-store-write'
-import { settleVersionMoves, withVersionMove } from './version-moves'
+import { beforeFirstChange, settleBeforeSave, VersionHistoryNotRead, withMoveReady, withVersionMove } from './version-moves'
 import { sameFile, storeFolder } from './checked-store-append'
+import { setImmediate as nextTurn } from 'node:timers/promises'
+import { summariseTasks } from '../shared/markdown/task-lines'
 import { BACKUP_RECORD_SUFFIX } from '../shared/backup-files'
 import { prepareBackupLineage } from './backup-guard'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { join, relative, resolve, sep, dirname, basename, extname, isAbsolute, posix } from 'node:path'
 import { lstat, mkdir, open, readdir, readFile, realpath, rename, stat } from 'node:fs/promises'
-import { constants as fsConstants, copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, unlinkSync } from 'node:fs'
+import { constants as fsConstants, copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmdirSync, unlinkSync } from 'node:fs'
 import { parseFrontmatter } from './frontmatter'
 import { OwnWriteTracker, fileIdentityOf, type FileIdentity, type OwnWriteExpectation } from './workspace-watcher'
-import { SearchIndex, SEARCH_INDEX_READ_CONCURRENCY } from './search-index'
+import { isOnlineOnly } from './index-read-slots'
+import { SearchIndex } from './search-index'
 import { blankFlagTags, dropBlankedTags } from '../shared/markdown/flags'
 import { comparePieces, parseQuery, pieceTitle, snippetOf, type LineHit, type PieceHit, type RankKey, type Snippet } from './search-query'
 import { isPathInSearchScope } from '../shared/search-scope'
@@ -302,6 +305,14 @@ async function syncFolderBestEffort(dir: string): Promise<void> {
   } catch { /* not every file system syncs a folder */ }
 }
 
+/** Remove `from` and the folders above it up to `made`, each only while it is empty. */
+function removeEmptyFolders(from: string, made: string): void {
+  for (let folder = from; ; folder = dirname(folder)) {
+    try { rmdirSync(folder) } catch { return }
+    if (folder === made) return
+  }
+}
+
 /** Whether anything is at `absolute` (a file, a folder, a link, even a dangling one), without reading it. */
 function nameIsTaken(absolute: string): boolean {
   try {
@@ -429,6 +440,9 @@ function locateTagHit(lines: string[], tagTerms: string[]): Omit<SearchMatch, 'p
   }
 }
 
+/** The longest `checklistProgress` keeps the main thread at a time. */
+const CHECKLIST_SLICE_MS = 8
+
 export class Workspace {
   #realRoot: string | undefined
   readonly #ownWrites = new OwnWriteTracker((path) => join(this.root, path))
@@ -451,7 +465,7 @@ export class Workspace {
     this.searchIndex = new SearchIndex(
       (path) => readFile(this.absolute(path), 'utf8'),
       extractFrontmatterTags,
-      SEARCH_INDEX_READ_CONCURRENCY,
+      (path) => isOnlineOnly(join(root, path)),
       pieceTitle,
       options.searchCacheDir ? { root, dir: options.searchCacheDir } : undefined,
     )
@@ -853,7 +867,8 @@ export class Workspace {
       const absolute = this.absolute(path)
       if (this.relative(absolute) !== path) return false
       // The walker sees the exact directory entries and does not follow links.
-      if (!(await lstat(absolute)).isFile()) return false
+      // Metadata, read at once: the shared file threads may all be waiting for downloads, and the tab with them.
+      if (!lstatSync(absolute).isFile()) return false
       return relative(realpathSync.native(this.root), realpathSync.native(absolute)) === path
     } catch {
       return false
@@ -877,6 +892,10 @@ export class Workspace {
    *  is atomic on one filesystem: the file is always either the old text or the new, never empty. */
   async #writeAtomic(absolute: string, content: string | Uint8Array, beforeCommit?: (target?: CommitTarget) => void, exclusive = false, saveReceipt?: SaveReceiptHandle, folioOptions = this.#folioWriteOptions(), afterStage?: SaveFileOptions['afterStage']): Promise<{ seq: number }> {
     this.assertWritable()
+    const asked = beforeCommit
+    let changedNothing: (() => void) | undefined
+    // Asked a second time, the link the first was asked for failed and made nothing: looked at again before the copy.
+    beforeCommit = (target) => { changedNothing?.(); changedNothing = beforeFirstChange(this.root); asked?.(target) }
     const folioCommit = await guardFolioWrite(this, this.relative(absolute), content, folioOptions)
     const tmp = `${absolute}.${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}.tmp`
     // Staged through a handle, so the state the rename leaves at the name is taken from the temporary file
@@ -949,29 +968,18 @@ export class Workspace {
       await finishFolioWrite(this, this.relative(absolute), content, folioOptions, folioCommit)
       return receipt
     }
-    if (beforeCommit) {
-      // One tick from here to the rename: the check, then the commit syscall, nothing awaited in between.
-      try { beforeCommit({ folder: dirname(absolute), staged }) } catch (refusal) {
-        try { unlinkSync(tmp) } catch { /* a stray temp file is not a changed document */ }
-        throw refusal
-      }
-      const before = this.#textBeforeOperationWrite(absolute, false)
-      this.recordOwnWrite(this.relative(absolute), staged)
-      renameSync(tmp, absolute)
-      if (atomicWriteSeams.afterCommit) await atomicWriteSeams.afterCommit(absolute)
-      this.#recordOperationWrite(absolute, before, content)
-      const receipt = this.#committed(absolute, content)
-      // After the write's own records, so nothing is awaited between the commit and them.
-      await syncFolderBestEffort(dirname(absolute))
-      await finishFolioWrite(this, this.relative(absolute), content, folioOptions, folioCommit)
-      return receipt
+    // One tick from here to the rename: the check, then the commit syscall, nothing awaited in between.
+    try { beforeCommit({ folder: dirname(absolute), staged }) } catch (refusal) {
+      try { unlinkSync(tmp) } catch { /* a stray temp file is not a changed document */ }
+      throw refusal
     }
     const before = this.#textBeforeOperationWrite(absolute, false)
     this.recordOwnWrite(this.relative(absolute), staged)
-    await rename(tmp, absolute)
+    renameSync(tmp, absolute)
     if (atomicWriteSeams.afterCommit) await atomicWriteSeams.afterCommit(absolute)
     this.#recordOperationWrite(absolute, before, content)
     const receipt = this.#committed(absolute, content)
+    // After the write's own records, so nothing is awaited between the commit and them.
     await syncFolderBestEffort(dirname(absolute))
     await finishFolioWrite(this, this.relative(absolute), content, folioOptions, folioCommit)
     return receipt
@@ -1099,6 +1107,7 @@ export class Workspace {
     const absolute = this.absolute(path)
     let before: string | null | undefined
     let leftover: string | undefined
+    let changedNothing: (() => void) | undefined
     try {
       ;({ leftover } = await writeDocumentGuarded(this, path, content, mode, {
         seams: afterStage ? {
@@ -1114,6 +1123,9 @@ export class Workspace {
         // The caller's check first (it may refuse the commit), then the own-write record, then the rename.
         // The text there just before is read in the same tick, for an operation's rollback (R7).
         beforeCommit: (target) => {
+          // Asked a second time, the link the first was asked for failed and made nothing: looked at again before the rename.
+          changedNothing?.()
+          changedNothing = beforeFirstChange(this.root)
           beforeCommit?.(target)
           before = this.#textBeforeOperationWrite(absolute, mode === 'create')
           // The staged file's identity, from its own handle: what the commit leaves at the name (D-WATCH-1).
@@ -1163,7 +1175,7 @@ export class Workspace {
         ...(expectedSource ? { expect: expectedSource } : {}),
         // The old name is left empty (or, for a change of letter case only, still names the file); the new one holds
         // what was moved, as it was immediately before the move (D-WATCH-1).
-        beforeCommit: ({ moved, sameName }) => { this.recordOwnWrite(from, sameName ? moved : 'absent'); this.recordOwnWrite(to, moved) },
+        beforeCommit: ({ moved, sameName }) => { this.recordOwnWrite(from, sameName ? moved : 'absent'); this.recordOwnWrite(to, moved); this.searchIndex.invalidateFolders([from, to]) },
       }))
     } catch (error) {
       if (!(error instanceof GuardedMoveRefused)) throw error
@@ -1196,7 +1208,7 @@ export class Workspace {
 
   async #saveFileHeld(path: string, content: string, options: SaveFileOptions, folioOptions = this.#folioWriteOptions()): Promise<SavedFileResult> {
     this.assertWritable()
-    try { settleVersionMoves(this.root, true) } catch (error) {
+    try { await settleBeforeSave(this.root, true) } catch (error) {
       console.error('WriteFlex could not settle version history before saving; unresolved history remains recoverable.', { root: this.root, error })
     }
     if (options.documentOnly) this.assertDocumentPath(path)
@@ -1370,6 +1382,7 @@ export class Workspace {
       if (error.diskText === null) return
       throw this.changedSinceRead(error.path, error.diskText)
     }
+    beforeFirstChange(this.root)
     unlinkSync(pinned ? join(pinned.real, basename(absolute)) : absolute)
     try { this.onDocumentWritten?.(this.relative(absolute)) } catch { /* A notification never refuses a committed removal. */ }
     invalidateFolioDeclarations(this.root, path)
@@ -1562,6 +1575,7 @@ export class Workspace {
       const info = lstatSync(absolute)
       if (!info.isFile() || info.isSymbolicLink()) throw new Error('Backup record is not a plain file.')
       const before = readFileSync(absolute, 'utf8')
+      beforeFirstChange(this.root)
       this.recordOwnWrite(targetPath, fileIdentityOf(lstatSync(absolute, { bigint: true })))
       try {
         // Hold both folder identities and check again in the tick that publishes the name.
@@ -1590,10 +1604,12 @@ export class Workspace {
    *  without following a link, immediately before the move; a look that fails records no state, so the move's
    *  events are delivered. */
   #recordMove(absolute: string, target: string, sameName: boolean): void {
+    beforeFirstChange(this.root)
     let moved: FileIdentity | undefined
     try { moved = fileIdentityOf(lstatSync(absolute, { bigint: true })) } catch { moved = undefined }
     this.recordOwnWrite(this.relative(absolute), sameName ? moved : 'absent')
     this.recordOwnWrite(this.relative(target), moved)
+    this.searchIndex.invalidateFolders([this.relative(absolute), this.relative(target)])
   }
 
   /**
@@ -1639,8 +1655,11 @@ export class Workspace {
    *  already holds a file of the new name. The answer then says where it went (`indexNote`). */
   async renameFolder(path: string, newName: string, options: Pick<SaveFileOptions, 'documentOnly'> & { renameIndexNote?: boolean } = {}): Promise<{ path: string; indexNote?: { from: string; to: string } }> {
     this.assertWritable()
+    // Waited for outside the turn, so that no save waits behind history that is still being downloaded, and before any
+    // check. The folder and its Index Note then move on one view of the history: a record that arrives between the
+    // two steps cannot refuse the second.
     // Every document under the folder changes its path: nothing else in this app writes meanwhile.
-    return this.exclusiveAll(async () => {
+    return withMoveReady(this.root, options.renameIndexNote ? [posix.join(path, `_${posix.basename(path)}_INDEX.md`)] : [], (run) => this.exclusiveAll(run), async () => {
       this.assertWritable() // asked again inside the turn: it may have waited
       const absolute = this.absolute(path)
       if (!(await stat(absolute)).isDirectory()) throw new Error(`Not a folder: ${path}`)
@@ -1710,8 +1729,9 @@ export class Workspace {
    */
   async renameFile(path: string, newPath: string, options: Pick<SaveFileOptions, 'documentOnly'> & { requireExistingDirectory?: boolean; expectedSource?: PathIdentity } = {}): Promise<FileReadResult> {
     this.assertWritable()
-    // One turn: neither name is being saved while the file changes its name.
-    return this.exclusive([path, this.relative(this.renameTarget(path, newPath))], () => this.#renameFileHeld(path, newPath, options.documentOnly === true, options.requireExistingDirectory === true, options.expectedSource))
+    // Waited for outside the turn, as in `renameFolder`. One turn: neither name is being saved while the file changes its name.
+    return withMoveReady(this.root, [path], (run) => this.exclusive([path, this.relative(this.renameTarget(path, newPath))], run),
+      () => this.#renameFileHeld(path, newPath, options.documentOnly === true, options.requireExistingDirectory === true, options.expectedSource))
   }
 
   async #renameFileHeld(path: string, newPath: string, documentOnly: boolean, requireExistingDirectory: boolean, expectedSource?: PathIdentity): Promise<FileReadResult> {
@@ -1722,12 +1742,21 @@ export class Workspace {
     if (documentOnly) {
       if (absolute === target) return this.#readDocument(path)
       this.assertDocumentPath(this.relative(target))
-      if (!requireExistingDirectory) await mkdir(dirname(target), { recursive: true })
-      await this.#moveDocument(this.relative(absolute), this.relative(target), 'file', expectedSource)
+      const made = requireExistingDirectory ? undefined : await mkdir(dirname(target), { recursive: true })
+      try { await this.#moveDocument(this.relative(absolute), this.relative(target), 'file', expectedSource) } catch (error) {
+        // More of its history came before the move: made again or refused, so the folders made for it go meanwhile.
+        if (made && error instanceof VersionHistoryNotRead) removeEmptyFolders(dirname(target), made)
+        throw error
+      }
       return this.#readDocument(this.relative(target))
     }
     guardFolioRemoval(this, path)
     if (!carriesSetAsideIndex(this, path, this.relative(target))) await guardFolioWrite(this, this.relative(target), () => readFile(absolute), this.#folioWriteOptions())
+    // A free name is moved to in the tick it was found free, and its folder made in the same tick: nothing below awaits before the rename.
+    if (!requireExistingDirectory && !existsSync(dirname(target))) {
+      beforeFirstChange(this.root)
+      mkdirSync(dirname(target), { recursive: true })
+    }
     if (existsSync(target)) {
       const [sourceInfo, targetInfo, sourceCanonical, targetCanonical] = await Promise.all([
         stat(absolute), stat(target), realpath(absolute), realpath(target),
@@ -1754,7 +1783,6 @@ export class Workspace {
       await finishFolioMove(this, path, this.relative(target))
       return this.readFile(this.relative(target))
     }
-    if (!requireExistingDirectory) await mkdir(dirname(target), { recursive: true })
     this.#recordMove(absolute, target, false)
     await this.#forgettingOnFailure([this.relative(absolute)], () => withVersionMove(this.root, this.relative(absolute), this.relative(target), () => rename(absolute, target)))
     await finishFolioMove(this, this.relative(absolute), this.relative(target))
@@ -1772,9 +1800,15 @@ export class Workspace {
     const files = (await this.listFiles()).filter((candidate) => isPathInSearchScope(candidate.path))
     await this.searchIndex.refresh(files)
     const progress: ChecklistProgress[] = []
-    for (const file of files) {
-      const tasks = this.searchIndex.tasks(file.path)
-      if (tasks?.isChecklistNote) progress.push({ path: file.path, done: tasks.done, total: tasks.open + tasks.done })
+    // The entries as they are now: the counts are of one moment, though the work is done in slices.
+    const entries = files.map((file) => ({ file, entry: this.searchIndex.get(file.path) }))
+    let slice = performance.now()
+    for (const { file, entry } of entries) {
+      if (!entry) continue
+      // The first ask of a session reads through every document's text: a click is answered in between.
+      if (performance.now() - slice > CHECKLIST_SLICE_MS) { await nextTurn(); slice = performance.now() }
+      const tasks = entry.tasks ??= summariseTasks(entry.content)
+      if (tasks.isChecklistNote) progress.push({ path: file.path, done: tasks.done, total: tasks.open + tasks.done })
     }
     return progress
   }

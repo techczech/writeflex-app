@@ -5,7 +5,7 @@
  *
  * "Changed" is the save's own test: the SHA-256 of the file as it stands against the SHA-256 of the saved copy the version points
  * at (`snapshotHashesOf`, one read of the history journal). A file is matched to the version's member by where it is now: a member's
- * per-file version carries the path its history followed to (`readMovedVersions`), so a part moved or renamed since the save is
+ * per-file version carries the path its history followed to (`allVersions`), so a part moved or renamed since the save is
  * still the same member.
  *
  * Electron-free.

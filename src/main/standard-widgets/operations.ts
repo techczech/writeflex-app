@@ -48,6 +48,7 @@ import { folioContaining, invalidateFolioPlaces } from '../folio-place'
 import { rollBackOperationWrites, rollbackMessage } from '../operation-rollback'
 import { walkNoFollowSync } from '../widget-file'
 import { assertRelativeWorkspacePath, isHiddenWorkspacePath, type OperationWrite, type Workspace } from '../workspace'
+import { beforeFirstChange, betweenTurns, VersionHistoryNotRead, type OnWholeHistory } from '../version-moves'
 import { documentLineCount, insertWidgetAtLine, insertWidgetInText, relativeEmbedPath } from '../../shared/widget-insert'
 import { readContainedFile, WIDGET_MAX_BYTES } from '../widget-file'
 import { buildStandardWidget, previewStandardWidget, recipePlace, SOURCE_MAX_BYTES, VISUALISATIONS_DIR, WIDGET_OUTPUT_NAME, WIDGET_REBUILT_NAME, WIDGET_RECEIPT_NAME, WIDGET_RECIPE_NAME, writeInWidgetFolder, type BuildOptions, type BuildOutcome } from './build'
@@ -238,8 +239,17 @@ export class StandardWidgetUndoDesk {
    * put back included (each must still hold what it held before the step), so a document given its embed again
    * after the stop makes the retry refuse before any widget file is removed.
    */
-  undo(ws: Workspace, id: string): Promise<UndoResult> {
-    return ws.exclusiveAll(() => ws.outsideCallRecords(async () => {
+  async undo(ws: Workspace, id: string): Promise<UndoResult> {
+    // Documents moved back take their versions with them, so the whole history is read first, outside the turn.
+    if (!this.#held.get(id)?.moved?.length) return this.#undo(ws, id)
+    try { return await betweenTurns(ws.root, (whole) => this.#undo(ws, id, whole)) } catch (error) {
+      if (error instanceof VersionHistoryNotRead) return { ok: false, code: 'incomplete', message: error.message }
+      throw error
+    }
+  }
+
+  #undo(ws: Workspace, id: string, whole: OnWholeHistory = (step) => step()): Promise<UndoResult> {
+    return ws.exclusiveAll(() => whole(() => ws.outsideCallRecords(async () => {
       const step = this.#held.get(id)
       if (!step || step.root !== ws.root) return { ok: false, code: 'not-held', message: 'This widget step is no longer held for undo.' }
       const realRoot = await realpath(ws.root)
@@ -293,7 +303,7 @@ export class StandardWidgetUndoDesk {
       invalidateFolioPlaces(ws.root)
       this.#held.delete(id)
       return { ok: true, restored, movedBack: (step.moved ?? []).map((move) => ({ from: move.to, to: move.from })) }
-    }))
+    })))
   }
 }
 
@@ -421,7 +431,15 @@ type MoveStepPlan = { document: string; folder: string; moves: ReadonlyArray<{ f
  *  the step's guarded put-back (step-put-back.ts): everything rewritten or removed first, then what it made, and
  *  nothing it made removed when anything before could not be put back. The journal is removed when the step is done
  *  or wholly put back; otherwise it stays, for the launch notice's Clean up. */
-async function recordedMove<T>(ws: Workspace, realRoot: string, plan: MoveStepPlan, step: (made: MadeFolder[], journal: StepJournal) => Promise<T>, snapshot: ExactSnapshot = new Map()): Promise<{ ok: true; value: T; log: OperationWrite[]; made: MadeFolder[] } | OperationRefusal> {
+type RecordedMove<T> = { ok: true; value: T; log: OperationWrite[]; made: MadeFolder[] } | OperationRefusal
+async function recordedMove<T>(ws: Workspace, realRoot: string, plan: MoveStepPlan, whole: OnWholeHistory, step: (made: MadeFolder[], journal: StepJournal) => Promise<T>, snapshot: ExactSnapshot = new Map()): Promise<RecordedMove<T>> {
+  // The versions of the moved documents go with them, and come back with a put-back: read whole before anything is
+  // written, and used as they then stood throughout.
+  return whole(() => recordMove(ws, realRoot, plan, step, snapshot))
+}
+
+async function recordMove<T>(ws: Workspace, realRoot: string, plan: MoveStepPlan, step: (made: MadeFolder[], journal: StepJournal) => Promise<T>, snapshot: ExactSnapshot): Promise<RecordedMove<T>> {
+  beforeFirstChange(ws.root)
   const made: MadeFolder[] = []
   const journal = new StepJournal(realRoot, plan.document, plan.folder, plan.moves, plan.folders, made)
   try { journal.sync() } catch (error) {
@@ -478,6 +496,17 @@ function recipeToWrite(input: RecipeMap, sourcePath: string | null): RecipeMap {
  * Never throws for a refusal; the answer names it, and nothing is left written.
  */
 export async function createStandardWidget(ws: Workspace, desk: StandardWidgetUndoDesk, request: CreateWidgetRequest, options: BuildOptions = {}): Promise<CreateWidgetResult> {
+  // Only in its turn does a step know whether it moves documents. One that does needs their whole history: when part
+  // of it is unread, the turn ends with nothing written, that is read outside it, and the step is made again.
+  try {
+    return await betweenTurns(ws.root, (whole) => createOnWholeHistory(ws, desk, request, options, whole), { first: false })
+  } catch (error) {
+    if (error instanceof VersionHistoryNotRead) return refusal(error.message)
+    throw error
+  }
+}
+
+async function createOnWholeHistory(ws: Workspace, desk: StandardWidgetUndoDesk, request: CreateWidgetRequest, options: BuildOptions, whole: OnWholeHistory): Promise<CreateWidgetResult> {
   const requestedPath = request.documentPath
   try { assertRelativeWorkspacePath(requestedPath) } catch { return refusal('The document must be a path inside the open Workspace.') }
   if (!MARKDOWN_FILE.test(requestedPath) || isHiddenWorkspacePath(requestedPath)) return refusal(`${requestedPath} is not a Markdown document in a visible folder, so no widget can go into it.`)
@@ -653,7 +682,7 @@ export async function createStandardWidget(ws: Workspace, desk: StandardWidgetUn
       const moves = new Map<string, string>(allMoves.map((move) => [move.from, move.to]))
       const where = (path: string): string => moves.get(path) ?? path
       guarded = new Map<string, FolderId>([[homeChecked.path, homeChecked.id], ...(dataHome ? [[dataHome.path, dataHome.id] as [string, FolderId]] : [])])
-      step = await recordedMove(ws, realRoot, { document: requestedPath, folder: newFolder, moves: allMoves, folders: guarded }, async (made, journal) => {
+      step = await recordedMove(ws, realRoot, { document: requestedPath, folder: newFolder, moves: allMoves, folders: guarded }, whole, async (made, journal) => {
         if (walkNoFollowSync(realRoot, newFolder).kind !== 'missing') throw new Error(`${newFolder} appeared meanwhile, so nothing was moved`)
         const ownFolder: CheckedFolder = { path: newFolder, id: ensureFolder(realRoot, newFolder, made) }
         /** What each original held when its copy was made: its old name is removed only over that text. */

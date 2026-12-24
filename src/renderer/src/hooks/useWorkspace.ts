@@ -40,6 +40,8 @@ export function useWorkspace(): UseWorkspace {
   } satisfies WorkspaceView)
   const filesRef = useRef(state.files)
   filesRef.current = state.files
+  const rootRef = useRef(state.root)
+  rootRef.current = state.root
   const mounted = useRef(false)
   const revision = useRef(0)
   const refreshesInFlight = useRef(0)
@@ -75,7 +77,25 @@ export function useWorkspace(): UseWorkspace {
     }
   }, [publish])
 
-  const refresh = useCallback(() => readListing(++revision.current, false), [readListing])
+  /** Which Collection the window has, then its listing. */
+  const readStartup = useCallback(async (request: number): Promise<void> => {
+    // A full listing can recover the root if the lightweight context read failed.
+    const context = await window.writeflex.getWorkspaceContext().catch(() => null)
+    if (request !== revision.current) return
+    if (context) {
+      publish(request, current => ({
+        ...current, ...context, listingReady: context.root === null, listingFailed: false,
+      }))
+      if (context.root === null) return
+    }
+    initialListing.current = { changed: false }
+    await readListing(request, context !== null)
+  }, [publish, readListing])
+
+  // A start screen that has just been given a Collection starts as a new window does: its document
+  // does not wait for the listing.
+  const refresh = useCallback(() => typeof rootRef.current === 'string'
+    ? readListing(++revision.current, false) : readStartup(++revision.current), [readListing, readStartup])
   const refreshInBackground = useCallback(() => { void refresh().catch(() => {}) }, [refresh])
   const retryListing = useCallback(() => {
     const request = ++revision.current
@@ -105,26 +125,13 @@ export function useWorkspace(): UseWorkspace {
   useEffect(() => {
     mounted.current = true
     const request = ++revision.current
-    const readStartup = async (): Promise<void> => {
-      // A full listing can recover the root if the lightweight context read failed.
-      const context = await window.writeflex.getWorkspaceContext().catch(() => null)
-      if (request !== revision.current) return
-      if (context) {
-        publish(request, current => ({
-          ...current, ...context, listingReady: context.root === null, listingFailed: false,
-        }))
-        if (context.root === null) return
-      }
-      initialListing.current = { changed: false }
-      await readListing(request, context !== null)
-    }
-    void readStartup().catch(() => {})
+    void readStartup(request).catch(() => {})
     return () => {
       mounted.current = false
       revision.current += 1
       initialListing.current = null
     }
-  }, [publish, readListing])
+  }, [readStartup])
 
   useEffect(() => {
     const startup = initialListing.current

@@ -242,9 +242,6 @@ export type EditorHandle = {
   /** Apply the `editor.spellcheck` setting (Task 17). Like typewriter it is per-view state:
    *  switchTo reapplies the last-set choice to whichever EditorState it activates. */
   setSpellcheck(on: boolean): void
-  /** Apply the writer's chord overrides to the editor keymap (Round A T6). Per-view state like
-   *  typewriter: switchTo reapplies the last-set map to whichever EditorState it activates. */
-  setCommandChords(overrides: Record<string, string>): void
   /** Set the per-window presentation grammar without mutating the Markdown buffer. */
   setViewMode(mode: EditorViewMode): void
   /** Bring the paused spoken position back into view without resuming the voice. */
@@ -370,6 +367,8 @@ type EditorPaneProps = {
   /** The live focus mode (Round A, ADR-0028). Declarative for the same reason as viewMode: settings
    *  hydration may land before this pane mounts, so an imperative handle call could be lost. */
   focus: { mode: FocusMode; leadStyle: LeadStyle }
+  /** The writer's own shortcuts for editor commands. Declarative for the same reason. */
+  commandChords: Record<string, string>
   /** Line focus and Ruler: overlays on top of any focus mode (applied through their own compartment). */
   lineOverlay: LineOverlayConfig
   /** The voice's current source position. null means no read-aloud session and removes the wash. */
@@ -407,7 +406,7 @@ type EditorPaneProps = {
  * what makes cursor/undo/scroll survive the round trip.
  */
 export const EditorPane = forwardRef<EditorHandle, EditorPaneProps>(function EditorPane(
-  { onCommandStateChange, citationForText, onInsertReference, onInsertWidget, onDocChanged, onDocumentTransaction, onDocumentPointerDown, onManualReadAloudScroll, onReadAloudPositionVisibilityChange, onSuggestionResolutionReplay, onSave, hasDocument, folioPlace = null, onOpenFolioPlan, onOpenFolioPiece, hideStrikes, hideInserts, workspaceRoot, assetBaseUrl, onCutToScrap, onScratchpadAnchors, onScrapDropped, getScrapExpansions, onChangeMarkClick, onInlineAction, onInlineSelect, margin = null, onWikilinkActivate, wikilinkPieces, writerMode, viewMode, focus, lineOverlay, readAloudPosition, readAloudWord, fixedLine, typewriterOn, onFixedLineChange, onFixedLineCommit, readAloudScrollMode, onWriterReviewChanged, compareToActive = false, overlayOpenRef, onStatus, onReadingRoomAreaPrepared, onReadingRoomAreaInserted },
+  { onCommandStateChange, citationForText, onInsertReference, onInsertWidget, onDocChanged, onDocumentTransaction, onDocumentPointerDown, onManualReadAloudScroll, onReadAloudPositionVisibilityChange, onSuggestionResolutionReplay, onSave, hasDocument, folioPlace = null, onOpenFolioPlan, onOpenFolioPiece, hideStrikes, hideInserts, workspaceRoot, assetBaseUrl, onCutToScrap, onScratchpadAnchors, onScrapDropped, getScrapExpansions, onChangeMarkClick, onInlineAction, onInlineSelect, margin = null, onWikilinkActivate, wikilinkPieces, writerMode, viewMode, focus, commandChords, lineOverlay, readAloudPosition, readAloudWord, fixedLine, typewriterOn, onFixedLineChange, onFixedLineCommit, readAloudScrollMode, onWriterReviewChanged, compareToActive = false, overlayOpenRef, onStatus, onReadingRoomAreaPrepared, onReadingRoomAreaInserted },
   ref,
 ): JSX.Element {
   const hostRef = useRef<HTMLDivElement | null>(null)
@@ -435,8 +434,10 @@ export const EditorPane = forwardRef<EditorHandle, EditorPaneProps>(function Edi
   // typewriter mode, it must be reapplied inside switchTo — a swapped-in EditorState carries the
   // compartment's baseExtensions default, not the setting.
   const spellcheckOnRef = useRef(true)
-  // The writer's chord overrides (T6) — per-view like typewriter/spellcheck, reapplied in switchTo.
-  const chordOverridesRef = useRef<Record<string, string>>({})
+  // The writer's chord overrides (T6). Every state is built with the current ones; a saved state brought back
+  // was built with those of its day, so it is given the current ones again, an empty map included.
+  const chordOverridesRef = useRef(commandChords)
+  chordOverridesRef.current = commandChords
   const assetBaseUrlRef = useRef(assetBaseUrl ?? '')
   assetBaseUrlRef.current = assetBaseUrl ?? ''
   const viewModeRef = useRef<EditorViewMode>(viewMode)
@@ -728,6 +729,7 @@ export const EditorPane = forwardRef<EditorHandle, EditorPaneProps>(function Edi
           keymap.of([{ key: 'Mod-s', preventDefault: true, run: () => { if (resolveChord('file.checkpoint', chordOverridesRef.current) !== '⌘S') return false; onSaveRef.current(); return true } }]),
           ...baseExtensions({
             initialViewMode: viewModeRef.current,
+            commandChords: chordOverridesRef.current,
             onDocumentTransaction: () => onDocumentTransactionRef.current(),
             onDocChanged: (doc, beforeDoc) => {
               if (suppressChangeRef.current) return
@@ -1032,6 +1034,11 @@ export const EditorPane = forwardRef<EditorHandle, EditorPaneProps>(function Edi
       }),
     [notifyPendingMetadata, openObjectMenu, overlayOpenRef, saveDroppedImages],
   )
+
+  // Before the effect that makes the view, which is built with the current ones.
+  useEffect(() => {
+    if (viewRef.current) setEditorChords(viewRef.current, commandChords)
+  }, [commandChords])
 
   useEffect(() => {
     const view = new EditorView({ parent: hostRef.current ?? undefined, state: buildState('', true) })
@@ -1386,8 +1393,10 @@ export const EditorPane = forwardRef<EditorHandle, EditorPaneProps>(function Edi
         const historical = historicalRef.current
         if (historical || activePathRef.current !== path) retireActionsHereFocus()
         if (historical) {
-          if (historical.path === path) view.setState(historical.liveState)
-          else statesRef.current.set(historical.path, historical.liveState)
+          if (historical.path === path) {
+            view.setState(historical.liveState)
+            setEditorChords(view, chordOverridesRef.current)
+          } else statesRef.current.set(historical.path, historical.liveState)
           historicalRef.current = null
         }
         const outgoing = activePathRef.current
@@ -1417,9 +1426,7 @@ export const EditorPane = forwardRef<EditorHandle, EditorPaneProps>(function Edi
         setReadAloudScrollSupport(view, readAloudPositionRef.current !== null)
         setReadAloud(view, readAloudPositionRef.current)
         if (!spellcheckOnRef.current) setSpellcheck(view, false)
-        // Assignable chords (T6): a swapped-in state carries the compartment's default keymap, not
-        // the writer's overrides — reapply them or a reassigned chord silently reverts on tab switch.
-        if (Object.keys(chordOverridesRef.current).length > 0) setEditorChords(view, chordOverridesRef.current)
+        if (cached) setEditorChords(view, chordOverridesRef.current)
         view.dispatch({ effects: setEditorViewMode.of(viewModeRef.current) })
         // Restore this file's remembered cursor + scroll. The caret goes in now; the scroll is
         // deferred one frame because scrollHeight isn't settled until the swapped-in content lays
@@ -1571,6 +1578,7 @@ export const EditorPane = forwardRef<EditorHandle, EditorPaneProps>(function Edi
         if (!view || !historical) return
         historicalRef.current = null
         view.setState(historical.liveState)
+        setEditorChords(view, chordOverridesRef.current)
         view.focus()
       },
       forget: (path) => {
@@ -1661,11 +1669,6 @@ export const EditorPane = forwardRef<EditorHandle, EditorPaneProps>(function Edi
         spellcheckOnRef.current = on
         const view = viewRef.current
         if (view) setSpellcheck(view, on)
-      },
-      setCommandChords: (overrides) => {
-        chordOverridesRef.current = overrides
-        const view = viewRef.current
-        if (view) setEditorChords(view, overrides)
       },
       setViewMode: (mode) => {
         viewModeRef.current = mode

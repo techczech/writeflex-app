@@ -1,3 +1,4 @@
+import type { TextFirst } from './text-first'
 import { clearFolioDeclarations } from './folio-declaration'
 import type { AmbientState } from './ambient'
 // type-only: erased at runtime, keeps this module electron-free for tests
@@ -70,11 +71,13 @@ export type WindowState = {
   changes: ChangeStore | null
   /** Named, authored version records for the version spine, journaled to `.writeflex/versions.jsonl`. */
   versions: VersionStore | null
-  pendingFocusFile: string | null
+  /** Documents this window was asked to open from outside its page, in the order asked: focusFile below. */
+  pendingFocus: { path: string; line: number | null }[]
+  /** The page takes what is sent to it: it has asked for its context. A window that exists need not have a
+   *  page that listens yet, and a reload starts again. */
+  pageListens: boolean
   /** The Guide tab was asked for by a route that ran in main (Get started, a chapter link): the window's renderer takes it once. */
   guideTabWanted: boolean
-  /** The 1-based line a queued focus lands on (a `writeflex://open?…&line=N` link); null = the file's top. */
-  pendingFocusLine: number | null
   /** The folder focused in this window (ticket 03): workspace-relative, a view state that narrows the
    *  tree and scopes search — never a second root binding. Restored at bind from the root's recents
    *  entry (folder-focus.ts), which is also where every change is persisted. Null = whole archive. */
@@ -98,6 +101,8 @@ export type WindowState = {
    *  screen, undefined until it has said. The vault switcher shows a new window only once this is the
    *  root it was bound to (window-switch.ts, `whenReady`). */
   rendererRoot: string | null | undefined
+  /** What this window's document comes before (text-first.ts); made when a Collection is bound. */
+  textFirst?: TextFirst | null
   /** Told on each `renderer:ready`. Set only while main waits for one (the vault switcher). */
   onRendererReady: (() => void) | null
 }
@@ -189,17 +194,39 @@ export function notifyWindowReleased(): void {
   }
 }
 
+/**
+ * Open `path` (workspace-relative; `line` 1-based, null for the top) in the window's page: at once if the page
+ * listens, else when it does. Every document asked for is opened, in the order asked, so the last is in front.
+ */
+export function focusFile(state: WindowState, path: string, line: number | null = null): void {
+  state.pendingFocus.push({ path, line })
+  if (state.pageListens) pageListens(state)
+}
+
+/** The window's page listens (it has just asked for its context): what waited for that is sent. */
+export function pageListens(state: WindowState): void {
+  state.pageListens = true
+  if (state.window.isDestroyed()) return
+  for (const { path, line } of state.pendingFocus.splice(0)) {
+    // A bare path keeps the original payload; a line rides with it only when a link named one.
+    state.window.webContents.send('workspace:focus-file', line === null ? path : { path, line })
+  }
+}
+
 export function registerWindow(window: BrowserWindow): WindowState {
-  const state: WindowState = { window, ambient: null, workspace: null, workspaceWatcher: null, requestInbox: null, readerNotes: null, diaryCapture: null, diaryIdleTimer: null, diaryRoot: null, explicitSession: null, explicitDurationTimer: null, explicitCompletionTimer: null, agent: null, agentReady: null, threads: null, e2eScriptQueues: null, approvalOwners: new Map(), bindGeneration: 0, scraps: null, scratchpad: null, changes: null, versions: null, pendingFocusFile: null, guideTabWanted: false, pendingFocusLine: null, folderFocus: null, forceClose: false, closing: null, closeWork: null, onCloseCancelled: null, assetToken: randomUUID(), rendererRoot: undefined, onRendererReady: null }
+  const state: WindowState = { window, ambient: null, workspace: null, workspaceWatcher: null, requestInbox: null, readerNotes: null, diaryCapture: null, diaryIdleTimer: null, diaryRoot: null, explicitSession: null, explicitDurationTimer: null, explicitCompletionTimer: null, agent: null, agentReady: null, threads: null, e2eScriptQueues: null, approvalOwners: new Map(), bindGeneration: 0, scraps: null, scratchpad: null, changes: null, versions: null, pendingFocus: [], pageListens: false, guideTabWanted: false, folderFocus: null, forceClose: false, closing: null, closeWork: null, onCloseCancelled: null, assetToken: randomUUID(), rendererRoot: undefined, onRendererReady: null }
   const webContentsId = window.webContents.id
   states.set(webContentsId, state)
   window.on('closed', () => {
     const teardownStartedAt = Date.now()
     recordMainProcessDiagnostic('window.closed', { windowId: webContentsId, hasAgent: Boolean(state.agent), hasAgentReady: Boolean(state.agentReady) })
     state.bindGeneration += 1 // a still-booting agent disposes itself on arrival (generation mismatch)
+    state.textFirst?.shown() // nothing waits for a window that is gone; what was held sees the new generation
     state.workspaceWatcher?.dispose()
     state.workspaceWatcher = null
     if (state.workspace) clearFolioDeclarations(state.workspace.root)
+    // This window hears of no more changes: save its search cache now, not minutes later. Quit waits for it.
+    void state.workspace?.searchIndex.close()
     // Its executor stops at once; windows.ts keeps the Collection's lock until it has (waitForRequestDisposals).
     void state.requestInbox?.dispose()
     if (state.syncReplicas) trackPendingDisposal(state.syncReplicas.dispose())
