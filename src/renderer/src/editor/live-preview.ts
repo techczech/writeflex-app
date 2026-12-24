@@ -149,11 +149,20 @@ type OpenBlock = { from: number; to: number } | null
 export const setOpenLivePreviewBlock = StateEffect.define<OpenBlock>({
   map: (value, mapping) => (value ? { from: mapping.mapPos(value.from, -1), to: mapping.mapPos(value.to, 1) } : value),
 })
+const blockEditorsRefused = Facet.define<boolean, boolean>({ combine: (values) => values.includes(true) })
+/** For text that is not the document (an older version, a past session): no block opens its editor, whichever way
+ *  it is asked. An editor left open there would commit into the document that comes back on screen. */
+export const refuseBlockEditors = (onRefused: () => void): Extension => [
+  blockEditorsRefused.of(true),
+  EditorView.updateListener.of((update) => {
+    if (update.transactions.some((tr) => tr.effects.some((item) => item.is(setOpenLivePreviewBlock) && item.value))) onRefused()
+  }),
+]
 const openBlockField = StateField.define<OpenBlock>({
   create: () => null,
   update(value, tr) {
     const effect = tr.effects.find((item) => item.is(setOpenLivePreviewBlock))
-    if (effect) return effect.value
+    if (effect) return tr.startState.facet(blockEditorsRefused) ? null : effect.value
     if (!value || !tr.docChanged) return value
     // Edge assoc GROWS the open region: typing at its end (a new table row, a new outline node)
     // stays inside the editing state instead of falling out of it (walk find 2026-07-12).

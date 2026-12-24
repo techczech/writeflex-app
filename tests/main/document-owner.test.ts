@@ -3,7 +3,7 @@
 // compares bytes as main does. Each test names the guard it proves.
 import { readEditorFile } from '../../src/main/editor-read'
 import { Workspace } from '../../src/main/workspace'
-import { afterAll, describe, expect, it } from 'bun:test'
+import { afterAll, describe, expect, it, spyOn } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import ts from 'typescript'
 import { mkdtemp, readFile, rename, writeFile } from 'node:fs/promises'
@@ -36,6 +36,8 @@ function harness(start = 'B\n') {
     during: null as (() => Promise<void> | void) | null,
     /** Main's answer, when the test dictates it. */
     answer: null as ((doc: string, basis: SaveBasis) => WriteAnswer) | null,
+    /** What the editor does instead of taking a text from the owner, when the test dictates it. */
+    replace: null as ((text: string) => void) | null,
     readOnly: [] as Array<{ paths: string[]; readOnly: boolean; noticeMicrotaskPending: boolean }>,
     forgotten: false,
     diskChanged: [] as Array<string | null>,
@@ -71,7 +73,7 @@ function harness(start = 'B\n') {
       h.readOnly.push({ paths: [...paths], readOnly, noticeMicrotaskPending: h.noticeMicrotasksRun < h.noticeReads })
     },
     forgetBuffer: () => { h.forgotten = true; h.buffer = null },
-    replaceBuffer: (_path, diskText) => { h.buffer = diskText },
+    replaceBuffer: (_path, diskText) => { if (h.replace) h.replace(diskText); else h.buffer = diskText },
     dirtyChanged: () => {},
     report: {
       slow: () => {},
@@ -600,4 +602,63 @@ describe('reconciling a named Folio version through App', () => {
     expect({ buffer: v.h.buffer, baseline: v.owner.baselineDiskOf(P), notice: v.h.notices.get(P) })
       .toEqual({ buffer: 'New workspace text.\n', baseline: 'B\r\n', notice: undefined })
   })
+})
+
+describe('an editor that cannot take the text on disk', () => {
+  const newer = 'B\nAnother program added this.\n'
+  const ways = {
+    throws: () => { throw new RangeError('Invalid change range 79 to 74') },
+    'is left with something else': (h: ReturnType<typeof harness>['h']) => { h.buffer = 'half of it' },
+  }
+  for (const [way, replace] of Object.entries(ways)) {
+    const setUp = () => {
+      const made = harness()
+      const start = made.h.disk
+      made.h.replace = () => replace(made.h)
+      made.h.disk = newer
+      const logged = spyOn(console, 'error').mockImplementation(() => {})
+      return { ...made, start, done: () => logged.mockRestore() }
+    }
+    /** The buffer is still based on the version it had: no write reaches the newer file, and it counts as unsaved. */
+    const keepsTheFile = async ({ h, owner, start }: ReturnType<typeof setUp>) => {
+      expect(owner.baselineDiskOf(P)).toBe(start!)
+      expect(owner.isSaved(P)).toBe(false)
+      expect(await owner.save(P)).toBe(false)
+      expect(h.disk).toBe(newer)
+      expect(h.diskChanged).toEqual([newer])
+    }
+
+    it(`${way}: an outside change is asked about and the newer file stays`, async () => {
+      const made = setUp()
+      try {
+        expect(await made.owner.applyOutside(P, async () => ({ kind: 'read', content: newer }))).toEqual({ kind: 'conflict', diskText: newer })
+        await keepsTheFile(made)
+      } finally { made.done() }
+    })
+
+    it(`${way}: so is a newer file found when the tab is shown again`, async () => {
+      const made = setUp()
+      try {
+        expect(made.owner.activated(P, newer, () => made.h.buffer as string)).toBe('conflict')
+        await keepsTheFile(made)
+      } finally { made.done() }
+    })
+
+    it(`${way}: so is a text main wrote`, async () => {
+      const made = setUp()
+      try {
+        const since = made.owner.generationsOf(P)!.gen
+        expect(made.owner.replaceFromMain(P, { written: newer, content: newer }, { since, mode: 'replace' })).toEqual({ kind: 'moved', diskText: newer })
+        await keepsTheFile(made)
+      } finally { made.done() }
+    })
+
+    it(`${way}: Reload says it did not happen`, async () => {
+      const made = setUp()
+      try {
+        expect(await made.owner.reload(P, async () => ({ kind: 'read', content: newer }))).toEqual({ ok: false, reason: 'unavailable' })
+        expect(made.owner.baselineDiskOf(P)).toBe(made.start!)
+      } finally { made.done() }
+    })
+  }
 })

@@ -45,7 +45,8 @@ export function useAmbientSnapshot(options: Options): void {
   if (!publisher.current) publisher.current = ambientDebouncer(() => {
     const o = latest.current
     if (!o.root) return
-    const view = o.active && o.loadedFile === o.active ? o.editorRef.current?.view() : null
+    // An older version on screen is not the document: its text and selection are not sent as the document's.
+    const view = o.active && o.loadedFile === o.active && !o.editorRef.current?.showingHistorical() ? o.editorRef.current?.view() : null
     const source = view ? documentTextForPersistence(view.state) : o.active ? o.editorRef.current?.docFor(o.active) ?? '' : ''
     const range = view?.state.selection.main
     const selection = range && !range.empty ? { from: range.from, to: range.to, text: view!.state.doc.sliceString(range.from, Math.min(range.to, range.from + 2000)) + (range.to - range.from > 2000 ? ' […]' : '') } : null

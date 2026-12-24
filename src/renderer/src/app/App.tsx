@@ -2416,6 +2416,7 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
   }, [flushPaths, owner])
   const newRecordBrowser = useCallback(() => {
     if (active && typeof root === 'string') {
+      if (editorRef.current?.refusedByOlderVersion()) return
       // The new widget goes in at the caret's line (the engine checks it against the text it writes over).
       const view = editorRef.current?.path() === active ? editorRef.current?.view() : null
       openWorkbench(active, null, view ? view.state.doc.lineAt(view.state.selection.main.head).number : null)
@@ -4507,6 +4508,7 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
   const chooseWidget = useCallback((choice: { rawPath: string }): void => {
     closeOverlay()
     const view = editorRef.current?.view()
+    if (view && editorRef.current?.refusedByOlderVersion()) return
     if (view) insertWidgetLine(view, choice.rawPath)
     else focusEditor()
   }, [closeOverlay, focusEditor])
@@ -4532,7 +4534,7 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
   }, [closeOverlay, focusEditor])
   const startExplicitSession = useCallback((request: { durationMinutes: number | null; targetWords: number | null; tick: boolean }) => {
     const path = activeRef.current
-    const text = snapshot?.countText ?? editorRef.current?.currentDoc() ?? ''
+    const text = editorRef.current?.currentDoc() ?? '' // the snapshot is of the screen, perhaps an older version
     if (!path) return
     void window.writeflex.diary.startSession({
       path,
@@ -4551,7 +4553,7 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
       setExplicitSession(result.session)
       closePalette()
     }).catch((error: unknown) => flash(humanReadableError(error, 'Could not start that session.')))
-  }, [closePalette, flash, openSettings, snapshot])
+  }, [closePalette, flash, openSettings])
   const endExplicitSession = useCallback(() => {
     void window.writeflex.diary.endSession().then((session) => {
       setExplicitSession(session)
@@ -5268,6 +5270,7 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
   const insertArchiveQuote = useCallback((result: ArchiveResult, block: string): boolean => {
     const view = editorRef.current?.view()
     if (!view || !active || active.startsWith("writeflex://")) return false
+    if (editorRef.current?.refusedByOlderVersion()) return false
     const spec = archiveQuoteInsert(view.state, block)
     view.dispatch(spec)
     const range = insertedRange(spec)
@@ -5279,6 +5282,7 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
   const insertArchiveLink = useCallback((result: ArchiveResult, link: string): boolean => {
     const view = editorRef.current?.view()
     if (!view || !active || active.startsWith("writeflex://")) return false
+    if (editorRef.current?.refusedByOlderVersion()) return false
     view.dispatch(archiveLinkInsert(view.state, link))
     flash(`Linked “${result.title}” · ⌘Z undoes`)
     closeArchiveSearch()

@@ -719,7 +719,7 @@ export function OutlinePane({ workspaceDir, editorRef, snapshot: sharedSnapshot,
 
   const act = useCallback((action: SectionAction, froms: readonly number[], commandId?: string) => {
     const view = editorRef.current?.view()
-    if (!view || froms.length === 0 || !offsetsAreFresh(froms)) return
+    if (!view || froms.length === 0 || !offsetsAreFresh(froms) || editorRef.current?.refusedByOlderVersion()) return
     const keep = selected.size > 0 && froms.every((from) => selected.has(from))
     const next = runSectionAction(view, action, froms, keep)
     if (!next) return
@@ -744,7 +744,7 @@ export function OutlinePane({ workspaceDir, editorRef, snapshot: sharedSnapshot,
 
   const askDelete = useCallback((froms: readonly number[]) => {
     const view = editorRef.current?.view()
-    if (!view || froms.length === 0 || !offsetsAreFresh(froms)) return
+    if (!view || froms.length === 0 || !offsetsAreFresh(froms) || editorRef.current?.refusedByOlderVersion()) return
     const doc = view.state.doc.toString()
     setConfirm({ froms: sectionRoots(doc, froms), words: wordsInSections(doc, froms) })
   }, [editorRef, offsetsAreFresh])
@@ -847,7 +847,7 @@ export function OutlinePane({ workspaceDir, editorRef, snapshot: sharedSnapshot,
       if (active) window.setTimeout(() => { suppressClick.current = false }, 0)
       const view = editorRef.current?.view()
       const result = latest
-      if (!commit || !active || !result || !view) return
+      if (!commit || !active || !result || !view || editorRef.current?.refusedByOlderVersion()) return
       const doc = view.state.doc.toString()
       if (!extractOutline(doc).some((heading) => heading.from === sourceFrom)) return
       if (result.mode === 'move') {

@@ -254,20 +254,23 @@ export function reconcileReplace(
       // cleanPos touches this span's boundary (or the span is zero-width at it).
       const isStrike = span.cleanFrom === span.cleanTo
       if (isStrike) {
-        // A strike at the START edge is stepped over (window begins after it); at the END edge the
-        // window stops before it. Either way the struck text stays out of the replacement.
-        if (edge === 'start' && cleanPos === span.cleanFrom) raw += span.rawTo - span.rawFrom
-        break
+        // Strikes at the START edge are stepped over (the window begins after the last of them); at the
+        // END edge the window stops before the first. Either way the struck text stays out of the replacement.
+        if (edge === 'end') break
+        raw += span.rawTo - span.rawFrom
+        continue
       }
       if (cleanPos === span.cleanFrom) break // window starts/ends before the span
       // cleanPos === span.cleanTo: window includes the span → account for its raw width.
       raw += (span.rawTo - span.rawFrom) - (span.cleanTo - span.cleanFrom)
-      break
     }
     return raw
   }
 
-  return { from: mapEdge(cleanFrom, 'start'), to: mapEdge(cleanTo, 'end'), insert }
+  // Text inserted exactly at a strike has both edges there, and they step over it in opposite
+  // directions: the insertion goes after the struck text.
+  const from = mapEdge(cleanFrom, 'start')
+  return { from, to: Math.max(from, mapEdge(cleanTo, 'end')), insert }
 }
 
 /** Map disjoint external edits from derived clean text to the raw editor, preserving pending review

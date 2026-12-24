@@ -328,6 +328,7 @@ export function useDiskNotices(store: DiskNoticeStore, deps: DiskNoticeDeps) {
   const openMerge = useCallback(() => {
     const path = activeRef.current
     if (!path) return
+    if (editorRef.current?.refusedByOlderVersion()) return
     const view = editorRef.current?.view()
     // Pending tracked changes (Reviewing) make the editor's text differ from the text that is saved, and
     // the merge is placed into the editor's text: it waits until they are settled.

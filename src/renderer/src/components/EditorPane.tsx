@@ -10,7 +10,7 @@ import { ReviewMargin, type ReviewMarginProps } from './ReviewMargin'
 import type { FolioPlace } from '../../../shared/folio-place'
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState, type MutableRefObject } from 'react'
 import { commandRan } from '../commands/command-ran'
-import { Compartment, EditorState, Prec, Transaction } from '@codemirror/state'
+import { Compartment, EditorState, Prec, StateEffect, Transaction, type TransactionSpec } from '@codemirror/state'
 import { EditorView, keymap, type ViewUpdate } from '@codemirror/view'
 import { SearchQuery } from '@codemirror/search'
 import { setFindMatches, type FindMatch } from '../editor/find-highlight'
@@ -60,7 +60,7 @@ import { loadCursor, saveCursor } from '../editor/cursor-memory'
 import { uniqueRange } from '../editor/suggestion-anchor'
 import type { CompareEditorHighlights } from './compare-live'
 import { setCompareHighlights } from '../editor/compare-highlights'
-import { activeBlock, blockHasPendingChange, livePreview, livePreviewBlocks, setOpenLivePreviewBlock, type LivePreviewBlock, type LivePreviewCommand } from '../editor/live-preview'
+import { activeBlock, blockHasPendingChange, livePreview, livePreviewBlocks, refuseBlockEditors, setOpenLivePreviewBlock, type LivePreviewBlock, type LivePreviewCommand } from '../editor/live-preview'
 import { setEditorViewMode, type EditorViewMode } from '../editor/view-mode'
 import { buildCodeBlock, buildMarkmap, buildMermaid, buildSvg, insertFootnote, isSvgFile, isSvgText, metadataEntry } from '../editor/insert-objects'
 import { insertBlockObject } from '../editor/insert-block-object'
@@ -178,6 +178,40 @@ const OUTLINE_TO_MIND_MAP = 'outline.toMindMap'
 const detachedCompartment = new Compartment()
 const DETACHED = [EditorState.readOnly.of(true), EditorView.editable.of(false)]
 
+/** A state that shows an older version or a past session, closed to every edit. `spec` is what the view itself
+ *  puts in first: a past session's struck words are not in its text, so adding them is an edit too. It leaves
+ *  no undo step, because undo passes the filter. */
+const closedToEdits = (state: EditorState, spec: TransactionSpec = {}): EditorState => state.update(spec, {
+  effects: StateEffect.appendConfig.of(EditorState.changeFilter.of(() => false)),
+  annotations: Transaction.addToHistory.of(false),
+}).state
+
+/**
+ * The change that takes `state` to the outside text `content` (editor form), or null when it holds it already.
+ * Disjoint raw-buffer replacements, so pending writer track-changes outside the changed region survive by
+ * position mapping (the old full-doc replace + clearWriterReviewChanges silently folded the writer's tracked
+ * edits into plain text — the 2026-07-11 "auto-accepted my sentence" walk report). addToHistory:false keeps
+ * disk reconciles out of ⌘Z, so undo only ever walks the writer's own edits.
+ */
+function outsideTextTransaction(state: EditorState, content: string, discardLocal: boolean): TransactionSpec | null {
+  const clean = documentTextForPersistence(state)
+  if (clean === content) return null
+  const common = {
+    selection: clampSelectionToDocument(state.selection, content.length),
+    annotations: [skipWriterReviewTracking.of(true), Transaction.addToHistory.of(false)],
+  }
+  const pending = pendingWriterChanges(state)
+  if (pending.length > 0 && !discardLocal) {
+    const edits = reconcileChanges(pending, clean, content)
+    return edits.length ? { ...externalReconciliation(state, edits), ...common } : null
+  }
+  // Map the separate outside edits, preserving anchors in the untouched intervals.
+  const { changes, effects } = externalReconciliation(state, textChanges(state.doc.toString(), content))
+  return { changes, effects: [...effects, clearWriterReviewChanges.of()], ...common }
+}
+
+const OLDER_VERSION_REFUSAL = 'This is a saved version, so nothing was changed. Return to the current text first.'
+
 /**
  * Imperative surface the app (and Tasks 12–16) drive the editor through. All buffer mutation goes
  * via these methods so the per-path state map stays the single owner of undo history, cursor, and
@@ -211,6 +245,9 @@ export type EditorHandle = {
   exitHistorical(): void
   /** A past version (or session recall) is shown in place of the live buffer. */
   showingHistorical(): boolean
+  /** True, with the reason in the status bar, while an older version or a past session is on screen: for a
+   *  caller about to edit the text through `view()`. The view takes no such edit either way. */
+  refusedByOlderVersion(): boolean
   /** Insert text at the caret, frontmatter-safe, giving a block its own blank lines. The path a
    *  citation takes into the draft (ReadFlex ADR-0003) — App owns the Markdown, the editor owns
    *  where it lands and returning the keyboard to the prose. */
@@ -423,6 +460,9 @@ export const EditorPane = forwardRef<EditorHandle, EditorPaneProps>(function Edi
   // lives in the view itself and is only stashed back into the map when we switch away.
   const activePathRef = useRef<string | null>(null)
   const statesRef = useRef<Map<string, EditorState>>(new Map())
+  // Which open document a path names: it goes with the document through a rename, and a path closed or taken by
+  // another document names a new one.
+  const identitiesRef = useRef<Map<string, symbol>>(new Map())
   const historicalRef = useRef<{ path: string; liveState: EditorState } | null>(null)
   // The paths the document owner has detached (setReadOnly).
   const detachedRef = useRef<Set<string>>(new Set())
@@ -543,6 +583,14 @@ export const EditorPane = forwardRef<EditorHandle, EditorPaneProps>(function Edi
     setObjectMenu(null)
   }, [overlayOpenRef, retireActionsHereFocus])
 
+  /** An older version or a past session is on screen, so an edit of the text is refused, with the reason in the
+   *  status bar. The state itself takes no edit either (buildState); this is for the caller to stop and say so. */
+  const refusedByOlderVersion = useCallback((): boolean => {
+    if (!historicalRef.current) return false
+    onStatusRef.current(OLDER_VERSION_REFUSAL)
+    return true
+  }, [])
+
   // The insertion itself lives in editor/insert-block-object.ts, so the Insert menu and the
   // registered `insert.table` command (ADR-0040 ticket A1b) share one implementation.
   const insertText = useCallback((
@@ -550,8 +598,24 @@ export const EditorPane = forwardRef<EditorHandle, EditorPaneProps>(function Edi
     opts: { open?: boolean; block?: boolean } = {},
   ): { from: number; to: number } | null => {
     const view = viewRef.current
-    if (!view) return null
+    if (!view || refusedByOlderVersion()) return null
     return insertBlockObject(view, text, opts)
+  }, [refusedByOlderVersion])
+
+  const identityOf = useCallback((path: string): symbol => {
+    const identity = identitiesRef.current.get(path) ?? Symbol(path)
+    identitiesRef.current.set(path, identity)
+    return identity
+  }, [])
+
+  /** A dropped or pasted file has been read: the path of the document it was given to, by its name now, if that
+   *  document is still on screen as its own text. If not, says so. */
+  const stillOnScreen = useCallback((view: EditorView, target: symbol,
+    refusal = 'Nothing was inserted: the document was no longer on screen when the file had been read.'): string | null => {
+    const path = activePathRef.current
+    if (viewRef.current === view && path !== null && identitiesRef.current.get(path) === target && !historicalRef.current) return path
+    onStatusRef.current(refusal)
+    return null
   }, [])
 
   const saveDroppedImages = useCallback(async (files: File[], at: number): Promise<void> => {
@@ -561,17 +625,18 @@ export const EditorPane = forwardRef<EditorHandle, EditorPaneProps>(function Edi
       onStatusRef.current('There is no document to insert an image into.')
       return
     }
-    const links: string[] = []
+    if (refusedByOlderVersion()) return
+    const target = identityOf(documentPath)
+    const saves: string[] = []
     for (const file of files) {
       const ext = file.type.split('/')[1]?.replace('jpeg', 'jpg') || file.name.split('.').pop() || 'png'
       const saved = await window.writeflex.saveImage(await file.arrayBuffer(), ext)
-      links.push(`![pasted image](${relativeLinkTo(documentPath, saved.path)})`)
+      saves.push(saved.path)
       onStatusRef.current(`Saved ${saved.path}`)
     }
-    if (viewRef.current !== view || activePathRef.current !== documentPath) {
-      onStatusRef.current('Images saved, but the destination document changed before insertion.')
-      return
-    }
+    const pathNow = stillOnScreen(view, target, 'Images saved, but the destination document changed before insertion.')
+    if (pathNow === null) return
+    const links = saves.map((path) => `![pasted image](${relativeLinkTo(pathNow, path)})`)
     if (links.length) {
       const doc = view.state.doc.toString()
       const position = frontmatterSafeInsertPosition(doc, Math.min(at, view.state.doc.length))
@@ -579,12 +644,15 @@ export const EditorPane = forwardRef<EditorHandle, EditorPaneProps>(function Edi
       const suffix = position >= doc.length || doc.slice(position).startsWith('\n\n') ? '' : '\n\n'
       view.dispatch({ changes: { from: position, insert: `${prefix}${links.join('\n')}${suffix}` } })
     }
-  }, [])
+  }, [identityOf, refusedByOlderVersion, stillOnScreen])
 
   const insertSvgFiles = useCallback(async (files: File[], at: number): Promise<void> => {
-    const blocks = await Promise.all(files.map(async (file) => `\`\`\`svg\n${(await file.text()).trim()}\n\`\`\``))
     const view = viewRef.current
-    if (!view || !blocks.length) return
+    const documentPath = activePathRef.current
+    if (!view || !documentPath || refusedByOlderVersion()) return
+    const target = identityOf(documentPath)
+    const blocks = await Promise.all(files.map(async (file) => `\`\`\`svg\n${(await file.text()).trim()}\n\`\`\``))
+    if (!blocks.length || stillOnScreen(view, target) === null) return
     const doc = view.state.doc.toString()
     const position = frontmatterSafeInsertPosition(doc, Math.min(at, view.state.doc.length))
     const prefix = position === 0 || doc.slice(0, position).endsWith('\n\n') ? '' : '\n\n'
@@ -592,7 +660,7 @@ export const EditorPane = forwardRef<EditorHandle, EditorPaneProps>(function Edi
     const inserted = `${prefix}${blocks.join('\n\n')}${suffix}`
     view.dispatch({ changes: { from: position, insert: inserted }, selection: { anchor: position + inserted.length }, scrollIntoView: true })
     view.focus()
-  }, [])
+  }, [identityOf, refusedByOlderVersion, stillOnScreen])
 
   // Extensions are built once per state, so route through refs to always call the latest props.
   const onDocChangedRef = useRef(onDocChanged)
@@ -646,6 +714,42 @@ export const EditorPane = forwardRef<EditorHandle, EditorPaneProps>(function Edi
       head,
       scrollTop: view.scrollDOM.scrollTop,
     })
+  }, [])
+
+  /** Keep the file's own state aside, and save its cursor and scroll, before an older version or a past
+   *  session takes its place on screen. Going from one version to another keeps what is already aside. */
+  const keepLiveState = useCallback((path: string, view: EditorView) => {
+    if (historicalRef.current) return
+    saveActiveCursor(path, view)
+    historicalRef.current = { path, liveState: view.state }
+  }, [saveActiveCursor])
+
+  /** Put the state kept aside back on screen. The shortcuts and the read-only mark may have changed meanwhile. */
+  const showLiveState = useCallback((view: EditorView, historical: { path: string; liveState: EditorState }) => {
+    view.setState(historical.liveState)
+    setEditorChords(view, chordOverridesRef.current)
+    view.dispatch({ effects: detachedCompartment.reconfigure(detachedRef.current.has(historical.path) ? DETACHED : []) })
+  }, [])
+
+  /** Change a document's own state wherever it is: on screen, kept aside behind an older version, or in a tab
+   *  not shown. False when there is no state or nothing to change. */
+  const changeDocument = useCallback((path: string, specFor: (state: EditorState) => TransactionSpec | null): boolean => {
+    const view = viewRef.current
+    if (!view) return false
+    const historical = historicalRef.current
+    const kept = historical?.path === path ? historical.liveState : undefined
+    const onScreen = !kept && activePathRef.current === path
+    const state = kept ?? (onScreen ? view.state : statesRef.current.get(path))
+    const spec = state && specFor(state)
+    if (!state || !spec) return false
+    if (onScreen) { view.dispatch(spec); return true }
+    const next = state.update(spec).state
+    if (!kept) { statesRef.current.set(path, next); return true }
+    historicalRef.current = { path, liveState: next }
+    // The active document is reported as it is from the screen (setup.ts), where this edit does not show.
+    onDocChangedRef.current(path, documentTextForPersistence(next), documentTextForPersistence(state))
+    onWriterReviewChangedRef.current(path, pendingWriterChanges(next))
+    return true
   }, [])
 
   // Read scrollTop once at debounce time, after CodeMirror has measured the update. Reading it
@@ -714,12 +818,15 @@ export const EditorPane = forwardRef<EditorHandle, EditorPaneProps>(function Edi
     return () => window.removeEventListener(FLAG_NOTICE, notice)
   }, [])
 
+  // `olderVersion`: a state that shows an older version or a past session. It is not the document: no block opens
+  // its editor, and none of what happens in it is reported as the document's. Read-only stops typing only, so
+  // `closedToEdits` then drops every other edit too (Replace, commands, moves, insertions).
   const buildState = useCallback(
-    (content: string, readOnly = false): EditorState =>
+    (content: string, olderVersion = false): EditorState =>
       EditorState.create({
         doc: content,
         extensions: [
-          ...(readOnly ? [EditorState.readOnly.of(true), EditorView.editable.of(false)] : []),
+          ...(olderVersion ? [EditorState.readOnly.of(true), EditorView.editable.of(false), refuseBlockEditors(refusedByOlderVersion)] : []),
           detachedCompartment.of([]),
           citationUpgradeField,
           EditorView.updateListener.of((update) => { onCommandStateChangeRef.current?.(); for (const listener of marginListenersRef.current) listener(update) }),
@@ -730,9 +837,9 @@ export const EditorPane = forwardRef<EditorHandle, EditorPaneProps>(function Edi
           ...baseExtensions({
             initialViewMode: viewModeRef.current,
             commandChords: chordOverridesRef.current,
-            onDocumentTransaction: () => onDocumentTransactionRef.current(),
+            onDocumentTransaction: () => { if (!olderVersion) onDocumentTransactionRef.current() },
             onDocChanged: (doc, beforeDoc) => {
-              if (suppressChangeRef.current) return
+              if (olderVersion || suppressChangeRef.current) return
               const path = activePathRef.current
               if (path) onDocChangedRef.current(path, doc, beforeDoc)
             },
@@ -760,7 +867,7 @@ export const EditorPane = forwardRef<EditorHandle, EditorPaneProps>(function Edi
             onOpenLink: (url) => openLinkRef.current(url),
             onWriterReviewChanged: (_doc, changes) => {
               const path = activePathRef.current
-              if (path) onWriterReviewChangedRef.current(path, changes)
+              if (path && !olderVersion) onWriterReviewChangedRef.current(path, changes)
             },
           }),
           Prec.high(EditorView.domEventHandlers({
@@ -998,14 +1105,18 @@ export const EditorPane = forwardRef<EditorHandle, EditorPaneProps>(function Edi
                 view.dispatch({ effects: setWidgetDrop.of(null) })
                 const at = widgetDropPoint(view, event.clientX, event.clientY) ?? view.state.selection.main.head
                 const documentPath = activePathRef.current
-                if (!documentPath) return true
-                void window.writeflex.resolveWidgetDrop(documentPath, html).then((result) => {
-                  if (viewRef.current !== view || activePathRef.current !== documentPath) return
+                if (!documentPath || refusedByOlderVersion()) return true
+                const target = identityOf(documentPath)
+                const insertFor = (path: string): Promise<void> => window.writeflex.resolveWidgetDrop(path, html).then((result) => {
+                  const pathNow = stillOnScreen(view, target)
+                  if (pathNow === null) return
+                  if (pathNow !== path) return insertFor(pathNow) // renamed meanwhile: the answer is relative to the old place
                   if (result.ok) insertWidgetLine(view, result.rawPath, Math.min(at, view.state.doc.length))
                   else onStatusRef.current(result.reason === 'outside-workspace'
                     ? 'This file is outside your workspace, so WriteFlex will not run it.'
                     : result.reason === 'not-html' ? `${html.name} is not an HTML file.` : `Cannot find ${html.name}`)
                 })
+                void insertFor(documentPath)
                 return true
               }
               const svgs = files.filter(isSvgFile)
@@ -1032,7 +1143,7 @@ export const EditorPane = forwardRef<EditorHandle, EditorPaneProps>(function Edi
           suggestionResolutionHistory((effect) => onSuggestionResolutionReplayRef.current(effect)),
         ],
       }),
-    [notifyPendingMetadata, openObjectMenu, overlayOpenRef, saveDroppedImages],
+    [identityOf, insertSvgFiles, insertText, notifyPendingMetadata, openObjectMenu, overlayOpenRef, refusedByOlderVersion, saveDroppedImages, stillOnScreen],
   )
 
   // Before the effect that makes the view, which is built with the current ones.
@@ -1041,7 +1152,7 @@ export const EditorPane = forwardRef<EditorHandle, EditorPaneProps>(function Edi
   }, [commandChords])
 
   useEffect(() => {
-    const view = new EditorView({ parent: hostRef.current ?? undefined, state: buildState('', true) })
+    const view = new EditorView({ parent: hostRef.current ?? undefined, state: closedToEdits(buildState('', true)) })
     viewRef.current = view
     // The Folio line lives in CM's scroll element, before the content: it scrolls with the text and is
     // outside the document. The host is out of flow (absolute), so the text column does not move.
@@ -1226,7 +1337,7 @@ export const EditorPane = forwardRef<EditorHandle, EditorPaneProps>(function Edi
       onEditorUpdate(() => {
         const view = viewRef.current
         const path = activePathRef.current
-        if (!view || !path) return
+        if (!view || !path || historicalRef.current) return // a caret in an older version is not the file's
         scheduleCursorSave(path, view.state.selection.main.head)
       }),
     [scheduleCursorSave],
@@ -1257,10 +1368,11 @@ export const EditorPane = forwardRef<EditorHandle, EditorPaneProps>(function Edi
       view: () => viewRef.current,
       path: () => activePathRef.current,
       insertionPoint: () => {
-        const view = viewRef.current
-        if (!view) return null
-        const content = view.state.doc.toString()
-        const position = frontmatterSafeInsertPosition(content, view.state.selection.main.head)
+        // The document's own text and caret, also while an older version is on screen.
+        const state = historicalRef.current?.liveState ?? viewRef.current?.state
+        if (!state) return null
+        const content = state.doc.toString()
+        const position = frontmatterSafeInsertPosition(content, state.selection.main.head)
         return {
           anchor: { from: position, to: position },
           ...(position > 0 ? { insertAfter: content.slice(0, position) } : {}),
@@ -1307,6 +1419,7 @@ export const EditorPane = forwardRef<EditorHandle, EditorPaneProps>(function Edi
         if (before.length === 0) return { current: 0, total: 0 }
         const selection = view.state.selection.main
         const onMatch = before.find((match) => match.from === selection.from && match.to === selection.to)
+        if (refusedByOlderVersion()) return { current: onMatch ? before.indexOf(onMatch) + 1 : 0, total: before.length }
         // Replace all, or just the current match (the one the caret sits on, else the first).
         const targets = all ? before : [onMatch ?? before[0]]
         view.dispatch({ changes: targets.map((match) => ({ from: match.from, to: match.to, insert: replacement })) })
@@ -1392,21 +1505,19 @@ export const EditorPane = forwardRef<EditorHandle, EditorPaneProps>(function Edi
         if (!view) return
         const historical = historicalRef.current
         if (historical || activePathRef.current !== path) retireActionsHereFocus()
-        if (historical) {
-          if (historical.path === path) {
-            view.setState(historical.liveState)
-            setEditorChords(view, chordOverridesRef.current)
-          } else statesRef.current.set(historical.path, historical.liveState)
-          historicalRef.current = null
-        }
+        if (historical?.path === path) showLiveState(view, historical)
+        historicalRef.current = null
         const outgoing = activePathRef.current
         if (outgoing === path) return // re-activation of the file already shown (e.g. after save)
         const root = workspaceRootRef.current
         // Typewriter is a per-view mode: read it from the outgoing live state so it carries to the
         // swapped-in state, whose compartment always starts at the baseExtensions default ([]).
-        const typewriterOn = isTypewriterOn(view.state)
-        // Stash the outgoing file's full state (doc, selection, undo history) before swapping.
-        if (outgoing !== null) {
+        const typewriterOn = isTypewriterOn(historical?.liveState ?? view.state)
+        // Stash the outgoing file's full state (doc, selection, undo history) before swapping. With an
+        // older version on screen that is the state kept aside, never the view's: the version is read-only
+        // and would come back as the file's own text. Its cursor and scroll were saved on entry.
+        if (historical) statesRef.current.set(historical.path, historical.liveState)
+        else if (outgoing !== null) {
           statesRef.current.set(outgoing, view.state)
           // Save the outgoing file's cursor synchronously (not the debounce) so a fast switch never
           // loses its final position, and cancel any debounced save it may have queued.
@@ -1441,7 +1552,7 @@ export const EditorPane = forwardRef<EditorHandle, EditorPaneProps>(function Edi
           view.dispatch({ selection: { anchor: head } })
           scrollRestoreFrameRef.current = requestAnimationFrame(() => {
             scrollRestoreFrameRef.current = null
-            if (activePathRef.current !== path) return // a newer switch already won
+            if (activePathRef.current !== path || historicalRef.current) return // a newer switch already won
             view.scrollDOM.scrollTop = saved.scrollTop
             saveActiveCursor(path, view)
           })
@@ -1454,44 +1565,21 @@ export const EditorPane = forwardRef<EditorHandle, EditorPaneProps>(function Edi
         // all in the editor's LF form, which is what CodeMirror stores for a CRLF or lone-CR file (bug 01).
         const content = editorTextOf(disk)
         if (historicalRef.current?.path === path) {
-          historicalRef.current = { path, liveState: buildState(content) }
+          const { liveState } = historicalRef.current
+          const spec = outsideTextTransaction(liveState, content, opts?.discardLocal === true)
+          if (spec) historicalRef.current = { path, liveState: liveState.update(spec).state }
           return
         }
         if (activePathRef.current === path) {
           // Viewport invariant: while this document remains open and the writer has not moved the caret
           // or typed, NOTHING may change its scroll position. Identical reconciles therefore do nothing;
           // genuine external edits preserve the exact selection and scrollTop instead of navigating.
-          if (documentTextForPersistence(view.state) === content) return
-          const preservedSelection = view.state.selection
+          const spec = outsideTextTransaction(view.state, content, opts?.discardLocal === true)
+          if (!spec) return
           const preservedScrollTop = view.scrollDOM.scrollTop
           suppressChangeRef.current = opts?.silent === true
           try {
-            // Reconcile with disjoint raw-buffer replacements, so pending writer track-changes
-            // outside the changed region survive by position mapping (the old full-doc replace +
-            // clearWriterReviewChanges silently folded the writer's tracked edits into plain text —
-            // the 2026-07-11 "auto-accepted my sentence" walk report). addToHistory:false keeps disk
-            // reconciles out of ⌘Z, so undo only ever walks the writer's own edits.
-            const pending = pendingWriterChanges(view.state)
-            if (pending.length > 0 && opts?.discardLocal !== true) {
-              const clean = documentTextForPersistence(view.state)
-              const spec = reconcileChanges(pending, clean, content)
-              if (spec.length) {
-                view.dispatch({
-                  ...externalReconciliation(view.state, spec),
-                  selection: clampSelectionToDocument(preservedSelection, content.length),
-                  annotations: [skipWriterReviewTracking.of(true), Transaction.addToHistory.of(false)],
-                })
-              }
-            } else {
-              // Map the separate outside edits, preserving anchors in the untouched intervals.
-              const spec = externalReconciliation(view.state, textChanges(view.state.doc.toString(), content))
-              view.dispatch({
-                ...spec,
-                selection: clampSelectionToDocument(preservedSelection, content.length),
-                effects: [...spec.effects, clearWriterReviewChanges.of()],
-                annotations: [skipWriterReviewTracking.of(true), Transaction.addToHistory.of(false)],
-              })
-            }
+            view.dispatch(spec)
             const reconciledState = view.state
             view.scrollDOM.scrollTop = preservedScrollTop
             if (viewportRestoreFrameRef.current !== null) cancelAnimationFrame(viewportRestoreFrameRef.current)
@@ -1557,33 +1645,36 @@ export const EditorPane = forwardRef<EditorHandle, EditorPaneProps>(function Edi
       enterHistorical: (path, content) => {
         const view = viewRef.current
         if (!view || activePathRef.current !== path) return
-        const existing = historicalRef.current
-        const liveState = existing?.path === path ? existing.liveState : view.state
-        historicalRef.current = { path, liveState }
-        view.setState(buildState(content, true))
+        keepLiveState(path, view)
+        view.setState(closedToEdits(buildState(content, true)))
       },
       enterSessionRecall: (path, content, records) => {
         const view = viewRef.current
         if (!view || activePathRef.current !== path) return
-        const existing = historicalRef.current
-        const liveState = existing?.path === path ? existing.liveState : view.state
-        historicalRef.current = { path, liveState }
-        const historicalState = buildState(content, true)
-        view.setState(historicalState.update(materialiseRecordsTransaction(records, content)).state)
+        keepLiveState(path, view)
+        view.setState(closedToEdits(buildState(content, true), materialiseRecordsTransaction(records, content)))
       },
       showingHistorical: () => historicalRef.current !== null,
+      refusedByOlderVersion,
       exitHistorical: () => {
         const view = viewRef.current
         const historical = historicalRef.current
         if (!view || !historical) return
         historicalRef.current = null
-        view.setState(historical.liveState)
-        setEditorChords(view, chordOverridesRef.current)
+        showLiveState(view, historical)
         view.focus()
       },
       forget: (path) => {
+        // With an older version on screen the file's own state comes back first and is then dropped like any
+        // other: left aside, the next switch would bring the closed file's buffer back.
+        const historical = historicalRef.current
+        if (historical?.path === path) {
+          historicalRef.current = null
+          if (viewRef.current) showLiveState(viewRef.current, historical)
+        }
         statesRef.current.delete(path)
         detachedRef.current.delete(path)
+        identitiesRef.current.delete(path)
         if (activePathRef.current === path) {
           if (cursorSaveTimerRef.current && viewRef.current) saveActiveCursor(path, viewRef.current)
           activePathRef.current = null
@@ -1602,10 +1693,15 @@ export const EditorPane = forwardRef<EditorHandle, EditorPaneProps>(function Edi
       },
       renamePath: (oldPath, newPath) => {
         if (detachedRef.current.delete(oldPath)) detachedRef.current.add(newPath)
+        const identity = identitiesRef.current.get(oldPath)
+        identitiesRef.current.delete(oldPath)
+        if (identity) identitiesRef.current.set(newPath, identity)
+        else identitiesRef.current.delete(newPath)
         if (activePathRef.current === oldPath) {
           if (cursorSaveTimerRef.current && viewRef.current) saveActiveCursor(oldPath, viewRef.current)
           activePathRef.current = newPath
         }
+        if (historicalRef.current?.path === oldPath) historicalRef.current = { ...historicalRef.current, path: newPath }
         const cached = statesRef.current.get(oldPath)
         if (cached) {
           statesRef.current.set(newPath, cached)
@@ -1650,7 +1746,7 @@ export const EditorPane = forwardRef<EditorHandle, EditorPaneProps>(function Edi
           view.dispatch({ selection: { anchor: 0 }, effects: setOpenLivePreviewBlock.of(metadata), scrollIntoView: true })
         } else if (entry.kind === 'malformed') {
           onStatusRef.current('Metadata is mid-edit or malformed — fix the source before reopening it')
-        } else if (entry.kind === 'create') {
+        } else if (entry.kind === 'create' && !refusedByOlderVersion()) {
           view.dispatch({ changes: { from: 0, insert: entry.insert }, selection: { anchor: 0 }, effects: setOpenLivePreviewBlock.of({ from: 0, to: entry.insert.length - 1 }), scrollIntoView: true })
         }
       },
@@ -1685,71 +1781,24 @@ export const EditorPane = forwardRef<EditorHandle, EditorPaneProps>(function Edi
         return cached ? documentTextForPersistence(cached) : null
       },
       pendingWriterChanges: (path) => {
+        if (historicalRef.current?.path === path) return pendingWriterChanges(historicalRef.current.liveState)
         if (activePathRef.current === path && viewRef.current) return pendingWriterChanges(viewRef.current.state)
         const cached = statesRef.current.get(path)
         return cached ? pendingWriterChanges(cached) : []
       },
-      revealDraftingSession: (path) => {
-        const view = viewRef.current
-        if (!view) return
-        if (activePathRef.current === path) {
-          view.dispatch(materialiseDraftingChanges(view.state))
-          return
-        }
-        const cached = statesRef.current.get(path)
-        if (cached) statesRef.current.set(path, cached.update(materialiseDraftingChanges(cached)).state)
-      },
-      foldWriterChanges: (path) => {
-        const view = viewRef.current
-        if (!view) return
-        if (activePathRef.current === path) {
-          view.dispatch(foldReviewingChanges(view.state))
-          return
-        }
-        const cached = statesRef.current.get(path)
-        if (cached) statesRef.current.set(path, cached.update(foldReviewingChanges(cached)).state)
-      },
+      revealDraftingSession: (path) => { changeDocument(path, materialiseDraftingChanges) },
+      foldWriterChanges: (path) => { changeDocument(path, foldReviewingChanges) },
       settleWriterChanges: (path) => {
-        const view = viewRef.current
-        if (!view) return
-        if (activePathRef.current === path) {
-          const clean = documentTextForPersistence(view.state)
-          view.dispatch({
-            changes: { from: 0, to: view.state.doc.length, insert: clean },
-            effects: clearWriterReviewChanges.of(),
-            annotations: skipWriterReviewTracking.of(true),
-          })
-          return
-        }
-        const cached = statesRef.current.get(path)
-        if (cached) {
-          statesRef.current.set(
-            path,
-            cached.update({
-              changes: { from: 0, to: cached.doc.length, insert: documentTextForPersistence(cached) },
-              effects: clearWriterReviewChanges.of(),
-              annotations: skipWriterReviewTracking.of(true),
-            }).state,
-          )
-        }
+        changeDocument(path, (state) => ({
+          changes: { from: 0, to: state.doc.length, insert: documentTextForPersistence(state) },
+          effects: clearWriterReviewChanges.of(),
+          annotations: skipWriterReviewTracking.of(true),
+        }))
       },
-      resolveWriterChange: (path, localId, action) => {
-        const view = viewRef.current
-        if (view && activePathRef.current === path) {
-          const spec = resolveWriterChangeSpec(view.state, localId, action)
-          if (!spec) return false
-          view.dispatch(spec)
-          return true
-        }
-        const cached = statesRef.current.get(path)
-        if (!cached) return false
-        const spec = resolveWriterChangeSpec(cached, localId, action)
-        if (!spec) return false
-        statesRef.current.set(path, cached.update(spec).state)
-        return true
-      },
+      resolveWriterChange: (path, localId, action) =>
+        changeDocument(path, (state) => resolveWriterChangeSpec(state, localId, action)),
     }),
-    [buildState, openObjectMenu, retireActionsHereFocus, saveActiveCursor, scrollReadAloudPositionIntoView],
+    [buildState, changeDocument, keepLiveState, openObjectMenu, refusedByOlderVersion, retireActionsHereFocus, saveActiveCursor, scrollReadAloudPositionIntoView, showLiveState],
   )
 
   const classes = [
@@ -1766,7 +1815,7 @@ export const EditorPane = forwardRef<EditorHandle, EditorPaneProps>(function Edi
     if (!block) { onStatusRef.current('That block changed — select it and open the menu again'); view.focus(); return }
     if (action === 'edit') { notifyPendingMetadata(view, block); view.dispatch({ selection: { anchor: block.from }, effects: setOpenLivePreviewBlock.of(block), scrollIntoView: true }) }
     else if (action === 'copy') { void navigator.clipboard.writeText(block.source); onStatusRef.current('Block source copied') }
-    else if (action === 'delete') view.dispatch({ changes: { from: block.from, to: block.to }, selection: { anchor: block.from } })
+    else if (action === 'delete' && !refusedByOlderVersion()) view.dispatch({ changes: { from: block.from, to: block.to }, selection: { anchor: block.from } })
     view.focus()
   }
 
@@ -1783,7 +1832,7 @@ export const EditorPane = forwardRef<EditorHandle, EditorPaneProps>(function Edi
       const entry = metadataEntry(view.state.doc.toString(), metadata !== undefined)
       if (entry.kind === 'open' && metadata) { notifyPendingMetadata(view, metadata); view.dispatch({ selection: { anchor: 0 }, effects: setOpenLivePreviewBlock.of(metadata), scrollIntoView: true }) }
       else if (entry.kind === 'malformed') onStatusRef.current('Metadata is mid-edit or malformed — fix the source before reopening it')
-      else if (entry.kind === 'create') view.dispatch({ changes: { from: 0, insert: entry.insert }, selection: { anchor: 0 }, effects: setOpenLivePreviewBlock.of({ from: 0, to: entry.insert.length - 1 }), scrollIntoView: true })
+      else if (entry.kind === 'create' && !refusedByOlderVersion()) view.dispatch({ changes: { from: 0, insert: entry.insert }, selection: { anchor: 0 }, effects: setOpenLivePreviewBlock.of({ from: 0, to: entry.insert.length - 1 }), scrollIntoView: true })
       return
     }
     if (id === 'image') {
@@ -1801,7 +1850,7 @@ export const EditorPane = forwardRef<EditorHandle, EditorPaneProps>(function Edi
     else if (id === 'markmap') insertText(buildMarkmap(), { open: true })
     else if (id === 'svg') insertText(buildSvg(), { open: true })
     else if (id === 'divider') insertText('---', { block: true })
-    else if (id === 'footnote') {
+    else if (id === 'footnote' && !refusedByOlderVersion()) {
       const before = view.state.doc.toString()
       const final = insertFootnote(before, view.state.selection.main.head)
       view.dispatch({ changes: { from: 0, to: before.length, insert: final }, selection: { anchor: final.length }, scrollIntoView: true })
@@ -1850,6 +1899,7 @@ export const EditorPane = forwardRef<EditorHandle, EditorPaneProps>(function Edi
     }
     if (isTableColumnCommand(id)) {
       setObjectMenu(null)
+      if (refusedByOlderVersion()) { view.focus(); return true }
       const edit = tableColumnEdit(view.state, id, menu.block?.kind === 'table' ? menu.block : null)
       if (!edit) onStatusRef.current(id === 'table.delete' ? 'A table keeps at least one column' : 'There is no table here')
       else if (id !== 'table.delete') {
@@ -1908,7 +1958,7 @@ export const EditorPane = forwardRef<EditorHandle, EditorPaneProps>(function Edi
   return (
     <div className={classes} ref={paneRef} data-metadata-workspace={workspaceRoot ?? ""} onDragStartCapture={event => {
       const view = viewRef.current, path = activePathRef.current
-      if (!view || !path || view.state.selection.main.empty || !(event.target as HTMLElement).closest('.cm-content')) return
+      if (!view || !path || historicalRef.current || view.state.selection.main.empty || !(event.target as HTMLElement).closest('.cm-content')) return
       const range = view.state.selection.main
       event.dataTransfer.setData(EVIDENCE_DRAG_MIME, JSON.stringify({ kind: 'file', path, quote: view.state.doc.sliceString(range.from, range.to) }))
     }}>
