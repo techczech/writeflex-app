@@ -82,7 +82,7 @@ test('an empty factory queue accepts two turns lazily in push order on one sessi
     'Staged for your review.',
     'Staged for your review.',
   ])
-  agent.dispose()
+  await agent.dispose()
 })
 
 test('undoing an agent rename restores the file and every reference repaired in that turn', async () => {
@@ -219,7 +219,7 @@ test('a turn receipt exposes only files actually opened by read tools in the Dig
   await agent.runScriptedTurn('Read A', steps)
 
   expect((await agent.collectionDigest('')).readThisTurn).toEqual(['a.md'])
-  agent.dispose()
+  await agent.dispose()
 })
 
 test('the following turn receives the previous turn file read under the truthful Digest label', async () => {
@@ -241,7 +241,7 @@ test('the following turn receives the previous turn file read under the truthful
 
   expect(injected[0]).toContain('READ LAST TURN (full file reads by tools)\n- none')
   expect(injected.at(-1)).toContain('READ LAST TURN (full file reads by tools)\n- a.md')
-  agent.dispose()
+  await agent.dispose()
 })
 
 test('prompt self-primes a current Digest after the boot cache revision becomes stale', async () => {
@@ -264,7 +264,7 @@ test('prompt self-primes a current Digest after the boot cache revision becomes 
 
   expect(result.messages.some((message) => message.error)).toBe(false)
   expect(injected.at(-1)).toContain('n2.md')
-  agent.dispose()
+  await agent.dispose()
 })
 
 test('a palette turn uses its captured Piece and Collection even if ambient context has moved', async () => {
@@ -316,7 +316,7 @@ test('a primed Digest survives a revision bump and is used without a mid-turn re
 
   expect(result.messages.some((message) => message.error)).toBe(false)
   expect(injected.at(-1)).not.toContain('after-prime.md')
-  agent.dispose()
+  await agent.dispose()
 })
 
 test('a turn scoped to Essays invalidates Notes from its real write and the next Notes Digest carries the file', async () => {
@@ -348,7 +348,7 @@ test('a turn scoped to Essays invalidates Notes from its real write and the next
   await agent.prompt('List Notes', 'Notes/n1.md', 'Notes')
 
   expect(injected.at(-1)).toContain('Notes/n2.md')
-  agent.dispose()
+  await agent.dispose()
 })
 
 test('a real nested write invalidates both its Collection and parent Collection scopes', async () => {
@@ -372,7 +372,7 @@ test('a real nested write invalidates both its Collection and parent Collection 
 
   expect(revisions.get('Essays')).toBe(1)
   expect(revisions.get('Essays/sub')).toBe(1)
-  agent.dispose()
+  await agent.dispose()
 })
 
 test('a prompt that throws after taking a prepared Digest leaves no cache pin', async () => {
@@ -387,7 +387,7 @@ test('a prompt that throws after taking a prepared Digest leaves no cache pin', 
   await expect(agent.prompt('Fail after taking the digest')).rejects.toThrow('forced context observer failure')
 
   expect(agent.digestPinCountForTests()).toBe(0)
-  agent.dispose()
+  await agent.dispose()
 })
 
 test('maps a proposed Bridle text diff onto the frozen renderer suggestion wire shape', () => {
@@ -432,7 +432,7 @@ test('create() opens the snapshot store in <root>/.bridle (history-on-open) and 
   expect(agent.messages()).toEqual([])
   await agent.checkpointFile('a.md')
   expect(existsSync(join(root, '.bridle', 'journal.jsonl'))).toBe(true)
-  agent.dispose()
+  await agent.dispose()
 })
 
 function fixedScript(text: string, steps: ScriptedStep[]): Parameters<typeof scriptedSessionFactory>[0] {
@@ -510,7 +510,7 @@ test('accepting a persisted pending agent edit applies its stored unique replace
     hash: createHash('sha256').update(draft).digest('hex'),
   }))
   expect((await changes.get(change.id))?.status).toBe('accepted')
-  agent.dispose()
+  await agent.dispose()
 })
 
 test('rejecting a persisted pending agent edit leaves disk untouched and marks rejected', async () => {
@@ -533,7 +533,7 @@ test('rejecting a persisted pending agent edit leaves disk untouched and marks r
   expect(result).toEqual({ applied: true })
   expect((await workspace.readFile('a.md')).content).toBe(draft)
   expect((await changes.get(change.id))?.status).toBe('rejected')
-  agent.dispose()
+  await agent.dispose()
 })
 
 test('scripted frontmatter.normalise exposes the current failure: staged metadata is absent from review Changes', async () => {
@@ -549,7 +549,7 @@ test('scripted frontmatter.normalise exposes the current failure: staged metadat
   expect(turn.suggestions[0].capabilityName).toBe('frontmatter.normalise')
   expect(await changes.list()).toEqual([])
   expect((await workspace.readFile('a.md')).content).toBe('---\ntitle: A\n---\n\n# A\n')
-  agent.dispose()
+  await agent.dispose()
 })
 
 test('scripted frontmatter.set stages a review Change and applies canonical metadata to a bare file', async () => {
@@ -568,7 +568,7 @@ test('scripted frontmatter.set stages a review Change and applies canonical meta
   expect(settled?.status).toBe('adopted')
   expect((await changes.list())).toHaveLength(1)
   expect((await workspace.readFile('a.md')).content).toBe('---\ntitle: A\ntags: [draft, review]\n---\n\n# A\n')
-  agent.dispose()
+  await agent.dispose()
 })
 
 test('a refused frontmatter staging creates no proposal or review Change', async () => {
@@ -583,7 +583,7 @@ test('a refused frontmatter staging creates no proposal or review Change', async
   expect(turn.suggestions).toEqual([])
   expect(await changes.list()).toEqual([])
   expect(await readFile(join(root, 'a.md'), 'utf8')).toBe('---\nstatus: idea and\n  more words\n---\n\n# A\n')
-  agent.dispose()
+  await agent.dispose()
 })
 
 test('a trailing-space target collision refuses agent staging and preserves every byte', async () => {
@@ -599,7 +599,7 @@ test('a trailing-space target collision refuses agent staging and preserves ever
   expect(turn.suggestions).toEqual([])
   expect(await changes.list()).toEqual([])
   expect(await readFile(join(root, 'a.md'), 'utf8')).toBe(original)
-  agent.dispose()
+  await agent.dispose()
 })
 
 test('an errored proposal execution reports its capability error and never reports Applied', async () => {
@@ -618,7 +618,7 @@ test('an errored proposal execution reports its capability error and never repor
   expect(outcome).toMatchObject({ isError: true, text: 'forced frontmatter apply failure' })
   expect(outcome.text).not.toContain('Applied')
   expect(await readFile(join(root, 'a.md'), 'utf8')).toBe('# A\n')
-  agent.dispose()
+  await agent.dispose()
 })
 
 test('invalid scripted objects.insert is a corrective tool result, not a failed turn or staged proposal', async () => {
@@ -673,7 +673,7 @@ test('accepting a persisted agent edit with non-unique oldText refuses, writes n
   const after = (await changes.get(change.id))!
   expect(after.status).toBe('pending')
   expect(closedReasonOf(after)).toBeNull()
-  agent.dispose()
+  await agent.dispose()
 })
 
 // Ticket 14's example: "Most reading lists" → "Most lists" is recorded shortened to the removed word
@@ -687,7 +687,7 @@ async function stageReadingEditThenRelaunch(): Promise<{ agent: WorkspaceAgent; 
   const staged = await makeLedgerAgent({ text: 'Trim', steps: [READING_EDIT] })
   await staged.agent.runScriptedTurn('Trim', [READING_EDIT])
   const [change] = await staged.changes.list()
-  staged.agent.dispose()
+  await staged.agent.dispose()
   expect(change).toMatchObject({ oldText: 'reading ', newText: '', anchorContext: { before: 'Most ', after: 'lists' } })
   const relaunched = await makeLedgerAgent()
   return { agent: relaunched.agent, changes: relaunched.changes, id: change.id }
@@ -701,7 +701,7 @@ test('ticket 14: a shortened edit whose removed word also stands in the title is
   expect(result.applied).toBe(true)
   expect(await readFile(join(root, 'a.md'), 'utf8')).toBe('# Why reading matters\n\nMost lists are too long.\n')
   expect((await changes.get(id))?.status).toBe('accepted')
-  agent.dispose()
+  await agent.dispose()
 })
 
 test('ticket 14: the words trimmed off the shortened edit find its place after the text above it has moved', async () => {
@@ -714,7 +714,7 @@ test('ticket 14: the words trimmed off the shortened edit find its place after t
   expect(result.applied).toBe(true)
   expect(await readFile(join(root, 'a.md'), 'utf8')).toBe('Preface.\n\n# Why reading matters\n\nMost lists are too long.\n')
   expect((await changes.get(id))?.status).toBe('accepted')
-  agent.dispose()
+  await agent.dispose()
 })
 
 test('ticket 14: placeRecordedReplacement finds the one place, in order, and never guesses', () => {
@@ -764,7 +764,7 @@ test('ticket 14 (P1): the trimmed words decide the place; after the writer made 
   const after = (await changes.get(id))!
   expect(after.status).toBe('pending')
   expect(closedReasonOf(after)).toBeNull()
-  agent.dispose()
+  await agent.dispose()
 })
 
 // A word the agent ADDS: "Most lists" → "Most reading lists" is recorded as `` → `reading ` at a zero-width point.
@@ -776,7 +776,7 @@ async function stageAddingEditThenRelaunch(): Promise<{ agent: WorkspaceAgent; c
   const staged = await makeLedgerAgent({ text: 'Add', steps: [ADDING_EDIT] })
   await staged.agent.runScriptedTurn('Add', [ADDING_EDIT])
   const [change] = await staged.changes.list()
-  staged.agent.dispose()
+  await staged.agent.dispose()
   const at = ADDING_DRAFT.indexOf('lists')
   expect(change).toMatchObject({ oldText: '', newText: 'reading ', anchor: { from: at, to: at }, anchorContext: { before: 'Most ', after: 'lists' } })
   const relaunched = await makeLedgerAgent()
@@ -791,7 +791,7 @@ test('ticket 14 (P0): a word the agent adds is accepted after a relaunch, at its
   expect(result.applied).toBe(true)
   expect(await readFile(join(root, 'a.md'), 'utf8')).toBe('# Why reading matters\n\nMost reading lists are too long.\n')
   expect((await changes.get(id))?.status).toBe('accepted')
-  agent.dispose()
+  await agent.dispose()
 })
 
 test('ticket 14 (P0): a word the agent adds with no one place left is refused and waits, never closed', async () => {
@@ -806,7 +806,7 @@ test('ticket 14 (P0): a word the agent adds with no one place left is refused an
   const after = (await changes.get(id))!
   expect(after.status).toBe('pending')
   expect(closedReasonOf(after)).toBeNull()
-  agent.dispose()
+  await agent.dispose()
 })
 
 for (const status of ['pending', 'held'] as const) test(`ticket 14: a shortened edit with no one place left is refused, writes nothing, and stays ${status}, never declined`, async () => {
@@ -824,7 +824,7 @@ for (const status of ['pending', 'held'] as const) test(`ticket 14: a shortened 
     const after = (await changes.get(id))!
     expect(after.status).toBe(status)
     expect(closedReasonOf(after)).toBeNull()
-    agent.dispose()
+    await agent.dispose()
   }
 })
 
@@ -857,7 +857,7 @@ test('Apply on a discarded agent change is refused: nothing is written, it stays
   expect(writes.count).toBe(0)
   expect((await workspace.readFile('a.md')).content).toBe(draft)
   expect((await changes.get(change.id))?.status).toBe('rejected')
-  agent.dispose()
+  await agent.dispose()
 })
 
 test('Discard of an applied agent change is refused: nothing is written, no receipt, it stays accepted (redo of an Accept, then Discard)', async () => {
@@ -878,7 +878,7 @@ test('Discard of an applied agent change is refused: nothing is written, no rece
   expect(writes.count).toBe(0)
   expect((await workspace.readFile('a.md')).content).toBe(accepted)
   expect((await changes.get(change.id))?.status).toBe('accepted')
-  agent.dispose()
+  await agent.dispose()
 })
 
 test('P1 regression: Apply writes where the old text uniquely stands now (B, not the staged A), and a later Discard is refused, the file byte-equal to what Apply wrote', async () => {
@@ -907,7 +907,7 @@ test('P1 regression: Apply writes where the old text uniquely stands now (B, not
   expect(writes.count).toBe(0)
   expect(await readFile(join(root, 'a.md'), 'utf8')).toBe(applied)
   expect((await changes.get(change.id))?.status).toBe('accepted')
-  agent.dispose()
+  await agent.dispose()
 })
 
 test('T1: Apply on a pending record targeting .git/config, loaded from the journal, is refused before any write', async () => {
@@ -931,7 +931,7 @@ test('T1: Apply on a pending record targeting .git/config, loaded from the journ
   expect(result).toEqual({ applied: false, message: 'That change targets a file outside the visible folders of the Workspace, so nothing was written.' })
   expect(await readFile(join(root, '.git', 'config'), 'utf8')).toBe(config)
   expect((await changes.get('c_hidden1'))?.status).toBe('pending')
-  agent.dispose()
+  await agent.dispose()
 })
 
 test('T2: a stored replacement whose text overlaps itself is not unique: `aa` in `aaa` is refused', async () => {
@@ -952,7 +952,7 @@ test('T2: a stored replacement whose text overlaps itself is not unique: `aa` in
   // Ticket 14: an Accept that cannot be placed decides nothing; the Change waits, neither accepted nor declined.
   expect((await changes.get(change.id))?.status).toBe('pending')
   expect(result.closed).toBeUndefined()
-  agent.dispose()
+  await agent.dispose()
 })
 
 
@@ -977,7 +977,7 @@ test('Sol P1: a second Apply of an accepted replacement is refused and writes no
   expect(writes.count).toBe(0)
   expect(await readFile(join(root, 'a.md'), 'utf8')).toBe('The catfish.\n')
   expect((await changes.get(change.id))?.status).toBe('accepted')
-  agent.dispose()
+  await agent.dispose()
 })
 
 test('Sol P1: a second Apply of an accepted insert is refused and writes nothing', async () => {
@@ -1002,7 +1002,7 @@ test('Sol P1: a second Apply of an accepted insert is refused and writes nothing
   expect(writes.count).toBe(0)
   expect(await readFile(join(root, 'a.md'), 'utf8')).toBe(inserted)
   expect((await changes.get(change.id))?.status).toBe('accepted')
-  agent.dispose()
+  await agent.dispose()
 })
 
 test('Sol P1: Apply of an accepted widget record (it creates a file) is refused and writes nothing', async () => {
@@ -1027,7 +1027,7 @@ test('Sol P1: Apply of an accepted widget record (it creates a file) is refused 
   expect(await readFile(join(root, 'a.md'), 'utf8')).toBe(draft)
   expect(existsSync(join(root, 'assets', 'pace.html'))).toBe(false)
   expect((await changes.get(change.id))?.status).toBe('accepted')
-  agent.dispose()
+  await agent.dispose()
 })
 
 test('R1 (restated, ticket 14): the ledger door places a minimised record at its recorded span when its text stands twice', async () => {
@@ -1044,7 +1044,7 @@ test('R1 (restated, ticket 14): the ledger door places a minimised record at its
   expect(result.applied).toBe(true)
   expect(await readFile(join(root, 'a.md'), 'utf8')).toBe('The draft is concise.\nAnother draft is too wordy.\n')
   expect((await changes.get(change.id))?.status).toBe('accepted')
-  agent.dispose()
+  await agent.dispose()
 })
 
 test('R1 (ticket 14): a minimised record whose span no longer holds its text and whose text stands twice is refused, writes nothing and stays pending', async () => {
@@ -1066,7 +1066,7 @@ test('R1 (ticket 14): a minimised record whose span no longer holds its text and
   const after = (await changes.get(change.id))!
   expect(after.status).toBe('pending')
   expect(closedReasonOf(after)).toBeNull()
-  agent.dispose()
+  await agent.dispose()
 })
 
 test('accepting a persisted agent move replays its recorded coordinates', async () => {
@@ -1091,7 +1091,7 @@ test('accepting a persisted agent move replays its recorded coordinates', async 
   expect(result.applied).toBe(true)
   expect((await workspace.readFile('a.md')).content).toBe('# A\n\nAnchor.\n\nMove this.\n')
   expect((await changes.get(change.id))?.status).toBe('accepted')
-  agent.dispose()
+  await agent.dispose()
 })
 
 test('version finalisation applies pending stored agent edits before snapshotting', async () => {
@@ -1136,7 +1136,7 @@ test('version finalisation applies pending stored agent edits before snapshottin
     capability: 'change.save-version',
     hash: createHash('sha256').update('# A\n\nThe draft is concise and has poor grammar.\n').digest('hex'),
   }))
-  agent.dispose()
+  await agent.dispose()
 })
 
 test('version finalisation does not re-apply an edit that was already accepted on the way to saving', async () => {
@@ -1158,7 +1158,7 @@ test('version finalisation does not re-apply an edit that was already accepted o
 
   expect((await workspace.readFile('a.md')).content).toBe('# A\n\nThis is not bad.\n')
   expect((await changes.get(change.id))?.status).toBe('accepted')
-  agent.dispose()
+  await agent.dispose()
 })
 
 test('version finalisation stamps accepted changes and leaves undecided proposals pending for a future version', async () => {
@@ -1198,7 +1198,7 @@ test('version finalisation stamps accepted changes and leaves undecided proposal
   expect(stillPending?.status).toBe('pending')
   expect(stillPending?.snapshotId).toBeUndefined()
   expect(stillPending?.newText).toBe('focused')
-  agent.dispose()
+  await agent.dispose()
 })
 
 test('version finalisation leaves earlier saved changes out of the current run', async () => {
@@ -1238,7 +1238,7 @@ test('version finalisation leaves earlier saved changes out of the current run',
   expect(stamped.map((change) => change.id)).toEqual([fresh.id])
   expect((await changes.get(saved.id))?.snapshotId).toBe('old-version')
   expect((await changes.get(fresh.id))?.snapshotId).toBe(version.versionId)
-  agent.dispose()
+  await agent.dispose()
 })
 
 test('the canonical run-as-is instruction never reaches the visible transcript', async () => {

@@ -29,7 +29,7 @@ let roots: string[] = []
 let agents: WorkspaceAgent[] = []
 beforeEach(() => { roots = []; agents = [] })
 afterEach(async () => {
-  for (const agent of agents) agent.dispose()
+  for (const agent of agents) await agent.dispose()
   for (const dir of roots) await rm(dir, { recursive: true, force: true })
 })
 

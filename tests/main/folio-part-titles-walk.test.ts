@@ -81,7 +81,7 @@ test('opening the Folio stages one pending change (the missing heading), writes 
     const result = await agent.resolveChange(pending.id, 'accept')
     expect(result.applied).toBe(true)
   } finally {
-    agent.dispose()
+    await agent.dispose()
   }
   expect(await read(COST)).toBe('---\ntitle: What would it cost\n---\n\n# What would it cost\n\nCosts text.\n\n## Items\n')
   expect(await read(DATA)).toBe(FILES[DATA]) // the data part still has no heading in its text

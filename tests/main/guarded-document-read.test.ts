@@ -140,7 +140,7 @@ test('the in-app agent\'s staging reads the same way: a frontmatter proposal ove
     expect(await changes.list()).toEqual([])
     expect(await ledgerText()).not.toContain('PRIVATE-SENTENCE')
   } finally {
-    agent.dispose()
+    await agent.dispose()
     await rm(appData, { recursive: true, force: true })
   }
 })

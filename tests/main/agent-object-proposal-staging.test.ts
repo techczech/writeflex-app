@@ -35,7 +35,7 @@ beforeEach(async () => {
   })
 })
 afterEach(async () => {
-  agent.dispose()
+  await agent.dispose()
   await rm(root, { recursive: true, force: true })
   await rm(appData, { recursive: true, force: true })
 })

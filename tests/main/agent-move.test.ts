@@ -11,6 +11,7 @@ let root: string
 let appDataDir: string
 let ws: Workspace
 let changes: ChangeStore
+let agents: WorkspaceAgent[]
 let traces: Array<{ type: string; title: string; metadata?: Record<string, unknown> }>
 
 beforeEach(async () => {
@@ -19,15 +20,17 @@ beforeEach(async () => {
   ws = new Workspace(root)
   changes = new ChangeStore(ws)
   traces = []
+  agents = []
 })
 
 afterEach(async () => {
+  for (const agent of agents) await agent.dispose()
   await rm(root, { recursive: true, force: true })
   await rm(appDataDir, { recursive: true, force: true })
 })
 
 async function makeAgent(text: string, steps: ScriptedStep[]): Promise<WorkspaceAgent> {
-  return WorkspaceAgent.create({ mode: 'work',
+  const agent = await WorkspaceAgent.create({ mode: 'work',
     workspace: ws,
     appDataDir,
     changes,
@@ -44,6 +47,8 @@ async function makeAgent(text: string, steps: ScriptedStep[]): Promise<Workspace
       ],
     }]),
   })
+  agents.push(agent)
+  return agent
 }
 
 async function waitForChangeCount(count: number): Promise<Awaited<ReturnType<ChangeStore['list']>>> {

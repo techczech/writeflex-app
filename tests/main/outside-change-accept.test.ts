@@ -37,7 +37,7 @@ beforeEach(async () => {
   })
 })
 afterEach(async () => {
-  agent.dispose()
+  await agent.dispose()
   for (const dir of [root, appData]) await rm(dir, { recursive: true, force: true })
 })
 
@@ -224,7 +224,7 @@ test('a Change whose file was put in the Trash, or became a dot-folder path, clo
 test('a rename made by the in-app agent\'s own rename capability carries an undecided outside Change with it', async () => {
   await write('talks/a.md', DOC)
   const [change] = await Promise.all((await file(['replace', { path: 'talks/a.md', target: 'The last sentence ends it.', with: 'Renamed by the agent, then changed.' }])).map(changeOf))
-  agent.dispose()
+  await agent.dispose()
   const step: ScriptedStep = { cap: 'housekeeping.rename_file', input: { path: 'talks/a.md', newPath: 'talks/a-2026.md' } }
   const before = notified
   const ownData = await mkdtemp(join(appData, 'rename-'))

@@ -42,7 +42,7 @@ async function accept(changes: ChangeStore, id: string) {
     onChangesChanged: () => {}, onTrace: () => {}, onApprovalRequest: () => {}, onSuggestionsChanged: () => {},
     sessionFactory: scriptedSessionFactory([]),
   })
-  try { return await agent.resolveChange(id, 'accept') } finally { agent.dispose() }
+  try { return await agent.resolveChange(id, 'accept') } finally { await agent.dispose() }
 }
 
 const PART = 'report/p.md'

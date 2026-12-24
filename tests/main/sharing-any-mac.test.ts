@@ -124,7 +124,7 @@ test('two Macs discover one legacy share, publish conditionally and share review
     expect((await stores[1].get(editB.id))?.status).toBe('accepted')
     // Receiving an acceptance receipt changes the card, never the local document.
     expect(await readFile(join(roots[1], 'paper.md'), 'utf8')).toBe(original)
-  } finally { for (const agent of agents) agent.dispose() }
+  } finally { for (const agent of agents) await agent.dispose() }
   offline = true
   await rename(join(roots[0], 'paper.md'), join(roots[0], 'renamed.md'))
   a.moved(roots[0], 'paper.md', 'renamed.md')

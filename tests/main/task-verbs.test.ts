@@ -174,5 +174,5 @@ test('an agent tasks.toggle is a proposal: nothing is written until the writer a
   expect(await readFile(join(root, NOTE), 'utf8')).toBe(noteText.replace('2. [ ]', '2. [x]'))
   expect((await stat(join(root, PIECE))).mtimeMs).toBe(pieceBefore.mtimeMs)
   expect((await changes.get(change.id))?.status).toBe('accepted')
-  agent.dispose()
+  await agent.dispose()
 })

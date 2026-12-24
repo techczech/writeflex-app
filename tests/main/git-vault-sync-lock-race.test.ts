@@ -119,6 +119,33 @@ test('a volume without hard links gives the written lock a new inode and still i
   }
 })
 
+for (const next of ['after', 'before']) test(`the index lock's file is closed once when ${next === 'before' ? 'the index already holds the bytes' : 'a new index is installed'}`, async () => {
+  const root = await fs.mkdtemp(join(tmpdir(), 'wf-lock-'))
+  const index = join(root, 'index'), lock = index + '.lock'
+  const repo = { root, index, git: syncGit(root), branch: 'main', machineId: 'test' }
+  const { open } = fs
+  let closes = 0
+  const opened = spyOn(fs, 'open').mockImplementation(async (...args) => {
+    const fd = await open(...args)
+    if (args[0] === lock && args[1] === 'wx') {
+      const close = fd.close.bind(fd)
+      fd.close = async () => { closes += 1; await close() }
+    }
+    return fd
+  })
+  try {
+    await fs.writeFile(index, 'before')
+    const held = await acquireIndex(repo, timing)
+    try { await held.install(Buffer.from(next)) } finally { await held.close() }
+    expect(closes).toBe(1)
+    expect(await fs.readFile(index, 'utf8')).toBe(next)
+    expect(await fs.readdir(root)).toEqual(['index'])
+  } finally {
+    opened.mockRestore()
+    await fs.rm(root, { recursive: true, force: true })
+  }
+})
+
 test('a full FAT volume that refuses the first lock write leaves no lock behind', async () => {
   const root = await fs.mkdtemp(join(tmpdir(), 'wf-lock-'))
   const index = join(root, 'index'), lock = index + '.lock'

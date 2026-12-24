@@ -231,6 +231,7 @@ test('an accept returns the receipt of its own write when a second writer lands 
     expect(result.receipt?.written).toBe(accepted)
     expect(result.receipt?.seq).toBeLessThan(other.seq)
     expect(await disk('a.md')).toBe(second)
+    await agent.dispose()
   } finally {
     await rm(appData, { recursive: true, force: true })
   }
@@ -276,7 +277,7 @@ test('a live-suggestion accept (proposals.adopt under acceptScope.run) returns t
     expect(result.receipt?.written).toBe(accepted)
     expect(result.receipt?.seq).toBeLessThan(other.seq)
     expect(await disk('a.md')).toBe(second)
-    agent.dispose()
+    await agent.dispose()
   } finally {
     await rm(appData, { recursive: true, force: true })
   }
@@ -439,7 +440,7 @@ test('a ledger accept writes only over the text it read: an outside write after 
       expect((await changes.get(change.id))?.status).toBe('pending')
       expect(await tempFiles()).toEqual([])
     }
-    agent.dispose()
+    await agent.dispose()
   } finally {
     await rm(appData, { recursive: true, force: true })
   }
@@ -468,7 +469,7 @@ test('a live-suggestion accept (the verb run by proposals.adopt) writes only ove
     expect(result.message).toContain('changed on disk while the change was being applied')
     expect(await disk('a.md')).toBe(outside)
     expect(await tempFiles()).toEqual([])
-    agent.dispose()
+    await agent.dispose()
   } finally {
     await rm(appData, { recursive: true, force: true })
   }

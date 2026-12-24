@@ -9,7 +9,7 @@
  */
 import { expect, test } from 'bun:test'
 import { execFileSync } from 'node:child_process'
-import { chmod, mkdir, mkdtemp, realpath, rm, unlink, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readdir, realpath, rm, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { renderToStaticMarkup } from 'react-dom/server'
@@ -144,7 +144,11 @@ macTest('a quit that cannot send in time leaves the last save to the next openin
     expect(reopened.sent).toEqual({ leftAtQuit: 'sent', pending: 0, state: 'up-to-date' })
     expect(git(remote, 'show', 'main:draft.md')).toBe(last.trimEnd())
     expect(reopened.resume).toBe(false)
-  } finally { await rm(scratch, { recursive: true, force: true }) }
+  } finally {
+    // The quit ends the app's process. If a `git diff` is running then, its folder is left read-only and cannot be removed.
+    for (const name of await readdir(scratch)) if (name.startsWith('writeflex-diff-')) await chmod(join(scratch, name), 0o700)
+    await rm(scratch, { recursive: true, force: true })
+  }
 }, 120000)
 
 macTest('a quit mark whose writing did reach the other copy is cleared without a notice', async () => {

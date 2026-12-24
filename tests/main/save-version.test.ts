@@ -59,7 +59,7 @@ test('first close of a non-empty document with no versions creates one comparabl
   expect(record?.versionId).toBeTruthy()
   expect(await agent.readSnapshotContent(record!.snapshotId!)).toBe('# Draft\n\nCurrent text.\n')
   expect(await versions.list({ path: 'draft.md' })).toEqual([record!])
-  agent.dispose()
+  await agent.dispose()
 })
 
 test('second close creates no additional automatic version', async () => {
@@ -75,7 +75,7 @@ test('second close creates no additional automatic version', async () => {
   expect(await saveInitialVersionOnClose(input)).not.toBeNull()
   expect(await saveInitialVersionOnClose(input)).toBeNull()
   expect((await versions.list({ path: 'draft.md' })).map((version) => version.name)).toEqual(['Initial version'])
-  agent.dispose()
+  await agent.dispose()
 })
 
 test('a document that already has a named version gets no automatic Initial version', async () => {
@@ -97,7 +97,7 @@ test('a document that already has a named version gets no automatic Initial vers
     author: { name: 'Dominik' },
   })).toBeNull()
   expect((await versions.list({ path: 'draft.md' })).map((version) => version.name)).toEqual(['Writer named this'])
-  agent.dispose()
+  await agent.dispose()
 })
 
 test('closing an empty document creates no automatic version', async () => {
@@ -112,7 +112,7 @@ test('closing an empty document creates no automatic version', async () => {
     author: { name: 'Dominik' },
   })).toBeNull()
   expect(await versions.list({ path: 'draft.md' })).toEqual([])
-  agent.dispose()
+  await agent.dispose()
 })
 
 test('naming a version with no changes still writes a snapshot and Version record', async () => {
@@ -136,7 +136,7 @@ test('naming a version with no changes still writes a snapshot and Version recor
   expect((await versions.list({ path: 'draft.md' })).map((v) => v.id)).toEqual([result.record.id])
   expect((await changes.list({ path: 'draft.md' }))).toEqual([])
   expect((await workspace.readFile('draft.md')).content).toBe('# Draft\n\nCurrent text.\n')
-  agent.dispose()
+  await agent.dispose()
 })
 
 test('naming a version stamps decided accepted changes but leaves undecided changes pending', async () => {
@@ -178,7 +178,7 @@ test('naming a version stamps decided accepted changes but leaves undecided chan
   expect((await changes.get(accepted.id))?.versionId).toBe(result.versionId)
   expect((await changes.get(undecided.id))?.status).toBe('pending')
   expect((await changes.get(undecided.id))?.versionId).toBeUndefined()
-  agent.dispose()
+  await agent.dispose()
 })
 
 test('naming a version folds pending writer changes into the version', async () => {
@@ -210,7 +210,7 @@ test('naming a version folds pending writer changes into the version', async () 
   expect(result.pending).toBe(0)
   expect(folded?.status).toBe('accepted')
   expect(folded?.versionId).toBe(result.versionId)
-  agent.dispose()
+  await agent.dispose()
 })
 
 test('naming a version folds quiet copy edits but carries held changes forward', async () => {
@@ -255,7 +255,7 @@ test('naming a version folds quiet copy edits but carries held changes forward',
   expect(settledQuiet?.versionId).toBe(result.versionId)
   expect(carriedHeld?.status).toBe('held')
   expect(carriedHeld?.versionId).toBeUndefined()
-  agent.dispose()
+  await agent.dispose()
 })
 
 test('an editor declaration set aside by the Folio rule still saves a comparable version', async () => {
@@ -274,5 +274,5 @@ test('an editor declaration set aside by the Folio rule still saves a comparable
     expect(record?.snapshotId).toBeTruthy()
     expect(await agent.readSnapshotContent(record!.snapshotId!)).toBe(text)
     expect((await versions.list({ path }))[0].id).toBe(record!.id)
-  } finally { agent.dispose() }
+  } finally { await agent.dispose() }
 })

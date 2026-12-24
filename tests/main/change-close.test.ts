@@ -37,6 +37,7 @@ afterEach(async () => {
 })
 
 async function makeAgent(script?: { text: string; steps: ScriptedStep[] }): Promise<WorkspaceAgent> {
+  await agent?.dispose()
   agent = await WorkspaceAgent.create({ mode: 'work',
     workspace,
     appDataDir: appData,
