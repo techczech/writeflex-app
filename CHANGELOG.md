@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.29.0-alpha.19] — 2026-12-24
+
+### Fixed
+- Words typed in an open box were lost if you did not press **Done** first. This affected tables, metadata, code, diagrams, mind maps, SVG drawings and queries, and it happened when you quit, closed the window, switched vault from the keyboard, pressed Update or went to another document. WriteFlex now puts the words into the document first. ⌘S saves them too; before, it did not.
+- If you switched tabs from the keyboard with a table edit unfinished, the edit could go into an identical table in the other document. It now stays with its own document.
+- If another program or a sync changed the document while you were typing in a box, your words were lost. Now the box stays open and WriteFlex tells you that the file changed. **Keep mine** and **Merge** keep your words; **Reload** drops them.
+- Renaming a folder in Files with its Index Note open could close the note's tab, or leave typed words in a tab that could not be saved. The tab now follows the note to its new name. Links to the Index Note, and links inside it, are repaired in more cases.
+- If another program put a file at the new name just as WriteFlex renamed or moved something, that file could be replaced or deleted. WriteFlex now checks the name again at the last moment, and leaves the other file alone.
+- If you renamed a document and then undid or redid an agent's suggestion in it, WriteFlex could change a different document under the old name. It now changes the document you see. Redo also keeps changes that another program made to the document in the meantime.
+- If you declined a tracked change and went to another tab straight away, the declined text might not be saved. It is now.
+- A dropped or pasted file could land in the wrong place if you typed while WriteFlex was reading it. It now goes where you dropped it.
+
+**If you cannot update yet:** earlier versions lose the words in an open box. In alpha.17 and alpha.18 we confirmed this when you quit, switch vault from the keyboard or press Update. The stable version 0.28.0 loses them when you close the window or go to the next document from the keyboard. Other earlier versions are probably affected too. The notes for alpha.18 did not mention it. Press **Done** in the box first, also before you update to this version.
+
+### Known limits
+- WriteFlex cannot use some edits, for example a table with everything deleted. It then tells you and stops the first time you save, close or quit. If you close again without changing the edit, or switch to another open tab, that edit is lost.
+- Words typed in a box may not be kept if WriteFlex is still repairing a link, or adding a suggestion you accepted, higher up in the same document. Wait a moment before you open a box.
+- If you type in a document inside a folder while you rename that folder, WriteFlex may say that the document changed on disk. Your words stay in the window, but are not saved until you choose **Keep mine** or **Merge**.
+- If you open another document while an older version is shown, you may have to click in the text before you can type. No text is lost.
+
 ## [0.29.0-alpha.18] — 2026-12-24
 
 ### Fixed

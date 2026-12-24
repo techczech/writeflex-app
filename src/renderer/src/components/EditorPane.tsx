@@ -60,10 +60,11 @@ import { loadCursor, saveCursor } from '../editor/cursor-memory'
 import { uniqueRange } from '../editor/suggestion-anchor'
 import type { CompareEditorHighlights } from './compare-live'
 import { setCompareHighlights } from '../editor/compare-highlights'
-import { activeBlock, blockHasPendingChange, livePreview, livePreviewBlocks, refuseBlockEditors, setOpenLivePreviewBlock, type LivePreviewBlock, type LivePreviewCommand } from '../editor/live-preview'
+import { activeBlock, blockHasPendingChange, discardOpenBlockEdit, finishOpenBlockEdit, typedInOpenBlock, livePreview, livePreviewBlocks, refuseBlockEditors, setOpenLivePreviewBlock, type LivePreviewBlock, type LivePreviewCommand } from '../editor/live-preview'
 import { setEditorViewMode, type EditorViewMode } from '../editor/view-mode'
 import { buildCodeBlock, buildMarkmap, buildMermaid, buildSvg, insertFootnote, isSvgFile, isSvgText, metadataEntry } from '../editor/insert-objects'
 import { insertBlockObject } from '../editor/insert-block-object'
+import { clearInsertPlace, insertPlace, insertPlaces, markInsertPlace } from '../editor/late-insert'
 import { insertWidgetLine, setWidgetDrop, widgetDropIndicator, widgetDropPoint, widgetDropPosition } from '../editor/insert-widget'
 import { ActionsHere } from './ActionsHere'
 import { tableMenuTarget } from '../editor/object-editors/table-editor'
@@ -230,6 +231,11 @@ export type EditorHandle = {
   find(query: string, direction?: 0 | 1 | -1, replacement?: string): { current: number; total: number }
   clearFind(): void
   replaceFind(query: string, replacement: string, all?: boolean): { current: number; total: number }
+  /** Typing still in an open table, metadata or drawing editor of `path` joins its text now, as Done would do
+   *  it. An editor nothing was typed in stays as it is. False: it was refused just now, and the person told. */
+  finishBlockEdit(path: string): boolean
+  /** Something is typed in an open table, metadata or drawing editor of `path` and is not in its text yet. */
+  typedInBlock(path: string): boolean
   /** Show `path`: stash the outgoing file's state, restore `path`'s cached state or a fresh buffer. */
   switchTo(path: string, content: string, writerMode: WriterReviewMode): void
   /** Replace `path`'s whole doc (agent write / applied suggestion); drops stale cache if inactive. */
@@ -608,14 +614,29 @@ export const EditorPane = forwardRef<EditorHandle, EditorPaneProps>(function Edi
     return identity
   }, [])
 
-  /** A dropped or pasted file has been read: the path of the document it was given to, by its name now, if that
-   *  document is still on screen as its own text. If not, says so. */
-  const stillOnScreen = useCallback((view: EditorView, target: symbol,
-    refusal = 'Nothing was inserted: the document was no longer on screen when the file had been read.'): string | null => {
+  /** A file was dropped or pasted at `at` and is about to be read: the document it was given to, and its place there. */
+  const insertTarget = useCallback((view: EditorView, path: string, at: number): { document: symbol; place: symbol } => {
+    const place = Symbol('place')
+    view.dispatch({ effects: markInsertPlace.of({ id: place, at: Math.min(at, view.state.doc.length) }) })
+    return { document: identityOf(path), place }
+  }, [identityOf])
+
+  /** The file has been read: the path of the document it was given to, by its name now, and the place in its text
+   *  now, if that document is still on screen as its own text. If not, says so. */
+  const stillOnScreen = useCallback((view: EditorView, target: { document: symbol; place: symbol },
+    refusal = 'Nothing was inserted: the document was no longer on screen, or was read again from disk, when the file had been read.'): { path: string; at: number } | null => {
     const path = activePathRef.current
-    if (viewRef.current === view && path !== null && identitiesRef.current.get(path) === target && !historicalRef.current) return path
+    if (viewRef.current === view && path !== null && identitiesRef.current.get(path) === target.document && !historicalRef.current) {
+      const at = insertPlace(view.state, target.place)
+      if (at !== null) return { path, at }
+    }
     onStatusRef.current(refusal)
     return null
+  }, [])
+
+  /** The file has gone in, was refused or could not be read. A place in a state that is not on screen does no harm. */
+  const releaseTarget = useCallback((view: EditorView, target: { place: symbol }): void => {
+    if (viewRef.current === view && insertPlace(view.state, target.place) !== null) view.dispatch({ effects: clearInsertPlace.of(target.place) })
   }, [])
 
   const saveDroppedImages = useCallback(async (files: File[], at: number): Promise<void> => {
@@ -626,41 +647,48 @@ export const EditorPane = forwardRef<EditorHandle, EditorPaneProps>(function Edi
       return
     }
     if (refusedByOlderVersion()) return
-    const target = identityOf(documentPath)
-    const saves: string[] = []
-    for (const file of files) {
-      const ext = file.type.split('/')[1]?.replace('jpeg', 'jpg') || file.name.split('.').pop() || 'png'
-      const saved = await window.writeflex.saveImage(await file.arrayBuffer(), ext)
-      saves.push(saved.path)
-      onStatusRef.current(`Saved ${saved.path}`)
+    const target = insertTarget(view, documentPath, at)
+    try {
+      const saves: string[] = []
+      for (const file of files) {
+        const ext = file.type.split('/')[1]?.replace('jpeg', 'jpg') || file.name.split('.').pop() || 'png'
+        const saved = await window.writeflex.saveImage(await file.arrayBuffer(), ext)
+        saves.push(saved.path)
+        onStatusRef.current(`Saved ${saved.path}`)
+      }
+      const now = stillOnScreen(view, target, 'Images saved, but the destination document changed before insertion.')
+      if (now === null) return
+      const links = saves.map((path) => `![pasted image](${relativeLinkTo(now.path, path)})`)
+      if (links.length) {
+        const doc = view.state.doc.toString()
+        const position = frontmatterSafeInsertPosition(doc, now.at)
+        const prefix = doc.slice(0, position).endsWith('\n\n') ? '' : '\n\n'
+        const suffix = position >= doc.length || doc.slice(position).startsWith('\n\n') ? '' : '\n\n'
+        view.dispatch({ changes: { from: position, insert: `${prefix}${links.join('\n')}${suffix}` } })
+      }
+    } finally {
+      releaseTarget(view, target)
     }
-    const pathNow = stillOnScreen(view, target, 'Images saved, but the destination document changed before insertion.')
-    if (pathNow === null) return
-    const links = saves.map((path) => `![pasted image](${relativeLinkTo(pathNow, path)})`)
-    if (links.length) {
-      const doc = view.state.doc.toString()
-      const position = frontmatterSafeInsertPosition(doc, Math.min(at, view.state.doc.length))
-      const prefix = doc.slice(0, position).endsWith('\n\n') ? '' : '\n\n'
-      const suffix = position >= doc.length || doc.slice(position).startsWith('\n\n') ? '' : '\n\n'
-      view.dispatch({ changes: { from: position, insert: `${prefix}${links.join('\n')}${suffix}` } })
-    }
-  }, [identityOf, refusedByOlderVersion, stillOnScreen])
+  }, [insertTarget, refusedByOlderVersion, releaseTarget, stillOnScreen])
 
   const insertSvgFiles = useCallback(async (files: File[], at: number): Promise<void> => {
     const view = viewRef.current
     const documentPath = activePathRef.current
     if (!view || !documentPath || refusedByOlderVersion()) return
-    const target = identityOf(documentPath)
+    const target = insertTarget(view, documentPath, at)
     const blocks = await Promise.all(files.map(async (file) => `\`\`\`svg\n${(await file.text()).trim()}\n\`\`\``))
-    if (!blocks.length || stillOnScreen(view, target) === null) return
+      .catch((error: unknown) => { releaseTarget(view, target); throw error })
+    const now = stillOnScreen(view, target)
+    releaseTarget(view, target)
+    if (!blocks.length || now === null) return
     const doc = view.state.doc.toString()
-    const position = frontmatterSafeInsertPosition(doc, Math.min(at, view.state.doc.length))
+    const position = frontmatterSafeInsertPosition(doc, now.at)
     const prefix = position === 0 || doc.slice(0, position).endsWith('\n\n') ? '' : '\n\n'
     const suffix = position >= doc.length || doc.slice(position).startsWith('\n\n') ? '' : '\n\n'
     const inserted = `${prefix}${blocks.join('\n\n')}${suffix}`
     view.dispatch({ changes: { from: position, insert: inserted }, selection: { anchor: position + inserted.length }, scrollIntoView: true })
     view.focus()
-  }, [identityOf, refusedByOlderVersion, stillOnScreen])
+  }, [insertTarget, refusedByOlderVersion, releaseTarget, stillOnScreen])
 
   // Extensions are built once per state, so route through refs to always call the latest props.
   const onDocChangedRef = useRef(onDocChanged)
@@ -720,6 +748,7 @@ export const EditorPane = forwardRef<EditorHandle, EditorPaneProps>(function Edi
    *  session takes its place on screen. Going from one version to another keeps what is already aside. */
   const keepLiveState = useCallback((path: string, view: EditorView) => {
     if (historicalRef.current) return
+    finishOpenBlockEdit(view)
     saveActiveCursor(path, view)
     historicalRef.current = { path, liveState: view.state }
   }, [saveActiveCursor])
@@ -744,7 +773,7 @@ export const EditorPane = forwardRef<EditorHandle, EditorPaneProps>(function Edi
     if (!state || !spec) return false
     if (onScreen) { view.dispatch(spec); return true }
     const next = state.update(spec).state
-    if (!kept) { statesRef.current.set(path, next); return true }
+    if (!kept) { statesRef.current.set(path, next); onDocChangedRef.current(path, documentTextForPersistence(next), documentTextForPersistence(state)); return true }
     historicalRef.current = { path, liveState: next }
     // The active document is reported as it is from the screen (setup.ts), where this edit does not show.
     onDocChangedRef.current(path, documentTextForPersistence(next), documentTextForPersistence(state))
@@ -829,6 +858,7 @@ export const EditorPane = forwardRef<EditorHandle, EditorPaneProps>(function Edi
           ...(olderVersion ? [EditorState.readOnly.of(true), EditorView.editable.of(false), refuseBlockEditors(refusedByOlderVersion)] : []),
           detachedCompartment.of([]),
           citationUpgradeField,
+          insertPlaces,
           EditorView.updateListener.of((update) => { onCommandStateChangeRef.current?.(); for (const listener of marginListenersRef.current) listener(update) }),
           // Save from within the editor. ⌘S is natively owned by the File menu (menu.ts) and
           // usually arrives as the 'save' menu action; this binding covers synthetic key events
@@ -1106,17 +1136,19 @@ export const EditorPane = forwardRef<EditorHandle, EditorPaneProps>(function Edi
                 const at = widgetDropPoint(view, event.clientX, event.clientY) ?? view.state.selection.main.head
                 const documentPath = activePathRef.current
                 if (!documentPath || refusedByOlderVersion()) return true
-                const target = identityOf(documentPath)
-                const insertFor = (path: string): Promise<void> => window.writeflex.resolveWidgetDrop(path, html).then((result) => {
-                  const pathNow = stillOnScreen(view, target)
-                  if (pathNow === null) return
-                  if (pathNow !== path) return insertFor(pathNow) // renamed meanwhile: the answer is relative to the old place
-                  if (result.ok) insertWidgetLine(view, result.rawPath, Math.min(at, view.state.doc.length))
+                const target = insertTarget(view, documentPath, at)
+                const folderOf = (path: string): string => path.slice(0, path.lastIndexOf('/') + 1)
+                void window.writeflex.resolveWidgetDrop(documentPath, html).then((result) => {
+                  const now = stillOnScreen(view, target)
+                  if (now === null) return
+                  // The answer is relative to the document's folder. If that changed, the file may have gone with it, and
+                  // the dropped file is known only by its old place, so it is not asked for again.
+                  if (folderOf(now.path) !== folderOf(documentPath)) onStatusRef.current('Nothing was inserted: the document’s folder changed while the file was being read. Drop the file again.')
+                  else if (result.ok) insertWidgetLine(view, result.rawPath, now.at)
                   else onStatusRef.current(result.reason === 'outside-workspace'
                     ? 'This file is outside your workspace, so WriteFlex will not run it.'
                     : result.reason === 'not-html' ? `${html.name} is not an HTML file.` : `Cannot find ${html.name}`)
-                })
-                void insertFor(documentPath)
+                }).finally(() => releaseTarget(view, target))
                 return true
               }
               const svgs = files.filter(isSvgFile)
@@ -1139,11 +1171,13 @@ export const EditorPane = forwardRef<EditorHandle, EditorPaneProps>(function Edi
             overlayOpen: () => overlayOpenRef.current || objectMenuRef.current !== null,
             onCommandK: (command) => { const state = viewRef.current?.state; if (state) openObjectMenu({ ...command, place: placeAt(state) }) },
             onPendingMetadataEdit: () => onStatusRef.current('Pending agent suggestion on this block — review it in the panel'),
+            onEditNotSaved: (message) => onStatusRef.current(message),
           }),
-          suggestionResolutionHistory((effect) => onSuggestionResolutionReplayRef.current(effect)),
+          // Undo and redo act on the document on screen: the history keeps the name it had when the suggestion was decided.
+          suggestionResolutionHistory((effect) => onSuggestionResolutionReplayRef.current({ ...effect, path: activePathRef.current ?? effect.path })),
         ],
       }),
-    [identityOf, insertSvgFiles, insertText, notifyPendingMetadata, openObjectMenu, overlayOpenRef, refusedByOlderVersion, saveDroppedImages, stillOnScreen],
+    [insertSvgFiles, insertTarget, insertText, notifyPendingMetadata, openObjectMenu, overlayOpenRef, refusedByOlderVersion, releaseTarget, saveDroppedImages, stillOnScreen],
   )
 
   // Before the effect that makes the view, which is built with the current ones.
@@ -1199,6 +1233,7 @@ export const EditorPane = forwardRef<EditorHandle, EditorPaneProps>(function Edi
       readAloudScrollGuardRef.current!.dispose()
       setFolioLineHost(null)
       setMarginHost(null)
+      if (activePathRef.current !== null) finishOpenBlockEdit(view, true) // an error took the app away: its text is still saved
       view.destroy()
       viewRef.current = null
     }
@@ -1509,6 +1544,7 @@ export const EditorPane = forwardRef<EditorHandle, EditorPaneProps>(function Edi
         historicalRef.current = null
         const outgoing = activePathRef.current
         if (outgoing === path) return // re-activation of the file already shown (e.g. after save)
+        if (outgoing !== null) finishOpenBlockEdit(view)
         const root = workspaceRootRef.current
         // Typewriter is a per-view mode: read it from the outgoing live state so it carries to the
         // swapped-in state, whose compartment always starts at the baseExtensions default ([]).
@@ -1571,6 +1607,7 @@ export const EditorPane = forwardRef<EditorHandle, EditorPaneProps>(function Edi
           return
         }
         if (activePathRef.current === path) {
+          if (opts?.discardLocal) discardOpenBlockEdit(view)
           // Viewport invariant: while this document remains open and the writer has not moved the caret
           // or typed, NOTHING may change its scroll position. Identical reconciles therefore do nothing;
           // genuine external edits preserve the exact selection and scrollTop instead of navigating.
@@ -1664,6 +1701,8 @@ export const EditorPane = forwardRef<EditorHandle, EditorPaneProps>(function Edi
         showLiveState(view, historical)
         view.focus()
       },
+      finishBlockEdit: (path) => !viewRef.current || activePathRef.current !== path || finishOpenBlockEdit(viewRef.current, true),
+      typedInBlock: (path) => viewRef.current !== null && activePathRef.current === path && typedInOpenBlock(viewRef.current),
       forget: (path) => {
         // With an older version on screen the file's own state comes back first and is then dropped like any
         // other: left aside, the next switch would bring the closed file's buffer back.

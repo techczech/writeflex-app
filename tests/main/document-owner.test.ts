@@ -43,6 +43,8 @@ function harness(start = 'B\n') {
     diskChanged: [] as Array<string | null>,
     outside: [] as string[],
     registry,
+    /** What an open object editor answers when a route asks it to finish. */
+    finishEditing: (_path: string): boolean => true,
     // The detach probe (test 3): every read of the notice (the final check reads it) schedules a microtask;
     // whether the latest one has run when the editor is made read-only says whether a turn passed between.
     noticeReads: 0,
@@ -73,6 +75,7 @@ function harness(start = 'B\n') {
       h.readOnly.push({ paths: [...paths], readOnly, noticeMicrotaskPending: h.noticeMicrotasksRun < h.noticeReads })
     },
     forgetBuffer: () => { h.forgotten = true; h.buffer = null },
+    finishEditing: (path) => h.finishEditing(path),
     replaceBuffer: (_path, diskText) => { if (h.replace) h.replace(diskText); else h.buffer = diskText },
     dirtyChanged: () => {},
     report: {
@@ -659,6 +662,28 @@ describe('an editor that cannot take the text on disk', () => {
         expect(await made.owner.reload(P, async () => ({ kind: 'read', content: newer }))).toEqual({ ok: false, reason: 'unavailable' })
         expect(made.owner.baselineDiskOf(P)).toBe(made.start!)
       } finally { made.done() }
+    })
+  }
+})
+
+describe('typing in an open object editor', () => {
+  for (const inOrder of [false, true]) {
+    it('a refused edit ends the route once' + (inOrder ? ', in its place in the queue' : ''), async () => {
+      const { h, owner } = harness()
+      let told = false, acted = 0
+      h.finishEditing = () => { const first = !told; told = true; return !first }
+      expect(await owner.withFlushed([P], () => { acted += 1 }, { inOrder })).toEqual({ status: 'refused', path: P })
+      expect(acted).toBe(0)
+      expect((await owner.withFlushed([P], () => { acted += 1 }, { inOrder })).status).toBe('acted')
+      expect(acted).toBe(1)
+    })
+
+    it('a route nobody asked for leaves it alone' + (inOrder ? ', in its place in the queue' : ''), async () => {
+      const { h, owner } = harness()
+      let asked = 0
+      h.finishEditing = () => { asked += 1; return true }
+      expect((await owner.withFlushed([P], () => undefined, { inOrder, leaveEditing: true })).status).toBe('acted')
+      expect(asked).toBe(0)
     })
   }
 })

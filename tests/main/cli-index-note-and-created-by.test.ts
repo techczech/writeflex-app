@@ -7,7 +7,7 @@
  * (`openAsApp`), and for the history the app's own listing and restore code over a real Workspace.
  */
 import { test, expect, beforeAll, afterAll, beforeEach, afterEach } from 'bun:test'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -128,6 +128,23 @@ for (const route of ['direct', 'request'] as const) {
     expect(await fx.appUndoNames()).toEqual([])
   }, 60_000)
 }
+
+test('move-folder renames an Index Note whose capitals differ from its folder\'s, where the disk ignores case, and undo restores it', async () => {
+  await fx.write('Papers/_papers_INDEX.md', INDEX)
+  await fx.write('reading.md', 'See [[_papers_INDEX]].\n')
+  const ignoresCase = existsSync(join(fx.root, 'Papers/_Papers_INDEX.md'))
+  const before = await content(fx)
+  const result = ok(await fx.cli(['move-folder', 'Papers', 'essays']))
+  const after = (await content(fx)) as unknown
+  if (ignoresCase) {
+    expect(result.indexNote).toEqual({ from: 'Papers/_papers_INDEX.md', to: 'essays/_essays_INDEX.md' })
+    expect(await readdir(join(fx.root, 'essays'))).toEqual(['_essays_INDEX.md'])
+    expect(await fx.read('reading.md')).toBe('See [[_essays_INDEX]].\n')
+  } else expect(result).not.toHaveProperty('indexNote')
+  expect(after).not.toEqual(before)
+  ok(await fx.cli(['undo']))
+  expect(await content(fx)).toEqual(before)
+}, 60_000)
 
 test('a folder with no Index Note, and a folder moved without a change of name, move as before; the old notice is gone', async () => {
   const plain = ok(await fx.cli(['move-folder', 'talks', 'events']))

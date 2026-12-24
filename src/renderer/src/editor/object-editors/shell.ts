@@ -72,7 +72,7 @@ export function mountShell(options: {
   const hint = document.createElement('span'); hint.className = 'grow'; hint.textContent = options.foot
   const done = document.createElement('button'); done.type = 'button'; done.className = 'oe-done'; done.innerHTML = '✓ Done <kbd>⌘↵</kbd>'
   const controller = new AbortController(); let committed = false
-  const commit = (): void => {
+  const commit = (leaving = false): void => {
     if (committed) return
     committed = true
     let source = active.serialise()
@@ -89,13 +89,14 @@ export function mountShell(options: {
       // Hand-typed text (the Markup tab) is repaired into valid markup; text that is not the object
       // at all stays in the editor with a note instead of being written and then lost.
       const fixed = options.normaliseSource(source)
-      if (fixed === null) {
+      // Leaving, there is no editor left to keep it in: the text goes into the document as it was typed.
+      if (fixed === null && !leaving) {
         committed = false
         note.textContent = options.notParsedNote ?? 'This text cannot be saved as this kind of object. Your text is kept; fix it here.'
         note.hidden = false
         return
       }
-      source = fixed
+      source = fixed ?? source
     }
     if (!options.api.commit(source)) {
       committed = false
@@ -106,12 +107,26 @@ export function mountShell(options: {
     }
     controller.abort(); active.destroy?.()
   }
-  // Widget teardown (live-preview toggle, buffer swap) must serialise too — the fail-closed range
-  // guard in the api.commit path makes a stale cross-file teardown a safe no-op (C7.2 review find).
-  ;(shell as HTMLElement & { __wfCommit?: () => void }).__wfCommit = () => {
-    if (!committed) commit()
+  // Widget teardown (live-preview toggle) and a switch of document must serialise too. False: the edit was
+  // refused by the guard in the api.commit path (C7.2 review find).
+  ;(shell as HTMLElement & { __wfCommit?: () => boolean }).__wfCommit = () => {
+    if (!committed) commit(true)
+    if (!committed) refused = active.serialise()
+    return committed
   }
-  done.addEventListener('click', commit); foot.append(hint, done); shell.append(head, surfaces, foot)
+  // The text the writer has been told was refused is not tried, or told of, again until it changes.
+  let refused: string | null = null
+  Object.assign(shell, {
+    __wfRefused: () => active.serialise() === refused,
+    __wfTyped: () => !committed && active.serialise() !== pristine,
+    __wfDiscard: () => {
+      if (committed) return
+      committed = true
+      controller.abort(); active.destroy?.()
+      options.api.close()
+    },
+  })
+  done.addEventListener('click', () => commit()); foot.append(hint, done); shell.append(head, surfaces, foot)
   shell.addEventListener('keydown', (event) => {
     event.stopPropagation()
     if (isCheatSheetShortcut(event)) {
@@ -125,7 +140,7 @@ export function mountShell(options: {
   })
   for (const type of ['keyup', 'keypress', 'beforeinput', 'input', 'mousedown', 'click', 'dblclick'] as const) shell.addEventListener(type, (event) => event.stopPropagation())
   document.addEventListener('mousedown', (event) => { if (!shell.contains(event.target as Node)) commit() }, { capture: true, signal: controller.signal })
-  window.addEventListener('blur', commit, { signal: controller.signal })
+  window.addEventListener('blur', () => commit(), { signal: controller.signal })
   queueMicrotask(() => active.focus())
   // AFTER mounting, so it is what the editor actually parsed the source into — not the source.
   pristine = active.serialise()

@@ -171,6 +171,9 @@ const openBlockField = StateField.define<OpenBlock>({
   },
 })
 
+/** Which document a state belongs to: made with the state, kept through every change of it. */
+const documentKey = StateField.define<symbol>({ create: () => Symbol('document'), update: (value) => value })
+
 function localAssetUrl(base: string, path: string): string {
   if (/^https?:\/\//i.test(path)) return path
   return `${base.replace(/\/$/, '')}/${path.split('/').map(encodeURIComponent).join('/')}`
@@ -243,9 +246,13 @@ class ObjectEditorWidget extends WidgetType {
   constructor(readonly block: LivePreviewBlock) { super() }
   eq(other: WidgetType): boolean { return other instanceof ObjectEditorWidget && other.block.kind === this.block.kind && other.block.from === this.block.from && other.block.to === this.block.to && other.block.source === this.block.source }
   toDOM(view: EditorView): HTMLElement {
+    const owner = view.state.field(documentKey)
+    const onEditNotSaved = view.state.facet(livePreviewConfig).onEditNotSaved
     const commit = (inner: string): boolean => {
       const replacement = objectEditorReplacement(this.block, inner)
-      const refusal = objectEditorCommitRefusal(this.block, view.state.doc.toString(), replacement)
+      const refusal = view.state.field(documentKey, false) !== owner
+        ? 'another document or version is on screen'
+        : objectEditorCommitRefusal(this.block, view.state.doc.toString(), replacement)
       if (refusal) {
         const message = `[error] ObjectEditor commit refused: ${refusal}`
         console.error(message)
@@ -286,6 +293,7 @@ class ObjectEditorWidget extends WidgetType {
      * an editor the writer never typed in must cost the undo stack nothing.
      */
     const close = (): void => {
+      if (view.state.field(documentKey, false) !== owner) return
       view.dispatch({ selection: { anchor: this.block.from }, effects: setOpenLivePreviewBlock.of(null), scrollIntoView: true })
       view.focus()
     }
@@ -293,19 +301,46 @@ class ObjectEditorWidget extends WidgetType {
     // box without its margin, and a margin here desynchronises its height map (keys move by screen position).
     const slot = document.createElement('div')
     slot.className = 'oe-slot'
-    slot.append(mountObjectEditor(this.block, { commit, close }, { workspace: metadataWorkspace(view.dom), path: view.state.facet(livePreviewConfig).documentPath() }) ?? new DoneWidget(this.block).toDOM(view))
+    const shell: UnfinishedEdit = mountObjectEditor(this.block, { commit, close }, { workspace: metadataWorkspace(view.dom), path: view.state.facet(livePreviewConfig).documentPath() }) ?? new DoneWidget(this.block).toDOM(view)
+    shell.__wfNotSaved = (staying) => onEditNotSaved?.(staying ? UNFINISHED_EDIT_KEPT : `The unfinished ${this.block.kind === 'frontmatter' ? 'metadata' : this.block.kind} edit was not saved: its document changed or was no longer on screen.`)
+    slot.append(shell)
     return slot
   }
   // The EDITING widget owns its events entirely — with false, CM processed clicks inside the
   // editor and yanked focus back to the document (C4.1 review find: cell/node clicks dead).
   ignoreEvent(): boolean { return true }
   destroy(dom: HTMLElement): void {
-    // Teardown without an explicit Done (live-preview toggle, view swap) still commits; the
-    // fail-closed range guard turns stale cross-file commits into safe no-ops (C7.2 review find).
+    // Teardown without an explicit Done (live-preview toggle) still commits. An edit that can no longer
+    // go into its own document (C7.2 review find) is refused, and the writer is told.
     // DEFERRED: destroy runs inside CM's update cycle, where dispatch is forbidden.
-    const commit = ((dom.firstElementChild ?? dom) as HTMLElement & { __wfCommit?: () => void }).__wfCommit
-    if (commit) queueMicrotask(commit)
+    const shell = (dom.firstElementChild ?? dom) as UnfinishedEdit
+    if (shell.__wfCommit && !shell.__wfRefused?.()) queueMicrotask(() => { if (!shell.__wfCommit!()) shell.__wfNotSaved?.() })
   }
+}
+
+type UnfinishedEdit = HTMLElement & { __wfCommit?: () => boolean; __wfTyped?: () => boolean; __wfRefused?: () => boolean; __wfDiscard?: () => void; __wfNotSaved?: (staying?: boolean) => void }
+
+export const UNFINISHED_EDIT_KEPT = 'The open edit could not be saved: it is empty, or the text under it changed. It is still open. Do the same again to go on without it.'
+
+
+const openEdit = (view: EditorView): UnfinishedEdit | null => view.dom.querySelector<UnfinishedEdit>('.oe-slot > .oe')
+/** Something is typed in an object editor and is not in the text yet. */
+export const typedInOpenBlock = (view: EditorView): boolean => openEdit(view)?.__wfTyped?.() === true
+/** The open object editor closes and what was typed in it is given up (the person's own Reload). */
+export const discardOpenBlockEdit = (view: EditorView): void => openEdit(view)?.__wfDiscard?.()
+
+/** The person acts on the document (saves, closes, leaves it): an edit still open in its editor joins the text
+ *  now, while the text is there to take it. `staying`: the document may stay on screen, so an editor nothing was
+ *  typed in stays open, and text already refused once is not tried again. False: the edit was refused just now,
+ *  and the person told. The keyboard stays with whatever outside the editor has it. */
+export function finishOpenBlockEdit(view: EditorView, staying = false): boolean {
+  const shell = openEdit(view)
+  if (!shell?.__wfCommit || (staying && (!shell.__wfTyped?.() || shell.__wfRefused?.()))) return true
+  const focused = document.activeElement
+  const joined = shell.__wfCommit()
+  if (!joined) shell.__wfNotSaved?.(staying)
+  if (focused instanceof HTMLElement && focused !== document.body && focused.isConnected && !view.dom.contains(focused)) focused.focus({ preventScroll: true })
+  return joined
 }
 
 export function objectEditorCommitRefusal(block: LivePreviewBlock, currentDoc: string, replacement: string): string | null {
@@ -440,7 +475,7 @@ const previewField = StateField.define<PreviewState>({
   ],
 })
 
-type PreviewConfig = { onPendingMetadataEdit?: () => void; assetBaseUrl: () => string; pendingRanges: () => TextRange[]; documentPath: () => string | null }
+type PreviewConfig = { onPendingMetadataEdit?: () => void; onEditNotSaved?: (message: string) => void; assetBaseUrl: () => string; pendingRanges: () => TextRange[]; documentPath: () => string | null }
 const livePreviewConfig = Facet.define<PreviewConfig, PreviewConfig>({
   combine: (values) => values[0] ?? { assetBaseUrl: () => '', pendingRanges: () => [], documentPath: () => null },
 })
@@ -509,7 +544,7 @@ function jump(view: EditorView, kind: 'block' | 'heading', direction: 1 | -1): b
 
 /** `objects` marks the backtick trigger: it opens the object list itself, not the place's actions. */
 export type LivePreviewCommand = { x: number; y: number; block: LivePreviewBlock | null; objects?: true }
-export function livePreview(opts: { assetBaseUrl: () => string; documentPath?: () => string | null; pendingRanges?: () => TextRange[]; overlayOpen?: () => boolean; onCommandK?: (command: LivePreviewCommand) => void; onPendingMetadataEdit?: () => void }): Extension {
+export function livePreview(opts: { assetBaseUrl: () => string; documentPath?: () => string | null; pendingRanges?: () => TextRange[]; overlayOpen?: () => boolean; onCommandK?: (command: LivePreviewCommand) => void; onPendingMetadataEdit?: () => void; onEditNotSaved?: (message: string) => void }): Extension {
   // Typing the third backtick of ``` on an otherwise-empty line summons the INSERT MENU instead of
   // planting an unbalanced fence — a hand-typed ``` swallowed everything below it into one broken
   // code block (walk find 2026-07-12). The two typed backticks are removed; the menu's own insert
@@ -547,7 +582,8 @@ export function livePreview(opts: { assetBaseUrl: () => string; documentPath?: (
   return [
     typeEscape,
     fenceTrigger,
-    openBlockField, livePreviewConfig.of({ assetBaseUrl: opts.assetBaseUrl, pendingRanges: opts.pendingRanges ?? (() => []), documentPath: opts.documentPath ?? (() => null), onPendingMetadataEdit: opts.onPendingMetadataEdit }),
+    openBlockField, livePreviewConfig.of({ assetBaseUrl: opts.assetBaseUrl, pendingRanges: opts.pendingRanges ?? (() => []), documentPath: opts.documentPath ?? (() => null), onPendingMetadataEdit: opts.onPendingMetadataEdit, onEditNotSaved: opts.onEditNotSaved }),
+    documentKey,
     metadataProposalsField,
     previewField,
     previewEventHandlers(opts.onPendingMetadataEdit),

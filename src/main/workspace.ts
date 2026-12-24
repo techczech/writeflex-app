@@ -1,4 +1,4 @@
-import { activateFolioDeclaration, invalidateFolioDeclarations, guardFolioWrite, finishFolioWrite, guardFolioFolderMove, finishFolioMove, guardFolioRemoval, carriesSetAsideIndex, EditorFolioAuthority, type FolioWriteOptions } from './folio-declaration'
+import { activateFolioDeclaration, declarationPathKey, invalidateFolioDeclarations, guardFolioWrite, finishFolioWrite, guardFolioFolderMove, finishFolioMove, guardFolioRemoval, carriesSetAsideIndex, EditorFolioAuthority, type FolioWriteOptions } from './folio-declaration'
 import { readStoreFile, writeStoreFile } from './checked-store-write'
 import { beforeFirstChange, settleBeforeSave, VersionHistoryNotRead, withMoveReady, withVersionMove } from './version-moves'
 import { sameFile, storeFolder } from './checked-store-append'
@@ -9,7 +9,7 @@ import { prepareBackupLineage } from './backup-guard'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { join, relative, resolve, sep, dirname, basename, extname, isAbsolute, posix } from 'node:path'
 import { lstat, mkdir, open, readdir, readFile, realpath, rename, stat } from 'node:fs/promises'
-import { constants as fsConstants, copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmdirSync, unlinkSync } from 'node:fs'
+import { constants as fsConstants, copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, unlinkSync } from 'node:fs'
 import { parseFrontmatter } from './frontmatter'
 import { OwnWriteTracker, fileIdentityOf, type FileIdentity, type OwnWriteExpectation } from './workspace-watcher'
 import { isOnlineOnly } from './index-read-slots'
@@ -311,6 +311,14 @@ function removeEmptyFolders(from: string, made: string): void {
     try { rmdirSync(folder) } catch { return }
     if (folder === made) return
   }
+}
+
+/** Rename the file at `from` to `to` unless something is there (NameTaken, nothing moved): looked at in the tick of the
+ *  rename. The instant between the two calls is accepted: a hard link would close it, but a synced folder could take
+ *  the link and the removal for a delete and a new file, and the note would lose its history there. */
+function moveToFreeName(from: string, to: string): void {
+  if (nameIsTaken(to)) throw new NameTaken(to)
+  renameSync(from, to)
 }
 
 /** Whether anything is at `absolute` (a file, a folder, a link, even a dangling one), without reading it. */
@@ -1652,8 +1660,9 @@ export class Workspace {
    *  the rename is the guarded move (guarded-document-move.ts), which states the window that remains.
    *  With `renameIndexNote` the folder's Index Note, named after the folder (folio.ts `indexNotePath`), is renamed
    *  with it, as the command line's folder move does: judged before anything moves, and refused when the folder
-   *  already holds a file of the new name. The answer then says where it went (`indexNote`). */
-  async renameFolder(path: string, newName: string, options: Pick<SaveFileOptions, 'documentOnly'> & { renameIndexNote?: boolean } = {}): Promise<{ path: string; indexNote?: { from: string; to: string } }> {
+   *  already holds a file of the new name. The answer then says where it went (`indexNote`), or, when a file took the new
+   *  name once the folder had moved, why it kept its old one (`indexNoteKept`): the folder's rename stands. */
+  async renameFolder(path: string, newName: string, options: Pick<SaveFileOptions, 'documentOnly'> & { renameIndexNote?: boolean } = {}): Promise<{ path: string; indexNote?: { from: string; to: string }; indexNoteKept?: string }> {
     this.assertWritable()
     // Waited for outside the turn, so that no save waits behind history that is still being downloaded, and before any
     // check. The folder and its Index Note then move on one view of the history: a record that arrives between the
@@ -1667,26 +1676,41 @@ export class Workspace {
       if (!cleaned) throw new Error('Folder name cannot be empty.')
       // Destination re-validated through absolute() — same guard as the source (Codex finding #4).
       const target = this.absolute(this.relative(join(dirname(absolute), cleaned)))
-      if (target !== absolute && existsSync(target)) throw new Error(`A folder named “${cleaned}” already exists here.`)
+      const refuseTaken = (): void => {
+        if (target !== absolute && existsSync(target)) throw new Error(`A folder named “${cleaned}” already exists here.`)
+      }
+      refuseTaken()
       if (options.documentOnly) {
         if (target !== absolute) await this.#moveDocument(this.relative(absolute), this.relative(target), 'folder')
         return { path: this.relative(target) }
       }
       const from = this.relative(absolute)
       const to = this.relative(target)
-      const indexNote = options.renameIndexNote ? this.#indexNoteRename(from, to) : null
-      await guardFolioFolderMove(this, from, to, indexNote !== null)
+      const judged = options.renameIndexNote ? this.#indexNoteRename(from, to) : null
+      await guardFolioFolderMove(this, from, to, judged !== null)
+      // Judged again in the tick of the move: something may have taken either new name while the Folio was read.
+      refuseTaken()
+      const indexNote = judged && this.#indexNoteRename(from, to)
       this.#recordMove(absolute, target, false)
       await this.#forgettingOnFailure([from], () => withVersionMove(this.root, from, to, () => rename(absolute, target)))
+      let indexNoteKept: string | undefined
       if (indexNote) {
         // The folder has moved; its Index Note now takes the folder's new name inside it, with its history.
         const carried = this.absolute(indexNote.from)
         const renamed = this.absolute(indexNote.to)
         this.#recordMove(carried, renamed, carried.toLowerCase() === renamed.toLowerCase())
-        await this.#forgettingOnFailure([indexNote.from], () => withVersionMove(this.root, indexNote.from, indexNote.to, () => rename(carried, renamed)))
+        try {
+          await this.#forgettingOnFailure([indexNote.from], () => withVersionMove(this.root, indexNote.from, indexNote.to, async () => moveToFreeName(carried, renamed)))
+        } catch (error) {
+          // The folder's rename stands, and everything follows the folder; the note goes with it under its old name.
+          indexNoteKept = `its Index Note kept its old name, ${basename(carried)}, because ${error instanceof NameTaken
+            ? `a file named ${basename(renamed)} appeared in the folder. Move that file, then rename the note yourself`
+            : `it could not be renamed (${error instanceof Error ? error.message : String(error)}). Rename it yourself`}`
+        }
       }
       await finishFolioMove(this, from, to)
-      return indexNote ? { path: to, indexNote } : { path: to }
+      if (indexNote && !indexNoteKept) await finishFolioMove(this, indexNote.from, indexNote.to)
+      return { path: to, ...(indexNoteKept ? { indexNoteKept } : indexNote && { indexNote }) }
     })
   }
 
@@ -1701,6 +1725,11 @@ export class Workspace {
     let sourceStat
     try { sourceStat = lstatSync(source) } catch { return null }
     if (!sourceStat.isFile()) return null
+    // A case-insensitive disk finds `_papers_INDEX.md` for a folder `Papers`. Everything that follows the move (the open
+    // tab, its history, its records) knows the note by the name the folder lists, so that name is the one answered.
+    const names = readdirSync(dirname(source))
+    const heldName = names.includes(oldName) ? oldName
+      : names.find((name) => declarationPathKey(name) === declarationPathKey(oldName)) ?? oldName
     const inTheWay = this.absolute(posix.join(from, newName))
     let other
     try { other = lstatSync(inTheWay) } catch { other = null }
@@ -1708,7 +1737,7 @@ export class Workspace {
     if (other && !(other.ino === sourceStat.ino && other.dev === sourceStat.dev)) {
       throw new Error(`The folder was not renamed: its Index Note ${oldName} would be renamed to ${newName} with it, and the folder already holds a file of that name. Nothing was changed. Rename or move that file first.`)
     }
-    return { from: posix.join(to, oldName), to: posix.join(to, newName) }
+    return { from: posix.join(to, heldName), to: posix.join(to, newName) }
   }
 
   /** Absolute destination a rename would write to (bare names stay in the source file's folder). */
@@ -1766,25 +1795,16 @@ export class Workspace {
       const sameFile = sourceInfo.dev === targetInfo.dev && sourceInfo.ino === targetInfo.ino && sameCanonicalPath
       if (!sameFile) throw new Error(`File already exists: ${this.relative(target)}`)
       if (absolute === target) return this.readFile(path)
-      const extension = extname(absolute) || '.md'
-      const stem = absolute.slice(0, absolute.length - extension.length)
-      const intermediate = `${stem}.${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}.rename-tmp${extension}`
-      // The same file under another letter case: both spellings name it after the move.
+      // The same file under another letter case: both spellings name it after the move. One step, as the guarded move
+      // does it: the name is never free, so no other file can take it and be replaced.
       this.#recordMove(absolute, target, true)
-      await withVersionMove(this.root, this.relative(absolute), this.relative(target), async () => {
-        await rename(absolute, intermediate)
-        try {
-          await rename(intermediate, target)
-        } catch (error) {
-          await rename(intermediate, absolute)
-          throw error
-        }
-      })
+      await withVersionMove(this.root, this.relative(absolute), this.relative(target), () => rename(absolute, target))
       await finishFolioMove(this, path, this.relative(target))
       return this.readFile(this.relative(target))
     }
     this.#recordMove(absolute, target, false)
-    await this.#forgettingOnFailure([this.relative(absolute)], () => withVersionMove(this.root, this.relative(absolute), this.relative(target), () => rename(absolute, target)))
+    await this.#forgettingOnFailure([this.relative(absolute)], () => withVersionMove(this.root, this.relative(absolute), this.relative(target), async () => moveToFreeName(absolute, target)))
+      .catch((error: unknown) => { throw error instanceof NameTaken ? new Error(`File already exists: ${this.relative(target)}`) : error })
     await finishFolioMove(this, this.relative(absolute), this.relative(target))
     return this.readFile(this.relative(target))
   }

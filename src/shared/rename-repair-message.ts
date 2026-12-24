@@ -49,8 +49,8 @@ export function formatRenameRepairMessage(success: string, repair: RenameRepairD
 }
 
 /** Folder repair reports independent per-file refusals through the same display as file moves. */
-export function formatFolderRenameRepairMessage(success: string, repair?: { writtenPaths: string[]; unrepairedReferences: string[] }): string {
-  return formatRenameRepairMessage(success, {
+export function formatFolderRenameRepairMessage(success: string, repair?: { writtenPaths: string[]; unrepairedReferences: string[]; indexNoteKept?: string }): string {
+  return formatRenameRepairMessage(repair?.indexNoteKept ? `${success}, but ${repair.indexNoteKept}` : success, {
     writtenPaths: repair?.writtenPaths ?? [],
     issues: (repair?.unrepairedReferences ?? []).map(text => ({ kind: 'reference', text })),
   })

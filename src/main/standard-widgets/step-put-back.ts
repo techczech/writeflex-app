@@ -62,6 +62,20 @@ export function stepChanges(log: readonly OperationWrite[]): Array<StepChange & 
   return [...byPath.values()].filter((change) => change.unknown || !(change.before === null && change.after === null) && !(change.after !== null && 'text' in change.after && change.after.text === change.before))
 }
 
+/** The step's changes, each copy of a moved document guarded: in the tick of its removal the original must be back as
+ *  it was (or, when the step never removed it, still be a file), else the copy is the only one left. */
+export function guardCopies<T extends StepChange>(realRoot: string, changes: readonly T[], moves: ReadonlyArray<{ from: string; to: string }>): T[] {
+  return changes.map((change) => {
+    const move = change.before === null ? moves.find((entry) => entry.to === change.path) : undefined
+    if (!move) return change
+    const before = changes.find((entry) => entry.path === move.from)?.before
+    return { ...change, guard: () => {
+      const stands = walkNoFollowSync(realRoot, move.from).kind === 'file' && (typeof before !== 'string' || bytesAt(realRoot, move.from)?.equals(Buffer.from(before, 'utf8')))
+      return stands ? null : `its original ${move.from} is missing or changed`
+    } }
+  })
+}
+
 /** The order a step is put back in: rewritten and removed files (newest first), then the files it made (newest first). */
 export function putBackOrder<T extends StepChange>(changes: readonly T[]): T[] {
   const newestFirst = [...changes].reverse()

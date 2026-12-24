@@ -32,7 +32,7 @@ test('automatic sends omit changed large/LFS files, preserve staged bytes and su
   expect(f.git(f.a,'ls-files','-s','--',...large.paths)).toBe(index)
   expect(await readFile(join(f.a,'inspection.lfs'),'utf8')).toBe('Unstaged LFS version.\n')
   expect((await f.engineA().status(f.av)).held?.map(d=>d.path).sort()).toEqual([...large.paths,'new.lfs'].sort())
-  const tip=f.git(f.a,'rev-parse','HEAD'); await f.A.send(f.av); expect(f.git(f.a,'rev-parse','HEAD')).toBe(tip)
+  const tip=f.git(f.a,'rev-parse','HEAD'); expect((await f.A.send(f.av)).reason).toBeUndefined(); expect(f.git(f.a,'rev-parse','HEAD')).toBe(tip)
   expect(await large.calls()).toEqual([])
  } finally {await f.close()}
 },240000)

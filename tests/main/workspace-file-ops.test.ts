@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { pastedImagePath } from '../../src/main/workspace'
-import { mkdtempSync, writeFileSync, mkdirSync, readdirSync, existsSync } from 'node:fs'
+import { mkdtempSync, writeFileSync, mkdirSync, readdirSync, readFileSync, existsSync } from 'node:fs'
 import { link, mkdtemp, readFile, rename, rm, symlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -180,7 +180,7 @@ describe('renameFile collision policy (unchanged, now user-facing)', () => {
     expect(await readFile(join(root, 'hard-link.md'), 'utf8')).toBe('# Note\n\nBody.\n')
   })
 
-  test('the first case-only move uses a listable Markdown intermediate', async () => {
+  test('a crash during a case-only rename leaves the document under its new name, and no intermediate file', async () => {
     const root = makeRoot()
     const ws = new Workspace(root)
     const probe = Bun.spawn([process.execPath, '-e', String.raw`
@@ -204,9 +204,8 @@ describe('renameFile collision policy (unchanged, now user-facing)', () => {
     `], { cwd: new URL('../..', import.meta.url).pathname, env: { ...process.env, WF_CRASH_ROOT: root }, stdout: 'pipe', stderr: 'pipe' })
     const [exitCode, stderr] = await Promise.all([probe.exited, new Response(probe.stderr).text()])
     if (exitCode !== 23) throw new Error(`Crash probe exited ${exitCode}: ${stderr}`)
-    const survivors = readdirSync(root).filter((name) => name.includes('rename-tmp'))
-    expect(survivors).toHaveLength(1)
-    expect(survivors[0]).toMatch(/\.md$/i)
-    expect((await ws.listFiles()).map((file) => file.name)).toContain(survivors[0])
+    expect(readdirSync(root).filter((name) => /\.md$/i.test(name))).toEqual(['NOTE.md'])
+    expect(readFileSync(join(root, 'NOTE.md'), 'utf8')).toBe('# Note\n\nBody.\n')
+    expect((await ws.listFiles()).map((file) => file.path).sort()).toEqual(['NOTE.md', 'chapters/one.md'])
   })
 })

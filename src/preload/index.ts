@@ -1006,7 +1006,8 @@ export type WriteFlexApi = {
   listChanges: (scope?: ChangeScope) => Promise<Change[]>
   addChange: (input: NewChange) => Promise<Change>
   updateWriterChange: (id: string, input: NewChange) => Promise<Change>
-  setChangeStatus: (id: string, status: ChangeStatus) => Promise<Change>
+  /** `document`: the document the change belongs to now, for an undo or redo made after a rename; the record follows it. */
+  setChangeStatus: (id: string, status: ChangeStatus, document?: string) => Promise<Change>
   /** A reply on a reader's note or proposed edit (0.24 ticket 08): kept as plain text on the record and sent to the link it came through. Decides nothing. */
   releaseReaderClaim: (id: string) => Promise<boolean>
   replyToReader: (id: string, text: string) => Promise<Change>
@@ -1019,7 +1020,7 @@ export type WriteFlexApi = {
    *  honestly. Accept may return the rewritten file so the renderer can reconcile a fallback apply. */
   /** `written`: the text main wrote to the change's file in this call, when it wrote one; `file` is the
    *  file read back after, which differs from `written` only when another program wrote it between. */
-  resolveChange: (id: string, action: 'accept' | 'reject', options?: { sweep?: false; batchPath?: string }) => Promise<{ applied: boolean; file?: FileReadResult; written?: string; seq?: number; message?: string; closed?: true; changedOnDisk?: { path: string; diskText: string | null }; scratchPlacement?: ScratchPlacementReceipt }>
+  resolveChange: (id: string, action: 'accept' | 'reject', options?: { sweep?: false; batchPath?: string; document?: string }) => Promise<{ applied: boolean; file?: FileReadResult; written?: string; seq?: number; message?: string; closed?: true; changedOnDisk?: { path: string; diskText: string | null }; scratchPlacement?: ScratchPlacementReceipt }>
   /** How many undecided Changes from outside the ledger holds (in all, per source, per request), the
    *  limits, and what the app's last look at the command line's inbox did. */
   outsideSummary: () => Promise<OutsideSummary>
@@ -1938,7 +1939,7 @@ const api: WriteFlexApi = {
   listChanges: (scope) => ipcRenderer.invoke('changes:list', scope),
   addChange: (input) => ipcRenderer.invoke('changes:add', input),
   updateWriterChange: (id, input) => ipcRenderer.invoke('changes:update-writer', { id, input }),
-  setChangeStatus: (id, status) => ipcRenderer.invoke('changes:set-status', { id, status }),
+  setChangeStatus: (id, status, document) => ipcRenderer.invoke('changes:set-status', { id, status, document }),
   releaseReaderClaim: (id) => ipcRenderer.invoke('changes:release-reader-claim', id),
   replyToReader: (id, text) => ipcRenderer.invoke('changes:reader-reply', { id, text }),
   classifyChange: (id, editClass) => ipcRenderer.invoke('changes:classify', { id, editClass }),

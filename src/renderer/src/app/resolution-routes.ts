@@ -236,7 +236,7 @@ export function replayAcceptRedo(ports: AcceptRedoPorts, effect: Pick<Suggestion
         }
         putBack = restored.written
       }
-      const result = await ports.api.resolveChange(id, 'accept')
+      const result = await ports.api.resolveChange(id, 'accept', { document: path })
       if (!result.applied) {
         if (beforeContent !== undefined) diskUnknown() // the pre-accept text was put back: not what the baseline says
         await askAboutRefusal(ports.changedOnDisk, path, result)

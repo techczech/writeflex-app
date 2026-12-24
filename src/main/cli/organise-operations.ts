@@ -163,7 +163,10 @@ export const ORGANISE_OPERATIONS: Operation[] = [
       const inside = before.filter((path) => path.startsWith(`${from}/`)).sort()
       // The folder's Index Note is named after the folder (folio.ts `indexNotePath`, the app's one
       // rule for it), so it is renamed with it: judged whole before anything is changed.
-      const oldIndex = indexNotePath(ws, from)
+      const indexName = indexNotePath(ws, from)
+      // On a disk that ignores case, a folder Papers can have its Index Note in _papers_INDEX.md: the listed name is used.
+      const oldIndex = inside.includes(indexName) ? indexName
+        : inside.find((path) => path.toLowerCase() === indexName.toLowerCase() && sameFile(ws, path, indexName)) ?? indexName
       const newIndex = indexNotePath(ws, to)
       const renamesIndex = posix.basename(oldIndex) !== posix.basename(newIndex) && inside.includes(oldIndex)
       if (renamesIndex) {

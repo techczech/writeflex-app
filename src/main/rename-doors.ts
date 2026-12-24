@@ -13,6 +13,7 @@ import { assertCollectionMove, collectionMoveFolderPieces } from './collection'
 import { applyFolderRenameRepair, planFolderRenameRepair, type FolderRenameRepairResult } from './folder-rename-repair'
 import { indexNotePath } from './folio'
 import type { PathIdentity } from './guarded-document-move'
+import { joinRepairReceipts } from '../shared/repair-receipt'
 import { applyRenameRepair, failedRenameRepairResult, planRenameRepair, type RenameRepairResult } from './rename-repair'
 import { RenameRepairMarkdownCache } from './rename-repair-markdown'
 import { withMoveReady } from './version-moves'
@@ -236,9 +237,10 @@ export async function renameFolder(deps: RenameDoorDeps, path: string, newName: 
       await follow.scratchpad(moved.indexNote.from, moved.indexNote.to)
       follow.sharing(moved.indexNote.from, moved.indexNote.to)
     }
-    const repair = moved.path === predicted
-      ? await applyFolderRenameRepair(planned, workspace, checkpoint)
+    const repair: FolderRenameRepairResult = moved.path === predicted
+      ? await applyFolderRenameRepair(planned, workspace, checkpoint, moved.indexNote)
       : { writtenPaths: [], unrepairedReferences: [] }
+    if (moved.indexNoteKept) repair.indexNoteKept = moved.indexNoteKept
     if (moved.indexNote) {
       // Links that named the Index Note by its old file name (or by the path the folder repair just gave it) follow it.
       try {
@@ -246,6 +248,7 @@ export async function renameFolder(deps: RenameDoorDeps, path: string, newName: 
           beforeMarkdownWrite: checkpoint,
           beforeManifestWrite: checkpoint,
         })
+        repair.receipts = joinRepairReceipts(repair.receipts, indexRepair.receipts)
         repair.writtenPaths.push(...indexRepair.writtenPaths.filter((written) => !repair.writtenPaths.includes(written)))
       } catch { /* the rename stands; a link left unrepaired is no loss */ }
     }

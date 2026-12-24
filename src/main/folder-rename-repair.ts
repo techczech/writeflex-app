@@ -39,6 +39,8 @@ export type FolderRenameRepairResult = {
   unrepairedReferences: string[]
   /** Exactly what the repair replaced and wrote in each file it wrote (shared/repair-receipt.ts). */
   receipts?: RepairReceipt[]
+  /** Why the folder's Index Note kept its old name (Workspace.renameFolder), for the person to read. */
+  indexNoteKept?: string
 }
 
 function under(folder: string, path: string): boolean {
@@ -134,30 +136,34 @@ export async function planFolderRenameRepair(workspace: Workspace, fromFolder: s
 
 /**
  * Write the planned repairs after the rename. Each write replaces only the text the plan read (`saveFileOverRead`):
- * a note changed since is left as it is and its references reported as unrepaired.
+ * a note changed since is left as it is and its references reported as unrepaired. `indexNote` is the folder's Index
+ * Note's own rename, made after the folder's: the plan knows the note by the name it had in the renamed folder.
  */
 export async function applyFolderRenameRepair(
   plan: FolderRenameRepairPlan,
   workspace: Workspace,
   beforeWrite: (path: string) => Promise<void> = async () => undefined,
+  indexNote?: { from: string; to: string },
 ): Promise<FolderRenameRepairResult> {
+  const placeNow = (path: string): string => path === indexNote?.from ? indexNote.to : path
   const writtenPaths: string[] = []
   const receipts: RepairReceipt[] = []
   const unrepairedReferences = [...plan.unrepairedReferences]
   for (const write of plan.writes) {
+    const path = placeNow(write.path)
     try {
-      await beforeWrite(write.path)
+      await beforeWrite(path)
       // Checked after the last await before the write: a link is never rewritten to a file that moved on since the
       // plan (Sol round 5; the caller also holds the write turn across rename and repair).
-      const gone = write.destinations.find((destination) => !isFileAt(workspace, destination))
+      const gone = write.destinations.find((destination) => !isFileAt(workspace, placeNow(destination)))
       if (gone) throw new Error(`${gone} is no longer there`)
       try {
-        await workspace.saveFileOverRead(write.path, write.content, write.current)
+        await workspace.saveFileOverRead(path, write.content, write.current)
       } catch (error) {
         if (!(error instanceof SavedButNotReadBack)) throw error // written; only the read-back failed
       }
-      writtenPaths.push(write.path)
-      receipts.push(await repairReceipt(write.path, write.current, write.content))
+      writtenPaths.push(path)
+      receipts.push(await repairReceipt(path, write.current, write.content))
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error)
       unrepairedReferences.push(
