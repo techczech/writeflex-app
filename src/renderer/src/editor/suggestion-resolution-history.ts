@@ -1,7 +1,7 @@
 import { Annotation, StateEffect, Transaction, type ChangeSpec, type Extension, type TransactionSpec } from '@codemirror/state'
 import { invertedEffects } from '@codemirror/commands'
 import { EditorView } from '@codemirror/view'
-import { skipWriterReviewTracking } from './writer-review'
+import { documentTextForPersistence, skipWriterReviewTracking } from './writer-review'
 
 export type SuggestionResolutionEffect = {
   id: string
@@ -62,7 +62,11 @@ export function suggestionResolutionHistory(
       for (const transaction of update.transactions) {
         if (transaction.annotation(initialSuggestionResolution)) continue
         const effect = resolutionEffectFromTransaction(transaction)
-        if (effect) void onReplay(effect)
+        if (!effect) continue
+        // The text a redo is made over is the document's own just before it, not the one kept at the accept: an outside
+        // change taken in since then is in it.
+        void onReplay(effect.resolved && effect.beforeContent !== undefined
+          ? { ...effect, beforeContent: documentTextForPersistence(transaction.startState) } : effect)
       }
     }),
   ]

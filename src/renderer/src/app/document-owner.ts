@@ -63,6 +63,12 @@ export type OwnerReports = {
 export type DocumentOwnerPorts = {
   /** The buffer as it is now. `undefined`: no editor at all (unmounted by an error); null: not resident. */
   buffer(path: string): string | null | undefined
+  /** Typing still in an open table, metadata or drawing editor of this document joins its buffer now (and is
+   *  reported through `edited`), so that whatever asks next sees it. Asked only when the person acts. False: the
+   *  typing was refused just now, and the person told; the same text is not refused twice. */
+  finishEditing?(path: string): boolean
+  /** Something is typed in such an editor and is not in the buffer yet. */
+  typedInEditor?(path: string): boolean
   /** The notice standing for the path now, if any (App raises and clears them; the owner reads them). */
   notice(path: string): ExternalDiskNotice | undefined
   registry: Pick<UnsavedRegistry, 'typed' | 'matchesDisk' | 'discard' | 'beginWrite' | 'textOf' | 'busy' | 'settled' | 'diskIsUnknown'>
@@ -126,6 +132,9 @@ export type WithFlushedOptions = {
   detach?: boolean
   /** How many times new typing may send the flush round again before the route gives up. */
   rounds?: number
+  /** Nobody asked for this route (the naming timer, an agent's flush): typing in an open object editor stays
+   *  there, unfinished. */
+  leaveEditing?: boolean
   /** A navigation flush may lose its status line while the save is in flight. The failure still belongs to the document. */
   mayAnnounceSaveFailure?(): boolean
   /** Run once every path is written (the close checkpoint), before the final check. A rejection is a
@@ -427,6 +436,19 @@ export function createDocumentOwner(ports: DocumentOwnerPorts) {
    * last check. A hold the registry has meanwhile is a resolution asked for after this route, waiting
    * behind it: it is not waited for (that would wait for itself).
    */
+  /** `isSaved` and its like ask about the buffer; what is still in an open object editor joins it first. */
+  const editFinisher = (options: WithFlushedOptions) => {
+    let refused: string | undefined
+    return {
+      /** The path whose edit was refused during this route: the route ends there. */
+      refused: () => refused,
+      finish(path: string): boolean {
+        if (!options.leaveEditing && ports.finishEditing?.(path) === false) refused = path
+        return refused === undefined
+      },
+    }
+  }
+
   const withFlushedInOrder = async <T>(paths: readonly string[], fn: (snapshots: Map<string, Snapshot>) => T | Promise<T>, options: WithFlushedOptions): Promise<WithFlushedResult<Awaited<T>>> => {
     let release!: () => void
     const gate = new Promise<void>((resolve) => { release = resolve })
@@ -436,10 +458,13 @@ export function createDocumentOwner(ports: DocumentOwnerPorts) {
     try {
       await Promise.all(reached)
       const rounds = options.rounds ?? 3
-      const firstUnsaved = (): string | undefined => paths.find((path) => !savedApartFromRegistryBusy(path))
+      const edits = editFinisher(options)
+      const settled = (path: string): boolean => edits.finish(path) && savedApartFromRegistryBusy(path)
+      const firstUnsaved = (): string | undefined => paths.find((path) => !settled(path))
       for (let round = 0; round < rounds; round += 1) {
         for (const path of paths) {
-          while (!savedApartFromRegistryBusy(path)) {
+          while (!settled(path)) {
+            if (edits.refused() !== undefined) return { status: 'refused', path }
             if (!(await writeNow(path, undefined, undefined, options.mayAnnounceSaveFailure))) return { status: 'refused', path }
             if (!savedApartFromRegistryBusy(path)) break // typed during the save: another round (bounded)
           }
@@ -454,7 +479,7 @@ export function createDocumentOwner(ports: DocumentOwnerPorts) {
         if (firstUnsaved() !== undefined) continue
         return await runHolding(paths, fn, options)
       }
-      return { status: 'still-unsaved', path: firstUnsaved() ?? paths[0] ?? '' }
+      return { status: edits.refused() === undefined ? 'still-unsaved' : 'refused', path: edits.refused() ?? firstUnsaved() ?? paths[0] ?? '' }
     } finally {
       release()
     }
@@ -552,13 +577,15 @@ export function createDocumentOwner(ports: DocumentOwnerPorts) {
       const holdOnly = (path: string): boolean => options.holdOnly?.(path) ?? false
       // Ready to be held: nothing queued or in flight for it (2b review P1: a held path too, so an earlier
       // save of it never runs beside the action), and saved unless it is held unwritten.
-      const ready = (path: string): boolean => idleNow(path) && (holdOnly(path) || isSaved(path))
+      const edits = editFinisher(options)
+      const ready = (path: string): boolean => edits.finish(path) && idleNow(path) && (holdOnly(path) || isSaved(path))
       let list = members()
       const firstUnready = (): string | undefined => list.find((path) => !ready(path))
       for (let round = 0; round < rounds; round += 1) {
         list = members()
         for (const path of list) {
           while (!ready(path)) {
+            if (edits.refused() !== undefined) return { status: 'refused', path: edits.refused()! }
             await idle(path)
             if (holdOnly(path) || isSaved(path)) break
             if (!(await enqueue(path, () => writeNow(path, undefined, undefined, options.mayAnnounceSaveFailure)))) return { status: 'refused', path }
@@ -646,7 +673,7 @@ export function createDocumentOwner(ports: DocumentOwnerPorts) {
           release()
         }
       }
-      return { status: 'still-unsaved', path: firstUnready() ?? list[0] ?? '' }
+      return { status: edits.refused() === undefined ? 'still-unsaved' : 'refused', path: edits.refused() ?? firstUnready() ?? list[0] ?? '' }
     },
     /**
      * Hold the paths' queues while `run` goes (a Folio running-order write): saves asked for meanwhile
@@ -681,7 +708,7 @@ export function createDocumentOwner(ports: DocumentOwnerPorts) {
      * Write until every path is saved (the routes that need only the file on disk to be what is on screen:
      * opening the Board or the Plan, a folder's Collection, an export). `withFlushed` with no action.
      */
-    async flush(paths: readonly string[], options: Pick<WithFlushedOptions, 'rounds' | 'mayAnnounceSaveFailure'> = {}): Promise<{ status: 'saved' } | FlushOutcome> {
+    async flush(paths: readonly string[], options: Pick<WithFlushedOptions, 'rounds' | 'mayAnnounceSaveFailure' | 'leaveEditing'> = {}): Promise<{ status: 'saved' } | FlushOutcome> {
       const outcome = await owner.withFlushed(paths, () => undefined, options)
       return outcome.status === 'acted' ? { status: 'saved' } : outcome
     },
@@ -896,7 +923,7 @@ export function createDocumentOwner(ports: DocumentOwnerPorts) {
         return 'kept'
       }
       const action = externalContentReconcileAction({ buffer, baseline: previousEditor, baselineDisk: previousDisk, disk, diskUnknown: rec.diskUnknown || ports.registry.diskIsUnknown(path) })
-      if (action === 'conflict' || (action === 'replace' && !(owner.unchangedSinceSave(path) && takeIntoBuffer(path, disk)))) {
+      if (action === 'conflict' || (action === 'replace' && (ports.typedInEditor?.(path) || !(owner.unchangedSinceSave(path) && takeIntoBuffer(path, disk))))) {
         // Still based on the old version (main compares against it).
         ports.registry.typed(path, ports.buffer(path) ?? buffer)
         setDot(path, true)
@@ -950,6 +977,11 @@ export function createDocumentOwner(ports: DocumentOwnerPorts) {
         if (!isCurrent() || result.kind === 'stale') return { kind: 'skipped' }
         const buffer = ports.buffer(path)
         if (buffer == null) return { kind: 'skipped' } // activation seeds a tab not yet live
+        // Typing in an open object editor is unsaved writing: the editor stays as it is, and the person is asked.
+        if ((result.kind !== 'read' || result.content !== baselines.diskText(path)) && ports.typedInEditor?.(path)) {
+          ports.registry.typed(path, buffer)
+          setDot(path, true)
+        }
         if (result.kind !== 'read') return failedOutsideRead(path, result.kind)
         const disk = result.content
         const action = externalContentReconcileAction({

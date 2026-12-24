@@ -102,7 +102,8 @@ export type Suggestion = { id: string; capabilityName: string; input: unknown; p
 export type ScriptedStep = { cap: string; input: unknown }
 export type ScriptedTurn = Parameters<typeof scriptedSessionFactory>[0][number]
 /** `sweep: false`: after an accept, the other outside changes of the document that no longer place are left waiting, not closed (Accept all from one source). */
-export type ResolveOptions = { sweep?: boolean; batchPath?: string }
+/** `document`: the document the change belongs to now (a redo made after a rename); its record follows first. */
+export type ResolveOptions = { sweep?: boolean; batchPath?: string; document?: string }
 /** `receipt`: an accept that wrote the change's file says what THIS call wrote there (its own write's
  *  receipt, never one looked up afterwards); absent when the accept wrote nothing to it.
  *  `closed`: the Change could not be applied and has been closed with `message` as its recorded reason
@@ -1301,7 +1302,7 @@ export class WorkspaceAgent {
   }
 
   private async resolveChangeWriting(changeId: string, action: 'accept' | 'reject', options: ResolveOptions): Promise<ResolveChangeResult> {
-    const result = await this.resolveChangeOnce(changeId, action, options.batchPath)
+    const result = await this.resolveChangeOnce(changeId, action, options.batchPath, options.document)
     if (action === 'accept' && result.applied && options.sweep !== false) await this.closeOutsideChangesNoLongerPlaceable(changeId)
     return result
   }
@@ -1348,11 +1349,12 @@ export class WorkspaceAgent {
    * has recorded `accepted`, finds it, and writes nothing. The scrap store's queue is taken first
    * (`queueThenTurn`, the one order): accepting may run a capability that asks for it.
    */
-  private resolveChangeOnce(changeId: string, action: 'accept' | 'reject', batchPath?: string): Promise<ResolveChangeResult> {
+  private resolveChangeOnce(changeId: string, action: 'accept' | 'reject', batchPath?: string, document?: string): Promise<ResolveChangeResult> {
     return queueThenTurn(this.scrapQueue, this.workspace, async () => {
       const inBatch = batchPath !== undefined
       let candidate: Change | undefined
       try {
+        if (document !== undefined) await this.changes?.followDocument(changeId, document)
         candidate = await this.changes?.get(changeId, { forDecision: true })
       } catch (error) {
         if (!(error instanceof ReviewJournalUnreadable)) throw error

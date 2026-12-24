@@ -80,7 +80,7 @@ import { ReadingRoom, type ReaderSelection } from '../components/ReadingRoom'
 import type { ReadingRoomCommandState, ReadingRoomMarkAction, ReadingRoomMarkRequest } from '../components/ReadingRoom.types'
 import { READING_HIGHLIGHT_COLOURS } from '../reading-room-marks'
 import { resolveChangeRange } from '../editor/change-marks'
-import { jumpToBlock } from '../editor/live-preview'
+import { jumpToBlock, UNFINISHED_EDIT_KEPT } from '../editor/live-preview'
 import { noteDocumentInteraction, noteFileOpened, OUTLINE_SWITCH_IDLE, folioSidebarLayout, type OpenSource, type OutlineSwitchState } from './outline-switch'
 import { askFolioPlace } from './folio-place-request'
 import { useFolioRunningOrder, type FlashAction } from './folio-running-order'
@@ -1591,6 +1591,12 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
   noteUserSaveRef.current = agent.noteUserSave
   // The document owner itself (document-owner.ts), created once. Its ports read this app's state when
   // they are called: the live editor, the notices, the unsaved registry, main's file:save.
+  const finishEdit = useCallback((path: string): boolean => {
+    if (editorRef.current?.finishBlockEdit(path) !== false) return true
+    guardRefusalPath.current = path // the callers' own "could not save" lines give way to the editor's
+    refusalReasons.current.set(path, UNFINISHED_EDIT_KEPT)
+    return false
+  }, [])
   if (!ownerRef.current) {
     ownerRef.current = createDocumentOwner({
       buffer: (p) => {
@@ -1599,6 +1605,8 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
         const live = activeRef.current === p && loadedPath.current === p
         return (live ? editor.currentDoc() : editor.docFor(p)) ?? null
       },
+      finishEditing: finishEdit,
+      typedInEditor: (p) => editorRef.current?.typedInBlock(p) ?? false,
       notice: (p) => externalDiskNoticesRef.current.get(p),
       registry: unsaved,
       write: (p, doc, basis, identity) => {
@@ -1820,16 +1828,16 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
   // notice's own line says why) until the writer answers it: the file is never taken as the screen's text
   // while the two may differ (2b review P2).
   const flushPaths = useCallback(
-    (paths: readonly string[], mayAnnounceSaveFailure?: () => boolean) => {
+    (paths: readonly string[], mayAnnounceSaveFailure?: () => boolean, leaveEditing = false) => {
       for (const p of paths) cancelAutosaveFor(p)
-      return owner.flush(paths, { mayAnnounceSaveFailure })
+      return owner.flush(paths, { mayAnnounceSaveFailure, leaveEditing })
     },
     [cancelAutosaveFor, owner],
   )
 
   useEffect(() => window.writeflex.onFolioFlushRequested(({ id, dir }) => {
     const paths = ['AGENTS.md', 'CLAUDE.md', '_report-structure.json', `_${dir.split('/').at(-1) || root?.split('/').at(-1)}_INDEX.md`].map(name => dir ? `${dir}/${name}` : name)
-    void flushPaths(paths).then(result => window.writeflex.replyFolioFlush(id, result.status === 'saved'))
+    void flushPaths(paths, undefined, true).then(result => window.writeflex.replyFolioFlush(id, result.status === 'saved'))
       .catch(() => { void window.writeflex.replyFolioFlush(id, false) })
   }), [flushPaths, root])
 
@@ -2378,7 +2386,7 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
     reload: reloadExternalDiskVersion, keepMine: keepExternalBuffer,
     diskMerge, diskMergeBusy, openMerge: openDiskMerge, cancelMerge: cancelDiskMerge, runMerge: runDiskMerge,
   } = useDiskNotices(diskNoticeStore, {
-    owner, unsaved, tabs, tabsRef, files, active, activeRef, editorRef, loadedPath, guardRefusalPath, refusalReasons, uncheckpointed,
+    owner, unsaved, tabs, tabsRef, files, active, activeRef, editorRef, loadedPath, guardRefusalPath, refusalReasons, uncheckpointed, finishEdit,
     overlay, bufferNow, savePath, cancelAutosaveFor, queueAutosave, readEditorDocument, queueLiveCompareRefresh, bumpSaved, flash,
   })
   reconcileWithDiskRef.current = (paths) => reconcileExternalDiskChanges(paths, { now: true })
@@ -3261,7 +3269,7 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
   // receives them in the order asked for and none interleaves with a save of the document (parcel 2a).
   const replaySuggestionResolution = useCallback(async (effect: SuggestionResolutionEffect): Promise<void> => {
     if (!effect.resolved) {
-      await owner.inQueue(effect.path, () => window.writeflex.setChangeStatus(effect.id, 'pending'))
+      await owner.inQueue(effect.path, () => window.writeflex.setChangeStatus(effect.id, 'pending', effect.path))
     } else if (effect.action === 'accept') {
       // Redoing an accept writes the document's file through main, in the path's queue, under a hold in
       // the unsaved registry so that a close waits for it: accept-redo.ts.
@@ -3289,7 +3297,7 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
       handleAgentWorkspaceChange()
     } else {
       // A reject writes no document: main returns no receipt for a reject (agent.ts resolveChange).
-      const result = await owner.inQueue(effect.path, () => window.writeflex.resolveChange(effect.id, effect.action))
+      const result = await owner.inQueue(effect.path, () => window.writeflex.resolveChange(effect.id, effect.action, { document: effect.path }))
       if (!result.applied) {
         flash(result.message ?? 'Could not replay that suggestion resolution.')
         return
@@ -6717,7 +6725,9 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
     const keepFilesFocus = fileActivation?.root === root && fileActivation?.path === active
     if (keepFilesFocus) filesActivation.current = null
     const implicitFocus = visible && (collectionDir === null || completeFolioFocus)
-    if ((implicitFocus || compareToEditable) && !landed && !keepFilesFocus) view.focus()
+    // The timer renamed the document under someone typing in an open table or metadata editor: they keep the caret.
+    const typingInBlock = view.dom.contains(focus) && focus?.closest('.oe') != null
+    if ((implicitFocus || compareToEditable) && !landed && !keepFilesFocus && !typingInBlock) view.focus()
   }, [active, activeTab, loadedFile, root, collectionDir, roomTextPath, alternateReader, compareToEditable, editorJumpTick])
   // Bind widget Undo to the history the writer receives after Create, once the created text is on screen.
   // The activation may show the cached buffer first and take Create's bytes from the queued reconcile a
@@ -6810,9 +6820,10 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
   // point" gesture — labelled Checkpoint in the File menu and cheat-sheet.
   const save = useCallback(async () => {
     if (!active || loadedPath.current !== active) return
+    if (!finishEdit(active)) return
     const recorded = await checkpointPath(active, false)
     if (recorded !== null) flash(recorded ? 'Saved to disk · checkpoint kept in history' : 'Saved')
-  }, [active, checkpointPath, flash])
+  }, [active, checkpointPath, finishEdit, flash])
 
   // Flush any pending auto-save when the writer switches tabs (the buffer just left is written before it
   // stops being active — savePath then reads it from EditorPane's cache) or blurs the window.
@@ -6861,16 +6872,25 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
     // until a write of it is confirmed (a refused write keeps the window open and the deadline armed).
     autosave.cancelQuiet()
     // A document under a hold (a suggestion redo's calls to main are in flight) is written after them.
+    let refusedEdit: string | null = null
     return flushUntilClean({
-      unsaved: () => (editorIsPresent() ? unsaved.pending() : []),
+      unsaved: () => {
+        if (!editorIsPresent()) return []
+        if (activeRef.current && !finishEdit(activeRef.current)) refusedEdit = activeRef.current
+        return unsaved.pending()
+      },
       save: async (path) => {
         await owner.settled(path)
         const saved = await savePath(path)
         if (!saved) failedPaths?.push(path)
         return saved
       },
+    }).then((result) => {
+      if (refusedEdit === null || failedPaths?.includes(refusedEdit)) return result
+      failedPaths?.push(refusedEdit)
+      return { ...result, failed: result.failed + 1, clean: false }
     })
-  }, [savePath, owner, autosave])
+  }, [savePath, owner, autosave, finishEdit])
 
   // One close at a time. Main already ignores a close request while one is in flight; this is the
   // renderer's own guard for the same rule, so a repeat can never start a second flush.
@@ -7483,6 +7503,7 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
       paths: readonly string[] | (() => readonly string[]),
       act: (snapshots: Map<string, Snapshot>) => Promise<T>,
       scope?: string,
+      leaveEditing = false,
     ): Promise<{ result: T } | null> => {
       for (const p of typeof paths === 'function' ? paths() : paths) cancelAutosaveFor(p)
       // A document under a changed-on-disk notice with nothing typed over its version is held, not
@@ -7490,7 +7511,7 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
       // notice follows the rename). One with typing over its version refuses the route, as any save does.
       // The owner asks this of each path at its final check, and waits for whatever the path's queue holds
       // (a Keep mine in flight) before the hold, held or written (2b review P1).
-      const flushed = await owner.withFlushed(paths, act, { holdOnly: cleanUnderNotice, ...(scope !== undefined ? { scope } : {}) })
+      const flushed = await owner.withFlushed(paths, act, { holdOnly: cleanUnderNotice, leaveEditing, ...(scope !== undefined ? { scope } : {}) })
       if (flushed.status === 'acted') return { result: flushed.result }
       const name = flushed.path.split('/').at(-1) ?? flushed.path
       if (guardRefusalPath.current !== flushed.path) {
@@ -7512,7 +7533,7 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
    * document.
    */
   const withRenameScopeSaved = useCallback(
-    async <T,>(path: string, plan: () => Promise<FileRenamePlan | null>, act: (planned: FileRenamePlan) => Promise<T>): Promise<{ result: T } | null> => {
+    async <T,>(path: string, plan: () => Promise<FileRenamePlan | null>, act: (planned: FileRenamePlan) => Promise<T>, leaveEditing = false): Promise<{ result: T } | null> => {
       for (let attempt = 0; attempt < 3; attempt += 1) {
         const planned = await plan()
         if (!planned) return null
@@ -7524,6 +7545,8 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
             if (again.repairPaths.some((p) => !snapshots.has(p))) return { kind: 'stale' }
             return { kind: 'acted', value: await act(again) }
           },
+          undefined,
+          leaveEditing,
         )
         if (!flushed) return null
         if (flushed.result.kind === 'acted') return { result: flushed.result.value }
@@ -7628,6 +7651,8 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
     }
     const finishMove = async (from: string, to: string) => {
       renameTab(from, to)
+      // Still the document on screen: hidden while it is read again, the editor would lose the caret to the page.
+      setLoadedFile((current) => (current === from ? to : current))
       if (roomTextRef.current === from) setRoomTextPath(to)
       await refresh()
     }
@@ -7640,7 +7665,7 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
           if (result?.kind === 'renamed' && restoredIdentityRoot.current === namingRoot) afterMainMoved(path, result.renamed.file.path)
           if (result?.kind === 'collision') collisions.push(plan.newPath.split('/').at(-1)!)
           return result
-        })
+        }, true) // the timer's own rename: an open object editor stays open
         if (!moved?.result) return path
         if (moved.result.kind === 'collision') continue
         const { renamed } = moved.result
@@ -7778,16 +7803,18 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
             const moved = [...snapshots.keys()].filter((t) => t.startsWith(prefix))
             // Of the documents moved, the ones open in a tab are opened again under the new name.
             const wereOpen = moved.filter((t) => tabsRef.current.includes(t))
-            for (const t of moved) afterMainMoved(t, `${renamed.path}${t.slice(path.length)}`)
+            // The folder's Index Note takes the folder's new name too, so main says where it went.
+            const movedTo = (t: string): string => renamed.indexNote?.from === t ? renamed.indexNote.to : `${renamed.path}${t.slice(path.length)}`
+            for (const t of moved) afterMainMoved(t, movedTo(t))
             await takeRepairWrites(renamed.repair, (p) => snapshots.has(p))
-            return { renamed, moved: wereOpen }
+            return { renamed, moved: wereOpen, movedTo }
           }, prefix)
           if (!flushed) return null
-          const { renamed, moved: openUnder } = flushed.result
+          const { renamed, moved: openUnder, movedTo } = flushed.result
           const wasActive = active && active.startsWith(`${path}/`) ? active : null
           await refresh()
-          for (const t of openUnder) open(`${renamed.path}${t.slice(path.length)}`, returnToEditor)
-          if (wasActive) open(`${renamed.path}${wasActive.slice(path.length)}`, returnToEditor)
+          for (const t of openUnder) open(movedTo(t), returnToEditor)
+          if (wasActive) open(movedTo(wasActive), returnToEditor)
           flash(formatFolderRenameRepairMessage(`Renamed folder to ${renamed.path.split('/').at(-1) ?? renamed.path}`, renamed.repair))
           return renamed.path
         } catch (error) {

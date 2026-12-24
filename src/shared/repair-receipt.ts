@@ -13,6 +13,17 @@ export async function repairReceipt(path: string, before: string, written: strin
   return { path, before: await sha256OfText(before), written: await sha256OfText(written) }
 }
 
+/** The receipts of two repairs made one after the other, as one: a document both wrote went from the text the first
+ *  replaced to the text the second wrote. */
+export function joinRepairReceipts(first: readonly RepairReceipt[] = [], second: readonly RepairReceipt[] = []): RepairReceipt[] {
+  const joined = new Map(first.map((receipt) => [receipt.path, receipt]))
+  for (const receipt of second) {
+    const earlier = joined.get(receipt.path)
+    joined.set(receipt.path, earlier?.written === receipt.before ? { ...receipt, before: earlier.before } : receipt)
+  }
+  return [...joined.values()]
+}
+
 const HEX = /^[0-9a-f]{64}$/
 
 /** The receipts in `value` (an IPC answer), or none when it is not a list of well-formed receipts. */

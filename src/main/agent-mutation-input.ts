@@ -70,9 +70,10 @@ export function parseResolveChangeInput(raw: unknown): {
   const input = agentMutationRecord(raw)
   const id = agentMutationId(input.id, 'the change ID')
   const { action, sweep, batchPath } = input
+  const document = input.document === undefined ? {} : { document: agentMutationPath(input.document, 'the document') }
   if (action !== 'accept' && action !== 'reject') throw invalidAgentRequest('the decision')
   // The batch path only checks the ledger row the writer saw. Keep the match condition so a
   // stale preview cannot fall through to an ordinary accept. Other optional values keep their defaults.
   if (typeof batchPath === 'string') return { id, action, options: { sweep: false, batchPath } }
-  return { id, action, options: sweep === false ? { sweep } : {} }
+  return { id, action, options: sweep === false ? { sweep, ...document } : document }
 }

@@ -158,8 +158,10 @@ test('M2 retention never prunes a vault with sync enabled', async()=>{
   await f.put(f.a,'.bridle/journal.jsonl',old)
   const result=await sweepSyncedSnapshots(join(f.a,'.bridle'),30, f.settingsA)
   expect(result.status).toBe('refused');expect(await text(f.a,'.bridle/journal.jsonl')).toBe(old)
-  await f.A.send(f.av);const head=f.git(f.remote,'rev-parse','main')
-  for(let i=0;i<3;i++){await f.A.send(f.av);expect(f.git(f.remote,'rev-parse','main')).toBe(head)}
+  // A refused send pushes nothing, and the next one makes its commit: check each, or that commit looks like a needless one.
+  const start=f.git(f.remote,'rev-parse','main')
+  expect((await f.A.send(f.av)).reason).toBeUndefined();const head=f.git(f.remote,'rev-parse','main');expect(head).not.toBe(start)
+  for(let i=0;i<3;i++){expect((await f.A.send(f.av)).reason).toBeUndefined();expect(f.git(f.remote,'rev-parse','main')).toBe(head)}
  }finally{await f.close()}
 },120000)
 
@@ -215,7 +217,7 @@ test.skipIf(!!missingSyncPrerequisite).each([false,true])(`S3 tracked journal su
   await unlink(join(f.b,J));expect((await f.B.send(f.bv)).reason).toBeUndefined();expect(await text(f.b,J)).toBe(expectedB)
   for(let i=0;i<3;i++){expect((await f.A.send(f.av)).reason).toBeUndefined();expect((await f.B.send(f.bv)).reason).toBeUndefined()}
   const head=f.git(f.remote,'rev-parse','main')
-  for(let i=0;i<2;i++){await f.A.send(f.av);await f.B.send(f.bv);expect(f.git(f.remote,'rev-parse','main')).toBe(head)}
+  for(let i=0;i<2;i++){expect((await f.A.send(f.av)).reason).toBeUndefined();expect((await f.B.send(f.bv)).reason).toBeUndefined();expect(f.git(f.remote,'rev-parse','main')).toBe(head)}
   expect(await text(f.a,J)).toBe(a);expect(await text(f.b,J)).toBe(expectedB)
   expect(await labels(f.a)).toEqual(['Shared','A own']);expect(await labels(f.b)).toEqual(later?['Shared','B own','B later','B not yet sent']:['Shared','B own','B not yet sent'])
   expect(f.git(f.a,'status','--porcelain')).toBe('');expect(f.git(f.b,'status','--porcelain')).toBe('')

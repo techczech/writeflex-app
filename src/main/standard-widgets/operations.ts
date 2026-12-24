@@ -56,7 +56,7 @@ import { buildError, type BuildError } from './build-errors'
 import { ensureFolder, folderIdentity, FolderLeftBehind, LEFT_FOLDER, operationSeams, removeMadeFolders, type MadeFolder } from './step-folders'
 import { checkedFolder, copyFileGuarded, freeWidgetFolder, isPlainTextFile, MARKDOWN_FILE, readOwnFolderFacts, removeOriginalGuarded, repairWikilinksForMoves, retargetLinksElsewhere, widgetFolderName, type CheckedFolder } from './own-folder'
 import { choiceMatchesFacts, planFingerprint, planOwnFolder, widgetDataFileName, type OwnFolderChoice, type OwnFolderPlan } from '../../shared/own-folder-plan'
-import { putBackMessage, putBackOne, putBackOrder, putBackStep, stepChanges, type FolderId } from './step-put-back'
+import { guardCopies, putBackMessage, putBackOne, putBackOrder, putBackStep, stepChanges, type FolderId } from './step-put-back'
 import { StepJournal } from './step-journal'
 import { recordingBytesBefore, type BytesBefore } from './step-bytes-before'
 import { rebaseRelativeLinks } from '../relative-link-rebase'
@@ -263,7 +263,7 @@ export class StandardWidgetUndoDesk {
         // The step's guarded put-back, in its order; the first file that cannot be put back stops it before anything
         // the step made is removed.
         const folders = step.guarded
-        for (const change of putBackOrder(stepChanges(step.log))) {
+        for (const change of putBackOrder(guardCopies(realRoot, stepChanges(step.log), step.moved ?? []))) {
           if (done.has(change.path)) continue
           const outcome = await ws.outsideCallRecords(() => putBackOne(ws, realRoot, change, folders, step.moved))
           if (outcome !== 'restored') {
@@ -454,7 +454,7 @@ async function recordMove<T>(ws: Workspace, realRoot: string, plan: MoveStepPlan
     return { ok: true, value, log, made }
   } catch (error) {
     snapshotSeams.afterStep?.(log, snapshot, bytesBefore)
-    const outcome = await putBackStep(ws, realRoot, stepChanges(log), plan.folders, plan.moves)
+    const outcome = await putBackStep(ws, realRoot, guardCopies(realRoot, stepChanges(log), plan.moves), plan.folders, plan.moves)
     const left = removeMadeFolders(realRoot, made)
     if (error instanceof FolderLeftBehind) left.push({ path: error.folder, reason: LEFT_FOLDER })
     invalidateFolioPlaces(ws.root)
@@ -724,7 +724,13 @@ async function createOnWholeHistory(ws: Workspace, desk: StandardWidgetUndoDesk,
         // The commit point: the old names go, each only over the text its copy was made from.
         operationSeams.beforeRemovingOriginals?.()
         journal.setPhase('removing')
-        for (const original of originals) removeOriginalGuarded(ws, realRoot, original)
+        const left = new Map(netWrites(journal.log()).map((write) => [write.path, write.after]))
+        for (const original of originals) {
+          // In the tick of the removal, the copy must still be what this step left there: else the original is the only one.
+          const copy = left.get(original.to)
+          if (typeof copy !== 'string' || !holds(realRoot, original.to, copy)) throw new Error(`${original.to} is no longer the copy WriteFlex made of ${original.from}, so ${original.from} was not removed.`)
+          removeOriginalGuarded(ws, realRoot, original)
+        }
         return widget
       }, snapshot)
     }

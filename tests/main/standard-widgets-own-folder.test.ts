@@ -30,6 +30,7 @@ const W = 'Workshop notes'
 const roots: string[] = []
 afterEach(() => {
   delete operationSeams.afterMoveWrite
+  delete operationSeams.beforeRemovingOriginals
   delete operationSeams.afterOriginalRemoved
   delete operationSeams.beforePutBack
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
@@ -313,6 +314,17 @@ describe('Failure, a swapped link, and undo', () => {
     for (const [name, text] of [['course-notes.md', NOTES], ['planning.md', PLANNING], ['reading-list.md', READING], ['attendees.md', ATTENDEES]]) expect(read(root, `${W}/${name}`)).toBe(text)
   })
 
+  test('one undo also restores a document at the top of the Workspace whose link the step rewrote', async () => {
+    const { ws, root } = workspace({ ...workshop(), 'Welcome.md': '# Welcome\n\nStart with the [notes](Workshop%20notes/course-notes.md).\n' })
+    const before = snapshot(root)
+    const desk = new StandardWidgetUndoDesk()
+    const result = await create(ws, desk, choice(await factsOf(ws)))
+    if (!result.ok) throw new Error(result.message)
+    expect(read(root, 'Welcome.md')).toContain('Workshop%20notes/Course%20notes/course-notes.md')
+    expect(await desk.undo(ws, result.undoId)).toMatchObject({ ok: true })
+    expect(snapshot(root)).toEqual(before)
+  })
+
   test('one undo restores the exact layout and text: documents, data file, links elsewhere, and no new folder', async () => {
     const { ws, root } = workspace(workshop())
     const facts = await factsOf(ws)
@@ -520,6 +532,66 @@ describe('Copy first, remove last; a put-back never loses a document (review r1,
     expect(journals(root)).toHaveLength(1)
     expect((await readLeftoverSteps(ws))[0]?.leftover).toContain(copy)
   })
+
+  for (const [what, spoil] of [
+    ['replaced', (at: string) => { writeFileSync(`${at}.tmp`, 'written by another program\n'); renameSync(`${at}.tmp`, at) }],
+    ['removed', (at: string) => { rmSync(at) }],
+  ] as const) {
+    for (const file of ['course-notes.md', 'courses.csv'] as const) {
+      test(`the copy of ${file} ${what} just before the old names go: the original stays, and nothing of the other program's is touched`, async () => {
+        const { ws, root } = workspace(workshop())
+        const facts = await factsOf(ws)
+        let at = ''
+        operationSeams.beforeRemovingOriginals = () => {
+          at = Object.keys(snapshot(root)).find((path) => path.startsWith(`${W}/Course notes/`) && path.endsWith(`/${file}`))!
+          spoil(join(root, at))
+        }
+        const result = await create(ws, new StandardWidgetUndoDesk(), choice(facts, { dataFile: 'move' }))
+        expect(result.ok).toBe(false)
+        for (const [path, text] of Object.entries(workshop())) expect(read(root, path)).toBe(text)
+        if (what === 'replaced') expect(read(root, at)).toBe('written by another program\n')
+        expect(result.ok === false && result.message).toContain(`${at} is no longer the copy WriteFlex made of ${W}/${file}`)
+      })
+    }
+  }
+
+  for (const during of ['an undo', 'a rollback'] as const) {
+    for (const what of ['replaced', 'removed'] as const) {
+      test(`the original put back by ${during} is ${what} just before the copy goes: the copy stays`, async () => {
+        const { ws, root } = workspace(workshop())
+        const facts = await factsOf(ws)
+        const original = `${W}/course-notes.md`
+        const copy = `${W}/Course notes/course-notes.md`
+        let copied = ''
+        const spoilWhenTheCopyGoes = (): void => {
+          operationSeams.beforePutBack = (path) => {
+            if (path !== copy) return
+            copied = read(root, copy)
+            expect(read(root, original)).toBe(NOTES)
+            if (what === 'removed') rmSync(join(root, original))
+            else writeFileSync(join(root, original), 'written by another program\n')
+          }
+        }
+        const desk = new StandardWidgetUndoDesk()
+        if (during === 'a rollback') {
+          operationSeams.afterOriginalRemoved = () => { throw new Error('I/O error') }
+          spoilWhenTheCopyGoes()
+        }
+        const made = await create(ws, desk, choice(facts))
+        let refused: { ok: boolean; message?: string } = made
+        if (during === 'an undo') {
+          if (!made.ok) throw new Error(made.message)
+          spoilWhenTheCopyGoes()
+          refused = await desk.undo(ws, made.undoId)
+        }
+        expect(refused.ok).toBe(false)
+        expect(copied).toContain('[plan](../planning.md)')
+        expect(read(root, copy)).toBe(copied)
+        if (what === 'replaced') expect(read(root, original)).toBe('written by another program\n')
+        expect(refused.message).toContain(`its original ${original} is missing or changed`)
+      })
+    }
+  }
 
   for (const target of ['outside the Workspace', 'another folder of the Workspace'] as const) {
     test(`the original's folder swapped for a link to ${target} before the rollback: nothing is written there, the copy is kept`, async () => {

@@ -135,6 +135,8 @@ export type DiskNoticeDeps = {
   refusalReasons: Ref<Map<string, string>>
   uncheckpointed: Ref<Set<string>>
   overlay: Pick<OverlayGuard, 'active' | 'open' | 'close' | 'hold'>
+  /** Typing in an open object editor joins the text; false: it was refused just now, and the person told. */
+  finishEdit: (path: string) => boolean
   bufferNow: (path: string) => string | null
   savePath: (path: string, answered?: ExternalDiskNotice) => Promise<boolean>
   cancelAutosaveFor: (path: string) => void
@@ -148,7 +150,7 @@ export type DiskNoticeDeps = {
 
 export function useDiskNotices(store: DiskNoticeStore, deps: DiskNoticeDeps) {
   const { ref: noticesRef, notices, setNotices } = store
-  const { owner, unsaved, tabs, tabsRef, files, active, activeRef, editorRef, loadedPath, guardRefusalPath, refusalReasons, uncheckpointed, bufferNow, savePath, cancelAutosaveFor, queueAutosave, readEditorDocument, queueLiveCompareRefresh, bumpSaved, flash } = deps
+  const { owner, unsaved, tabs, tabsRef, files, active, activeRef, editorRef, loadedPath, guardRefusalPath, refusalReasons, uncheckpointed, finishEdit, bufferNow, savePath, cancelAutosaveFor, queueAutosave, readEditorDocument, queueLiveCompareRefresh, bumpSaved, flash } = deps
   const { active: overlayActive, open: openOverlay, close: closeOverlay, hold: holdOverlay } = deps.overlay
 
   const clear = useCallback((path: string) => {
@@ -303,6 +305,7 @@ export function useDiskNotices(store: DiskNoticeStore, deps: DiskNoticeDeps) {
     if (!path) return
     const notice = noticesRef.current.get(path)
     if (!notice || notice.kind === 'unavailable') return
+    if (!finishEdit(path)) return // what is typed in an open object editor is part of "mine"
     // Keep mine is the writer's explicit choice and is carried out against the notice whatever the dirty
     // dot says now (Sol S5: an undo can clear the dot while the disk holds another version). Only a notice
     // raised over a buffer with nothing unsaved, that still has nothing unsaved, is answered by dismissing it.
@@ -317,7 +320,7 @@ export function useDiskNotices(store: DiskNoticeStore, deps: DiskNoticeDeps) {
     }
     clear(path)
     flash(`Kept your version of ${path}`)
-  }, [owner, unsaved, activeRef, noticesRef, guardRefusalPath, cancelAutosaveFor, clear, flash])
+  }, [owner, unsaved, activeRef, noticesRef, guardRefusalPath, finishEdit, cancelAutosaveFor, clear, flash])
 
   // "Merge" (disk-merge.ts): the sheet shows both versions against the one they began from; opening and
   // cancelling it write nothing. Merging keeps exactly the disk version and the writer's (main returns a
@@ -329,6 +332,7 @@ export function useDiskNotices(store: DiskNoticeStore, deps: DiskNoticeDeps) {
     const path = activeRef.current
     if (!path) return
     if (editorRef.current?.refusedByOlderVersion()) return
+    if (!finishEdit(path)) return
     const view = editorRef.current?.view()
     // Pending tracked changes (Reviewing) make the editor's text differ from the text that is saved, and
     // the merge is placed into the editor's text: it waits until they are settled.
@@ -343,7 +347,7 @@ export function useDiskNotices(store: DiskNoticeStore, deps: DiskNoticeDeps) {
     // Through the shared overlay guard, as every sheet: it replaces any other overlay, the window's own
     // shortcuts stand down behind it, and an overlay raised over it (⌘, or the palette) dismisses it.
     openOverlay('diskMerge')
-  }, [owner, activeRef, editorRef, loadedPath, noticesRef, bufferNow, cancelAutosaveFor, flash, openOverlay])
+  }, [owner, activeRef, editorRef, loadedPath, noticesRef, finishEdit, bufferNow, cancelAutosaveFor, flash, openOverlay])
   const cancelMerge = useCallback(() => {
     setDiskMerge(null)
     closeOverlay()

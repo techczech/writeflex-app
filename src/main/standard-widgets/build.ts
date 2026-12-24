@@ -40,6 +40,7 @@ import { BROWSER_TEMPLATE_SHA256, browserRecords, renderBrowserPage } from './br
 import { BUILD_ERROR_CAP, buildError, type BuildError } from './build-errors'
 import { checkRecipe, declaredTypes, isRecipeMap, mappedFields, parseRecipeText, type RecipeMap, type WidgetIssue } from './recipe'
 import { setResourceItemCaptureText } from './resources-manifest'
+import { folderIdentity } from './step-folders'
 import { appSyncGrantStore, lookupGrant, readOrigin, type SyncGrantStore } from './sync-grants'
 
 /** `bytes` as text that encodes back to exactly these bytes (a byte-order mark kept), or null. */
@@ -312,8 +313,8 @@ export async function writeInWidgetFolder(ws: Workspace, realRoot: string, folde
     documentOnly: true,
     ...(write.exclusive ? { exclusive: true } : {}),
     beforeCommit: (commit) => {
-      const now = walkNoFollowSync(realRoot, folder)
-      if (now.kind !== 'directory' || now.dev !== folderId.dev || now.ino !== folderId.ino) throw new Error(`${folder} changed while the widget was being saved`)
+      const now = folderIdentity(realRoot, folder) // the Workspace folder itself is one too
+      if (!now || now.dev !== folderId.dev || now.ino !== folderId.ino) throw new Error(`${folder} changed while the widget was being saved`)
       // The real folder the write commits in must be that folder too: one swapped for a link and back after the
       // write judged it (so it staged elsewhere) is caught here.
       let real: { dev: number; ino: number } | null = null

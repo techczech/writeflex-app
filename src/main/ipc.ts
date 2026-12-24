@@ -1902,9 +1902,10 @@ export function registerIpc(
     const input = fileMutationRecord(raw)
     const id = reviewName(input.id, 'the change ID')
     const status = reviewStatus(input.status)
+    const document = input.document === undefined ? undefined : fileMutationPath(input.document, 'the document path')
     const state = stateForSender(event.sender.id)
     // The status-only door: it never stands in for Accept (ChangeStore.setReviewStatus).
-    const change = await requireChanges(state).setReviewStatus(id, status)
+    const change = await requireChanges(state).setReviewStatus(id, status, document)
     if (change.status === 'accepted' || change.status === 'rejected') {
       state.threads?.clearRestagedOrigin(id)
       state.agent?.clearRestagedOrigin(id)

@@ -782,16 +782,27 @@ export class ChangeStore {
    * whose text only Accept (`WorkspaceAgent.resolveChange`) places. The writer's own Change is the
    * named exception, because its text is already in their document when they settle it.
    */
-  async setReviewStatus(id: string, status: ChangeStatus): Promise<Change> {
-    return this.ws.exclusiveAll(() => this.#setStatus(id, status, true)) // a door of the window: one turn (see `#door`)
+  async setReviewStatus(id: string, status: ChangeStatus, document?: string): Promise<Change> {
+    return this.ws.exclusiveAll(() => this.#setStatus(id, status, true, document)) // a door of the window: one turn (see `#door`)
   }
 
-  async #setStatus(id: string, status: ChangeStatus, statusOnly: boolean): Promise<Change> {
+  /** One Change follows its document to the name it has now (an undo or redo made after a rename, which `followRename`
+   *  leaves out for a decided Change). Nothing is written when it is there already. */
+  async followDocument(id: string, document: string): Promise<void> {
+    await this.#run(async () => {
+      const all = await this.#readAll()
+      const change = all.find((candidate) => candidate.id === id)
+      if (!change || change.path === document) return
+      await this.#writeAll(all.map((candidate) => (candidate === change ? { ...change, path: document } : candidate)))
+    })
+  }
+
+  async #setStatus(id: string, status: ChangeStatus, statusOnly: boolean, document?: string): Promise<Change> {
     return this.#run(async () => {
       const all = await this.#readAll()
       const index = all.findIndex((c) => c.id === id)
       if (index === -1) throw new Error(`No change with id ${id}.`)
-      const updated = this.#moved(all[index], status)
+      const updated = this.#moved(document === undefined ? all[index] : { ...all[index], path: document }, status)
       if (statusOnly && updated.status === 'accepted' && updated.provenance !== 'writer') {
         throw new Error('A change that is not the writer\'s own is accepted only by Accept, which places its text.')
       }
