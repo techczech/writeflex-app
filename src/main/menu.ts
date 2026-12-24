@@ -118,8 +118,7 @@ async function promptOpen(manager: WindowManager): Promise<void> {
   const result = from ? await dialog.showOpenDialog(from.window, options) : await dialog.showOpenDialog(options)
   if (result.canceled || !result.filePaths.length) return
   const picked = result.filePaths[0]
-  if (statSync(picked).isDirectory()) await manager.openFolder(from, picked)
-  else await manager.openFile(from, picked)
+  await manager.openFromOutside(from, statSync(picked).isDirectory() ? 'folder' : 'file', picked)
 }
 
 /** The newly registered commands reuse the existing main/renderer operations. */
@@ -193,7 +192,7 @@ export function buildAppMenu(manager: WindowManager, settings: SettingsStore): M
   const { pinned, recents } = startScreenLists(settings)
   const recentRoots = [...pinned, ...recents.map(recent => recent.root)]
   const labels = recentMenuLabels(recentRoots)
-  const open = (root: string): MenuItemConstructorOptions => ({ label: labels.get(root), click: () => void manager.openFolder(focusedState(), root) })
+  const open = (root: string): MenuItemConstructorOptions => ({ label: labels.get(root), click: () => void manager.openFromOutside(focusedState(), 'folder', root) })
   const recentItems: MenuItemConstructorOptions[] = [
     ...pinned.map(open),
     ...(pinned.length && recents.length ? [{ type: 'separator' as const }] : []),

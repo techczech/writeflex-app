@@ -31,7 +31,7 @@
  * removed is named: in the refusal of a failed write, and in `GuardedWriteResult.leftover` of a committed one.
  */
 import { guardFolioWrite, finishFolioWrite, type FolioWriteOptions } from './folio-declaration'
-import { settleVersionMoves } from './version-moves'
+import { settleBeforeSave } from './version-moves'
 import { constants, lstatSync, realpathSync, renameSync, type BigIntStats } from 'node:fs'
 import { createHash, randomUUID } from 'node:crypto'
 import { link, lstat, open, realpath, unlink, type FileHandle } from 'node:fs/promises'
@@ -275,7 +275,7 @@ async function writeDocumentGuardedHeld(
   options: GuardedWriteOptions = {},
 ): Promise<GuardedWriteResult> {
   assertCollectionWritable(ws.root)
-  settleVersionMoves(ws.root)
+  await settleBeforeSave(ws.root)
   const verdict = ws.classifyPath(path, 'file')
   if (verdict !== 'document') throw new GuardedWriteRefused(verdict, path)
   const absolute = ws.absolute(path)

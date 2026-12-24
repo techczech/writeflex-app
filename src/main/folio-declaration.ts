@@ -3,6 +3,7 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { lstatSync, readFileSync, readdirSync } from 'node:fs'
 import { lstat, readFile, readdir } from 'node:fs/promises'
 import { join } from 'node:path'
+import { bringBytesHere, bytesAreHere, wasNotDelivered } from './bytes-here'
 import { readStoreFile } from './checked-store-write'
 import { isHiddenFolderName } from './document-path'
 import { indexNotePath, MANIFEST_NAME, FOLIO_BACKUP_NAME } from './folio'
@@ -26,8 +27,47 @@ function storeNotice(ws: DeclarationWorkspace, error: unknown): void {
 const lastGoodEntries = new Map<string, SetAside[]>()
 const unreadableStores = new Set<string>()
 const coldStartNotices = new Map<string, Set<string>>()
+/**
+ * An Index Note in OneDrive may be online-only, and the synchronous answer below would hold the app until it is
+ * downloaded. While `folioAnswer` asks, a file that is not on this disk yet is noted here in place of being
+ * read, and the answer made without it is discarded. One that was asked for and did not come is judged as a
+ * file that cannot be read. `skipped` counts both, so that nothing concluded without a file is remembered.
+ */
+let unread: { files: Set<string>; tried: ReadonlySet<string>; skipped: number } | null = null
+function mustWaitFor(path: string): boolean {
+  if (!unread || bytesAreHere(path)) return false
+  const asked = unread.tried.has(path)
+  if (asked && !wasNotDelivered(path)) return false
+  unread.skipped += 1
+  if (asked) throw new Error(`${path} has not been downloaded.`)
+  unread.files.add(path)
+  return true
+}
+
+/** `answer()`, a synchronous question about the Folio declarations of `root`, asked once the files it reads are on
+ *  this disk. Used wherever the caller can wait; a file that could not be read is left for the answer itself to judge. */
+export async function folioAnswer<T>(root: string, answer: () => T): Promise<T> {
+  const tried = new Set<string>()
+  for (;;) {
+    const files = new Set<string>()
+    let result: { value: T } | { error: unknown }
+    const outer = unread
+    unread = { files, tried, skipped: 0 }
+    try { result = { value: answer() } } catch (error) { result = { error } } finally { unread = outer }
+    if (!files.size) {
+      if ('error' in result) throw result.error
+      return result.value
+    }
+    await bringBytesHere(`folio:${root}`, [...files])
+    for (const file of files) tried.add(file)
+  }
+}
+/** `folioDeclaration` for a caller that can wait: an online-only Index Note never holds the app. */
+export const folioDeclarationReady = (ws: DeclarationWorkspace, dir: string): Promise<FolioDeclaration> => folioAnswer(ws.root, () => folioDeclaration(ws, dir))
+
 function setAsideEntries(ws: DeclarationWorkspace): SetAside[] | null {
   try {
+    if (mustWaitFor(join(ws.root, SET_ASIDE_FILE))) return []
     const read = readStoreFile(ws.root, SET_ASIDE_FILE, { sync: true })
     if (read.state === 'refused') throw new Error(read.message)
     const entries = parseSetAside(read.state === 'present' ? read.bytes.toString('utf8') : null)
@@ -108,8 +148,10 @@ export function folioDeclarationOnDisk(ws: DeclarationWorkspace, dir: string): F
   let step = rule.next()
   while (!step.done) {
     const { kind, path } = step.value
-    try { step = rule.next(kind === 'stat' ? lstatSync(join(ws.root, path), { throwIfNoEntry: false }) : readFileSync(ws.absolute(path), 'utf8')) }
-    catch (error) { step = rule.throw(error) }
+    try {
+      if (kind === 'read' && mustWaitFor(ws.absolute(path))) return { ...absent }
+      step = rule.next(kind === 'stat' ? lstatSync(join(ws.root, path), { throwIfNoEntry: false }) : readFileSync(ws.absolute(path), 'utf8'))
+    } catch (error) { step = rule.throw(error) }
   }
   return step.value
 }
@@ -171,13 +213,14 @@ function cachedFolder(ws: DeclarationWorkspace, dir: string, fresh = false): Cac
     return stat ? `${stat.ino}/${stat.mode}/${stat.mtimeNs}/${stat.ctimeNs}/${stat.size}` : '-'
   }).join('|')
   if (previous?.fingerprint === fingerprint) return previous
+  const skipped = unread?.skipped
   const physical = folioDeclarationOnDisk(ws, dir)
   const children = (lstatSync(join(ws.root, dir), { throwIfNoEntry: false })?.isDirectory()
     ? readdirSync(join(ws.root, dir), { withFileTypes: true }) : [])
     .filter(entry => entry.isDirectory() && !isHiddenFolderName(entry.name))
     .map(entry => dir ? `${dir}/${entry.name}` : entry.name)
   const folder = { fingerprint, children, physical }
-  cache.set(dir, folder)
+  if (unread?.skipped === skipped) cache.set(dir, folder)
   return folder
 }
 function* descendantFolders(ws: DeclarationWorkspace, dir: string, fresh = false): Generator<string> {
@@ -264,7 +307,7 @@ const declarationRetries = new Map<string, Map<string, { ws: DeclarationWorkspac
 export async function retryFolioDeclarations(root: string): Promise<void> {
   for (const [key, retry] of declarationRetries.get(root) ?? []) {
     try {
-      if (!folioDeclarationOnDisk(retry.ws, retry.dir).runningOrder) { declarationRetries.get(root)?.delete(key); continue }
+      if (!(await declarationAsync(retry.ws, retry.dir)).runningOrder) { declarationRetries.get(root)?.delete(key); continue }
       if (await changeSetAside(retry.ws, retry.dir, retry.file, true)) declarationRetries.get(root)?.delete(key)
     } catch (error) { storeNotice(retry.ws, error) }
   }

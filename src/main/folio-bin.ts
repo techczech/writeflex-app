@@ -61,7 +61,7 @@
  * overwritten: the take-back that would have reverted it is refused and named, so the Folio may then be left part-way,
  * exactly as the refusal says.
  */
-import { finishVersionMove, prepareVersionMove, relativeHistoryPath } from './version-moves'
+import { beforeFirstChange, finishVersionMove, prepareVersionMove, relativeHistoryPath, withMoveReady } from './version-moves'
 import { closeSync, constants, copyFileSync, fchmodSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs'
 import { createHash, randomUUID } from 'node:crypto'
 import { basename, join, posix } from 'node:path'
@@ -673,12 +673,13 @@ function keep(fws: FolioWorkspace, record: Omit<BinRecord, 'folio'>): string {
 export function forgetBinUndoRecords(): void { records.clear() }
 export const isBinUndoToken = (token: string): boolean => token.startsWith('bin:')
 
-/** Run `work` as one bin change: the Folio's lock, the Collection's write turn, its write gate. */
+/** Run `work` as one bin change: the version history its moves carry read whole (outside any lock, and as it then
+ *  stood for every step and roll-back), the Folio's lock, the Collection's write turn, its write gate. */
 function binChange<T>(fws: FolioWorkspace, work: () => Promise<T>): Promise<T> {
-  return withPlanLock(fws, fws.folioDir, () => fws.exclusiveAll(async () => {
+  return withMoveReady(fws.root, [], (run) => withPlanLock(fws, fws.folioDir, () => fws.exclusiveAll(run)), async () => {
     assertCollectionWritable(fws.root)
     return work()
-  }))
+  })
 }
 
 // ---- Remove ----------------------------------------------------------------------------------------------------------
@@ -746,6 +747,7 @@ export async function removePartsToBin(fws: FolioWorkspace, indices: number[], e
  */
 function binIn(at: Pinned, fws: FolioWorkspace, files: Array<RemovedPlanPart & { path: string }>, steps: Steps): Binned {
   const dir = fws.folioDir
+  beforeFirstChange(fws.root)
   const { seal, created } = at.ensureBin()
   if (created) steps.done('the empty Folio bin folder', () => withPinned(fws, (again) => removeEmptyBin(again, seal)))
   const before = textAt(join(at.bin(seal), BIN_INDEX))
@@ -822,6 +824,7 @@ export async function undoBinChange(fws: FolioWorkspace, token: string, options:
       try {
         if (record.docsAfter && record.docsBefore) await settle('undo:documents', writeDocuments(fws, steps, record.docsAfter, record.docsBefore, options))
         withPinned(fws, (at) => {
+          beforeFirstChange(fws.root)
           if (seal && record.binAfter !== record.binBefore) {
             writeIndex(at, seal, record.binAfter, record.binBefore)
             registerIndex(fws, steps, seal, record.binAfter, record.binBefore)
@@ -917,6 +920,7 @@ export async function restoreFromBin(fws: FolioWorkspace, id: string, options: P
           if (!file) throw new Error(NOT_IN_BIN)
           try {
             const sha256 = hashOf(file.fd)
+            beforeFirstChange(fws.root)
             clearExecuteBits(fws, steps, name, (again) => again.binFile(seal, name), file)
             const folioSide = at.folio(path)
             fws.recordOwnWrite(path, fileIdentityOf(fstatSync(file.fd, { bigint: true })))

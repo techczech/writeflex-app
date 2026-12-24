@@ -3,7 +3,7 @@ import { withFolioNotices, folioDeclaration } from '../folio-declaration'
 import { restoredFolioMessage, folioConversionTouchedPaths, writeRestoredFolioInstructions, prepareMakeFolio, restoreTurnedBackFolio, TURN_BACK_DESCRIPTION, recordFolioInstructionOwnership, turnBackIntoCollection } from '../folio-conversion'
 import { readBytes } from '../cli/guarded-fs'
 import { createHash } from 'node:crypto'
-import { previewVersionMap, historyPath } from '../version-moves'
+import { previewVersionMap, historyPath, versionHistoryRead, withMoveReady } from '../version-moves'
 import { reattachVersionHistory } from '../version-history-reattach'
 import { realpathSync } from 'node:fs'
 import { posix, sep } from 'node:path'
@@ -120,6 +120,7 @@ export function buildVerbTable(
       preview: async (input: { map: string }) => {
         historyApprovals.delete(input)
         const bytes = await readBytes(workspace, historyPath(input.map))
+        await versionHistoryRead(workspace.root)
         const plan = previewVersionMap(workspace.root, bytes.toString('utf8'))
         historyApprovals.set(input, { map: input.map, hash: mapHash(bytes), plan: JSON.stringify(plan) })
         const rows = [
@@ -663,15 +664,22 @@ export function buildVerbTable(
       run: async (ctx, input: RenameFileInput) => {
         try {
           if (!ctx.resolvedTouchedPaths) throw new Error('Bridle did not provide resolved touched paths for housekeeping.rename_file.')
-          const prepared = await prepareRename(workspace, input)
-          if (prepared.plan.bystanderReferences.length) {
-            return fail(
-              `The rename was not made because it would change the meaning of other references: `
-              + `${prepared.plan.bystanderReferences.join('; ')} The agent must propose this change for you to decide.`,
-            )
+          const touched = ctx.resolvedTouchedPaths
+          const prepare = async () => {
+            const made = await prepareRename(workspace, input)
+            if (made.plan.bystanderReferences.length) {
+              throw new Error(
+                `The rename was not made because it would change the meaning of other references: `
+                + `${made.plan.bystanderReferences.join('; ')} The agent must propose this change for you to decide.`,
+              )
+            }
+            assertSamePathSet(touched, made.touchedPaths, 'The prepared rename')
+            return made
           }
-          assertSamePathSet(ctx.resolvedTouchedPaths, prepared.touchedPaths, 'The prepared rename')
-          const renamed = await workspace.renameFile(input.path, input.newPath)
+          let prepared = await prepare()
+          // Prepared again when more of the document's history came before it moved (version-moves.ts `withMoveReady`).
+          const renamed = await withMoveReady(workspace.root, [input.path], (run) => workspace.exclusiveAll(run),
+            () => workspace.renameFile(input.path, input.newPath), async () => { prepared = await prepare() })
           if (renamed.file.path !== prepared.plan.toPath) {
             throw new Error(`The rename landed at ${renamed.file.path}, but the prepared destination was ${prepared.plan.toPath}.`)
           }

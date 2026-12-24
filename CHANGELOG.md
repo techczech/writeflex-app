@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.29.0-alpha.17] — 2026-12-24
+
+### Changed
+- Files open at once while OneDrive is still downloading others. Before, a few unfinished downloads could hold up every other file, including files already on your Mac. A file that is itself only in OneDrive still has to download before it opens.
+- Starting WriteFlex no longer freezes while version history downloads. The Versions list shows what has arrived and fills in as more comes.
+- Saving no longer rewrites the whole search cache. WriteFlex now saves the cache at most every ten minutes, and when you close the window or quit.
+- WriteFlex checks a synced folder for conflict copies more quickly.
+
+### Fixed
+- A file opened from Finder could leave a blank window.
+- Search could say "No matches" before it had read every document.
+- A keyboard shortcut could do nothing if WriteFlex saved a setting at the same moment.
+- Editing shortcuts you had changed could be missing in the first document you opened, and could still work in other open documents after you reset them.
+
+### Known limits
+- If a download is completely stuck, WriteFlex can still hang when you quit.
+- While version history is still downloading, renaming or moving a document can take up to 30 seconds. WriteFlex may then ask you to try again later; nothing is changed.
+
 ## [0.29.0-alpha.16] — 2026-12-22
 
 Git sync is experimental and off by default.

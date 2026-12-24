@@ -199,13 +199,14 @@ test.each(['invalidate', 'clear'] as const)('%s revokes reads already running an
   const started = gate()
   const releaseOld = gate()
   const index = new SearchIndex(async (path) => {
-    if (path === 'running.md') {
-      started.release()
+    if (path.startsWith('running')) {
+      if (path === 'running-2.md') started.release()
       await releaseOld.promise
     }
     return path
-  }, () => [], 1)
-  const files = ['running.md', 'queued.md'].map((path) => ({ path, modifiedAt: 1, size: 10 }))
+  }, () => [])
+  // Two reads at a time: the third waits.
+  const files = ['running-1.md', 'running-2.md', 'queued.md'].map((path) => ({ path, modifiedAt: 1, size: 10 }))
   const older = index.refresh(files)
   await started.promise
   if (action === 'clear') index.clear()
@@ -213,10 +214,10 @@ test.each(['invalidate', 'clear'] as const)('%s revokes reads already running an
   releaseOld.release()
   await older
   expect(index.size).toBe(0)
-  expect(index.reads).toBe(1)
+  expect(index.reads).toBe(2)
   await index.refresh(files)
-  expect(index.size).toBe(2)
-  expect(index.reads).toBe(3)
+  expect(index.size).toBe(3)
+  expect(index.reads).toBe(5)
 })
 
 const badSnapshots: Array<[string, (valid: string) => string]> = [

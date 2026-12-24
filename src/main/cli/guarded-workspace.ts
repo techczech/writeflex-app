@@ -1,5 +1,5 @@
 import { DocumentReadRefused, asFileSystemError, readDocumentBytesGuarded, readDocumentFile } from '../guarded-document-read'
-import { SEARCH_INDEX_READ_CONCURRENCY, SearchIndex } from '../search-index'
+import { SearchIndex } from '../search-index'
 import { pieceTitle } from '../search-query'
 import { Workspace, extractFrontmatterTags, type FileReadResult } from '../workspace'
 
@@ -22,7 +22,7 @@ export class CommandLineWorkspace extends Workspace {
   override readonly searchIndex = new SearchIndex(
     async (path) => (await readDocumentBytesGuarded(this, path)).bytes.toString('utf8'),
     extractFrontmatterTags,
-    SEARCH_INDEX_READ_CONCURRENCY,
+    undefined,
     pieceTitle,
   )
 

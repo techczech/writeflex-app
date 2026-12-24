@@ -31,7 +31,7 @@ const probe = String.raw`
   void mock.module('./src/main/ipc.ts', () => ({
     bindWorkspace: async (state, root) => {
       if (bindBehaviour === 'throws') throw new Error('bind failed')
-      state.workspace = { root }
+      state.workspace = { root, exclusiveAll: (run) => run(), searchIndex: { close: async () => {} } }
     },
     flushPendingFocus: () => {},
   }))
@@ -78,9 +78,9 @@ const probe = String.raw`
   const notes = join(home, 'Notes')
   await mkdir(notes, { recursive: true })
   const source = registerWindow(fakeWindow('source'))
-  source.workspace = { root: join(home, 'A') }
+  source.workspace = { root: join(home, 'A'), searchIndex: { close: async () => {} } }
   const hidden = registerWindow(fakeWindow('hidden'))
-  hidden.workspace = { root: notes }
+  hidden.workspace = { root: notes, searchIndex: { close: async () => {} } }
   pending.set(hidden, source)
 
   const pendingResult = await manager.openFolder(null, notes)

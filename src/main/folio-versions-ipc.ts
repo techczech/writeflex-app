@@ -3,7 +3,7 @@ import { readCursorFacts, readFolioCues, type CueSources } from './folio-version
 import { readBytes } from './cli/guarded-fs'
 import { FolioVersionStore } from './folio-versions'
 import { readVersionContents, readVersionsListing, type VersionsTabSources } from './folio-versions-tab'
-import { readMovedVersions } from './version-moves'
+import { allVersions } from './version-moves'
 import { snapshotHashesOf, versionTextReader } from './cli/history-store'
 import { defaultCompareSources, defaultReaderSources } from './folio-version-sources'
 import { compareFolioPart, compareFolioVersions, FolioCompareRefused, type FolioCompareSources } from './folio-version-compare'
@@ -61,7 +61,7 @@ export function defaultVersionsSources(workspace: Workspace): VersionsTabSources
   return {
     workspace,
     folioVersions: new FolioVersionStore(workspace),
-    fileVersions: () => readMovedVersions(workspace.root),
+    fileVersions: () => allVersions(workspace.root),
     readSnapshot: (snapshotId) => versionTextReader(workspace.root).readSnapshotContent(snapshotId),
   }
 }

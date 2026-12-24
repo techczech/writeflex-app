@@ -34,8 +34,8 @@
  * Electron-free: the app passes its folder in; the command line derives the standard locations.
  */
 import { createHmac, createHash, randomBytes, timingSafeEqual } from 'node:crypto'
-import { constants } from 'node:fs'
-import { chmod, lstat, mkdir, open, readFile, rename, unlink, writeFile } from 'node:fs/promises'
+import { chmodSync, closeSync, constants, lstatSync, mkdirSync, openSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { lstat, open, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { localProcess, processStartedAt, type LocalProcessSeams } from './local-process'
 
@@ -48,54 +48,58 @@ export const replyKeyPath = (folder: string, root: string): string => join(folde
 
 const ownedByThisUser = (uid: number): boolean => typeof process.getuid !== 'function' || uid === process.getuid()
 
-/** Make (or replace) the key for `root` in `folder` and return it. The app's side; throws if it cannot. */
-export async function createReplyKey(folder: string, root: string): Promise<Buffer> {
-  await mkdir(folder, { recursive: true, mode: 0o700 })
-  const info = await lstat(folder)
+/** Written whole under a temporary name in `target`'s folder, for this user only, then renamed in. */
+function placeWhole(target: string, staged: string, bytes: Buffer | string): void {
+  const file = openSync(staged, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600)
+  try {
+    try { writeFileSync(file, bytes) } finally { closeSync(file) }
+    renameSync(staged, target)
+  } catch (error) {
+    try { unlinkSync(staged) } catch { /* nothing left behind */ }
+    throw error
+  }
+}
+
+/**
+ * Make (or replace) the key for `root` in `folder` and return it. The app's side; throws if it cannot.
+ *
+ * Made at once, on the calling thread: a document may be edited as soon as it shows, and from then on the
+ * command line must find the app. An asynchronous write would wait for Node's shared file threads, which may
+ * all be waiting for downloads; this folder is the app's own, on this computer's disk.
+ */
+export function createReplyKey(folder: string, root: string): Buffer {
+  mkdirSync(folder, { recursive: true, mode: 0o700 })
+  const info = lstatSync(folder)
   if (!info.isDirectory() || !ownedByThisUser(info.uid)) throw new Error(`${folder} is not a folder of this user's, so no reply key was made.`)
-  if ((info.mode & 0o077) !== 0) await chmod(folder, 0o700)
+  if ((info.mode & 0o077) !== 0) chmodSync(folder, 0o700)
   const key = randomBytes(REPLY_KEY_BYTES)
-  const staged = join(folder, `.${keyFileName(root)}.${randomBytes(4).toString('hex')}.tmp`)
-  const handle = await open(staged, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600)
-  try {
-    await handle.writeFile(key)
-    await handle.sync().catch(() => {})
-  } catch (error) {
-    await handle.close().catch(() => {})
-    await unlink(staged).catch(() => {})
-    throw error
-  }
-  await handle.close()
-  try {
-    await rename(staged, replyKeyPath(folder, root))
-  } catch (error) {
-    await unlink(staged).catch(() => {})
-    throw error
-  }
+  placeWhole(replyKeyPath(folder, root), join(folder, `.${keyFileName(root)}.${randomBytes(4).toString('hex')}.tmp`), key)
   return key
 }
 
-/** Remove the key for `root` and the app's presence record beside it. The app's side, when it closes the Collection. */
-export async function removeReplyKey(folder: string, root: string): Promise<void> {
-  await unlink(replyKeyPath(folder, root)).catch(() => {})
-  await unlink(presencePath(folder, root)).catch(() => {})
+/** Remove the key for `root` and the app's presence record beside it, at once. The app's side, when it closes the Collection. */
+export function removeReplyKey(folder: string, root: string): void {
+  for (const path of [replyKeyPath(folder, root), presencePath(folder, root)]) {
+    try { unlinkSync(path) } catch { /* not there */ }
+  }
 }
 
 /** Where the app records which process of its holds the key for `root` (local application data, never synced). */
 export const presencePath = (folder: string, root: string): string => join(folder, keyFileName(root).replace(/\.key$/, '.app.json'))
 
 /**
- * Record that this process holds the key for `root`: its process id and start time. Written whole and
- * renamed in, beside the key. Best effort: without it the command line treats the key as live.
+ * Record, at once, that this process holds the key for `root`: its process id and start time (null while
+ * that is not known yet: the command line then takes a running process of that id for the app). Written
+ * whole and renamed in, beside the key. Best effort: without it the command line treats the key as live.
  */
+export function recordAppPresence(folder: string, root: string, startedAt: number | null, pid = process.pid): void {
+  placeWhole(presencePath(folder, root), join(folder, `.${keyFileName(root)}.${randomBytes(4).toString('hex')}.app.tmp`),
+    JSON.stringify({ version: 1, pid, processStartedAt: startedAt }))
+}
+
+/** `recordAppPresence` once the process's start time is known. */
 export async function writeAppPresence(folder: string, root: string, pid = process.pid): Promise<void> {
-  const record = JSON.stringify({ version: 1, pid, processStartedAt: await processStartedAt(pid) })
-  const staged = join(folder, `.${keyFileName(root)}.${randomBytes(4).toString('hex')}.app.tmp`)
-  await writeFile(staged, record, { mode: 0o600, flag: 'wx' })
-  try { await rename(staged, presencePath(folder, root)) } catch (error) {
-    await unlink(staged).catch(() => {})
-    throw error
-  }
+  recordAppPresence(folder, root, await processStartedAt(pid), pid)
 }
 
 /**

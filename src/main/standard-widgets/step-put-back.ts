@@ -1,4 +1,4 @@
-import { prepareVersionMove } from '../version-moves'
+import { beforeFirstChange, prepareVersionMove } from '../version-moves'
 /**
  * Putting back a widget step that moved documents (the own-folder step of Create and insert): its automatic
  * rollback, its undo and the clean-up of a step stopped by a crash. Step-specific on purpose: the shared
@@ -96,10 +96,11 @@ export async function putBackOne(ws: Workspace, realRoot: string, change: StepCh
       const refused = change.guard?.()
       if (refused) return { reason: refused, stop: true }
       ws.assertWritable()
+      const changedNothing = beforeFirstChange(ws.root)
       // Recorded once the unlink has succeeded (synchronous: still before any watcher event is handled).
       const move = moves.find(move => move.to === change.path)
       const history = move ? prepareVersionMove(ws.root, move.to, move.from, true) : null
-      try { unlinkSync(join(realRoot, ...change.path.split('/'))) } catch (error) { history?.cancel(); throw error }
+      try { unlinkSync(join(realRoot, ...change.path.split('/'))) } catch (error) { history?.cancel(); changedNothing(); throw error }
       history?.finish()
       ws.recordOwnWrite(change.path, 'absent')
       return 'restored'

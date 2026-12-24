@@ -13,13 +13,29 @@
  * Claim and pre-save settlement freeze resolved states before atomic saves replace identities.
  * Every in-process move holds the Collection write turn; pinned blocks stay synchronous, so
  * settlement cannot race another move in flight. Re-entrant copy saves see the destination hash.
+ *
+ * WAITING FOR ONEDRIVE. The history of a synced Collection (records, journal) may be online-only, and a
+ * read then waits for its download. Nothing here makes the main thread wait for that:
+ *  - a view asks `arrivedVersions` (what has been read so far; the rest follows, replica-history.ts);
+ *  - whatever must know the whole history awaits `versionHistoryRead` first, or runs inside
+ *    `withMoveReady` (a move). The synchronous steps below then use what was read, wait for nothing, and
+ *    REFUSE (`VersionHistoryNotRead`, nothing written) when part of it is still unread;
+ *  - a move waits OUTSIDE the Collection's write turn, and looks again inside it, last in the very tick of its
+ *    first change (`beforeFirstChange`, asked by every step that changes something): what came before that is
+ *    read outside the turn too, and the turn is asked for again. From its first change on it keeps one view of
+ *    the history;
+ *  - a save needs the journal alone, and waits only briefly for that (`settleBeforeSave`).
  */
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash, randomUUID } from 'node:crypto'
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync } from 'node:fs'
 import { dirname, join, posix } from 'node:path'
 import { parseVersionLine, type Version } from '../engine'
 import { appendStoreLineSync } from './checked-store-append'
-import { readReplicaRecordsSync, versionOfReplica } from './replica-versions'
+import { bringBytesHere, bytesAreHere, deliver, fileStamp, inLane, wasNotDelivered } from './bytes-here'
+import { MAX_GUARDED_DOCUMENT_BYTES } from './guarded-document-read'
+import { withinGrace } from './replica-save-cycles'
+import { replicaHistoryFor, versionOfReplica, type ReplicaRecord } from './replica-versions'
 import { assertCollectionWritable } from './collection-write-gate'
 import { isListedPath, realLocation } from './document-path'
 import { historyPath, ordinary, fileHash, moveEvidence, relativeHistoryPath } from './version-move-evidence'
@@ -31,37 +47,62 @@ const JOURNAL = '.writeflex/versions.jsonl'
  *  `.writeflex` is the app's own folder, so a `versions…jsonl` there can only be this journal's copy. */
 const JOURNAL_COPY = /^versions[- ].+\.jsonl$/
 
-/** Rows of one journal file; [] when absent, a link or not a file. Lines are validated one by one. */
-function journalRows(path: string): JournalRecord[] {
+/** The rows of a journal file as last read, with the form of the file they were read from. */
+const journalsRead = new Map<string, { stamp: string; rows: JournalRecord[] }>()
+const JOURNAL_FLAGS = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
+
+/** What a Collection's moves are settled by, read one file at a time (bytes-here.ts). */
+const movesLane = (root: string): string => `moves:${root}`
+
+/** Read one journal file asynchronously, so that `journalRows` finds its rows. Never rejects. */
+const readJournalAhead = (root: string, path: string): Promise<void> => inLane(movesLane(root), 1, () => deliver(path, async (handle) => {
+  const info = await handle.stat({ bigint: true })
+  if (info.isFile()) journalsRead.set(path, { stamp: fileStamp(info), rows: parseJournal(await handle.readFile('utf8')) })
+}))
+
+/** Rows of one journal file; [] when absent, a link or not a file. Read again only when the file changed; refused
+ *  when it was asked for and did not come, because reading it here would hold the app while it is asked for again. */
+function journalRows(path: string): readonly JournalRecord[] {
   let fd: number
-  try { fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK) } catch (error) {
+  try { fd = openSync(path, JOURNAL_FLAGS) } catch (error) {
     if (['ENOENT', 'ELOOP'].includes((error as NodeJS.ErrnoException).code ?? '')) return []
     throw error
   }
   try {
-    if (!fstatSync(fd).isFile()) return []
-    const rows: JournalRecord[] = []
-    const lines = readFileSync(fd, 'utf8').split('\n')
-    // Parse a complete final record even without a newline; malformed tails have no authority.
-    for (const line of lines) {
-      const version = parseVersionLine(line)
-      if (version) { rows.push(version); continue }
-      try {
-        const row = JSON.parse(line)
-        if (row?.kind === 'version-paths' && typeof row.id === 'string' && Array.isArray(row.assignments) && row.assignments.every((a: Assignment) => typeof a.id === 'string' && historyPath(a.from) && historyPath(a.to))) {
-          if (['reattachedIds', 'heldBackIds'].some(key => row[key] !== undefined && (!Array.isArray(row[key]) || !row[key].every((id: unknown) => typeof id === 'string')))) continue
-          if (row.destinationIds !== undefined && (!Array.isArray(row.destinationIds) || !row.destinationIds.every((id: unknown) => typeof id === 'string'))) continue
-          if (row.evidence) {
-            historyPath(row.evidence.from); historyPath(row.evidence.to)
-            if (row.evidence.beforeHash !== undefined && !/^[a-f0-9]{64}$/.test(row.evidence.beforeHash)) continue
-            if (!Number.isFinite(row.evidence.dev) || !Number.isFinite(row.evidence.ino) || (row.evidence.hash !== undefined && !/^[a-f0-9]{64}$/.test(row.evidence.hash))) continue
-          }
-          rows.push(row)
-        } else if (row?.kind === 'version-paths-finish' && typeof row.id === 'string' && ['done', 'cancelled'].includes(row.state)) rows.push(row)
-      } catch { /* Unknown or malformed records have no authority. */ }
-    }
+    const info = fstatSync(fd, { bigint: true })
+    if (!info.isFile()) return []
+    const known = journalsRead.get(path)
+    if (known?.stamp === fileStamp(info)) return known.rows
+    if (wasNotDelivered(path)) throw new VersionHistoryNotRead()
+    const rows = parseJournal(readFileSync(fd, 'utf8'))
+    journalsRead.set(path, { stamp: fileStamp(info), rows })
     return rows
   } finally { closeSync(fd) }
+}
+
+/** Lines are validated one by one. */
+function parseJournal(text: string): JournalRecord[] {
+  const rows: JournalRecord[] = []
+  const lines = text.split('\n')
+  // Parse a complete final record even without a newline; malformed tails have no authority.
+  for (const line of lines) {
+    const version = parseVersionLine(line)
+    if (version) { rows.push(version); continue }
+    try {
+      const row = JSON.parse(line)
+      if (row?.kind === 'version-paths' && typeof row.id === 'string' && Array.isArray(row.assignments) && row.assignments.every((a: Assignment) => typeof a.id === 'string' && historyPath(a.from) && historyPath(a.to))) {
+        if (['reattachedIds', 'heldBackIds'].some(key => row[key] !== undefined && (!Array.isArray(row[key]) || !row[key].every((id: unknown) => typeof id === 'string')))) continue
+        if (row.destinationIds !== undefined && (!Array.isArray(row.destinationIds) || !row.destinationIds.every((id: unknown) => typeof id === 'string'))) continue
+        if (row.evidence) {
+          historyPath(row.evidence.from); historyPath(row.evidence.to)
+          if (row.evidence.beforeHash !== undefined && !/^[a-f0-9]{64}$/.test(row.evidence.beforeHash)) continue
+          if (!Number.isFinite(row.evidence.dev) || !Number.isFinite(row.evidence.ino) || (row.evidence.hash !== undefined && !/^[a-f0-9]{64}$/.test(row.evidence.hash))) continue
+        }
+        rows.push(row)
+      } else if (row?.kind === 'version-paths-finish' && typeof row.id === 'string' && ['done', 'cancelled'].includes(row.state)) rows.push(row)
+    } catch { /* Unknown or malformed records have no authority. */ }
+  }
+  return rows
 }
 
 /**
@@ -78,23 +119,13 @@ function journalRows(path: string): JournalRecord[] {
  *    row>` (the same on every read), so both sides' metadata is visible. Once this Mac has written a row
  *    under that derived id itself (renamed it), the journal's row stands for it too.
  */
-function journal(root: string): JournalRecord[] {
-  let path: string
-  try { path = ordinary(root, JOURNAL) } catch (error) {
-    if (!['ENOENT', 'ELOOP'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error
-    path = ''
-  }
-  const rows = path ? journalRows(path) : []
-  let folder: string
-  try { folder = ordinary(root, '.writeflex') } catch { return rows }
-  let copies: string[] = []
-  try { copies = readdirSync(folder).filter(name => JOURNAL_COPY.test(name)).sort() } catch { return rows }
+function mergedJournal(root: string): JournalRecord[] {
+  const { own: path, copies } = journalFiles(root)
+  const rows = path ? [...journalRows(path)] : []
   if (!copies.length) return rows
   const own = new Set(rows.filter(row => !('kind' in row)).map(row => (row as Version).id))
   const seen = new Set(rows.map(row => JSON.stringify(row)))
-  for (const name of copies) {
-    let copy: string
-    try { copy = ordinary(root, `.writeflex/${name}`) } catch { continue }
+  for (const copy of copies) {
     // A version first met in this copy: this copy's rows for it are its history (in this copy's order).
     const introduced = new Set<string>()
     for (const row of journalRows(copy)) {
@@ -116,6 +147,51 @@ function journal(root: string): JournalRecord[] {
   return rows
 }
 
+/** The journal, for whatever acts on it: refused while a file an unfinished copy is recognised by has not come. */
+function journal(root: string): JournalRecord[] {
+  const rows = mergedJournal(root)
+  if (unfinishedCopies(root, rows).some(wasNotDelivered)) throw new VersionHistoryNotRead()
+  return rows
+}
+
+/** The files that unfinished copies are recognised by: their bytes decide whether the copy was made. */
+function unfinishedCopies(root: string, rows: JournalRecord[]): string[] {
+  const finished = finishState(rows)
+  return rows.flatMap(row => {
+    if (!('kind' in row) || row.kind !== 'version-paths' || !row.evidence?.hash || finished.has(row.id)) return []
+    try { return [ordinary(root, row.evidence.to)] } catch { return [] }
+  })
+}
+
+/** Where this Collection's journal and sync's copies of it stand, in the order they are read. */
+function journalFiles(root: string): { own: string | null; copies: string[] } {
+  let own: string | null = null
+  try { own = ordinary(root, JOURNAL) } catch (error) {
+    if (!['ENOENT', 'ELOOP'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error
+  }
+  try {
+    const names = readdirSync(ordinary(root, '.writeflex')).filter(name => JOURNAL_COPY.test(name)).sort()
+    return { own, copies: names.flatMap(name => { try { return [ordinary(root, `.writeflex/${name}`)] } catch { return [] } }) }
+  } catch { return { own, copies: [] } }
+}
+
+/**
+ * What settling this Collection's moves reads: its journal, and any file an unfinished copy is recognised by.
+ * Undefined when all of it is here already, so a caller awaits only when there is something to wait for.
+ */
+export function versionMovesHere(root: string): Promise<void> | undefined {
+  let files: string[]
+  try { const { own, copies } = journalFiles(root); files = own ? [own, ...copies] : copies } catch { return undefined }
+  const unread = files.filter(path => {
+    try { return journalsRead.get(path)?.stamp !== fileStamp(lstatSync(path, { bigint: true })) } catch { return false }
+  })
+  return unread.length ? Promise.all(unread.map(path => readJournalAhead(root, path))).then(() => copiedFilesHere(root)) : copiedFilesHere(root)
+}
+
+function copiedFilesHere(root: string): Promise<void> | undefined {
+  try { return bringBytesHere(movesLane(root), unfinishedCopies(root, mergedJournal(root))) } catch { return undefined }
+}
+
 /** Listed files include dot-named documents; the bin is a recovery source only. */
 export function isHistoryMapPath(path: string, source = false): boolean {
   return isListedPath(path, 'file') || (source && path.startsWith('.folio-bin/') && isListedPath(path.slice('.folio-bin/'.length), 'file'))
@@ -123,11 +199,123 @@ export function isHistoryMapPath(path: string, source = false): boolean {
 
 /** Replica versions (replica-versions.ts) come first: they are immutable per-version files that every
  *  replica writes for itself, and a move recorded later in the journal assigns them by id like any other. */
-function projectMovedVersions(root: string) { return projectVersionRows([...readReplicaRecordsSync(root).map(versionOfReplica), ...journal(root)], e => moveEvidence(root, e)) }
+function project(root: string, records: readonly ReplicaRecord[]) { return projectVersionRows([...records.map(versionOfReplica), ...journal(root)], e => moveEvidence(root, e)) }
+
+/** Part of this Collection's version history has not been read, so nothing that depends on all of it was done. */
+export class VersionHistoryNotRead extends Error {
+  override readonly name = 'VersionHistoryNotRead'
+  /** Without numbers: the version journal, or a file its moves are settled by. */
+  constructor(unread = 0, total = 0) {
+    super(`${unread
+      ? `WriteFlex has read ${total - unread} of the ${total} entries in this Collection’s version history; the rest are still being downloaded or could not be read.`
+      : 'The record of this Collection’s versions is still being downloaded or could not be read.'} Nothing was changed. Try again when it has arrived.`)
+  }
+}
+
+/** How long a move, restore or attachment waits for the history before it is refused. */
+const HISTORY_WAIT_MS = 30_000
+/** The same inside the Collection's write turn, where saves wait behind it, and for the one file being moved. */
+export const HISTORY_WAIT_IN_TURN_MS = 5_000
+
+/** An operation that runs on the whole history of a Collection, read before it began. */
+type Operation = {
+  /** It has made its first change (or is over): from then on its view of the history stands. */
+  changed: boolean
+  /** Why it may not make its first change; every later step of the attempt is then refused too. */
+  refused: VersionHistoryNotRead | null
+  /** Throws when something it needs has not been read. */
+  look: () => void
+}
+
+/** By Collection, the operation now running (its async context: `historyHeld`). */
+const readFor = new AsyncLocalStorage<ReadonlyMap<string, Operation>>()
+
+function lookAgain(operation: Operation): void {
+  if (operation.refused) throw operation.refused
+  try { operation.look() } catch (error) {
+    if (error instanceof VersionHistoryNotRead) operation.refused = error
+    throw error
+  }
+}
+
+/**
+ * Asked in the tick of every write, move or removal a move can begin with, nothing awaited between the two. For the
+ * first of an operation it looks once more whether any of the history is unread: then it throws, nothing has been
+ * changed, and `betweenTurns` makes the attempt again. Outside such an operation, and after its first change, nothing.
+ * Answers what to call when the change asked for failed and changed nothing (a link this disk cannot make): it then
+ * does not count as the first, and the next one looks again. Does nothing when an earlier change was the first.
+ */
+export function beforeFirstChange(root: string): () => void {
+  const operation = readFor.getStore()?.get(root)
+  if (!operation || operation.changed) return () => {}
+  lookAgain(operation)
+  operation.changed = true
+  return () => { operation.changed = false }
+}
+
+/**
+ * The whole version history of `root` has been read, up to what stands there now; the journal too. Awaited
+ * by everything that acts on all of a document's versions, before its synchronous step. Refused with
+ * `VersionHistoryNotRead` when it has not been read within `waitMs` or part of it cannot be read.
+ */
+export async function versionHistoryRead(root: string, waitMs = HISTORY_WAIT_MS): Promise<void> {
+  const until = Date.now() + waitMs
+  const history = replicaHistoryFor(root)
+  const refuse = (): never => { const { unread, total } = history.arrived(); throw new VersionHistoryNotRead(unread, total) }
+  if (!await withinGrace(versionMovesHere(root) ?? Promise.resolve(), waitMs)) refuse()
+  journal(root) // refuses when it did not come
+  for (let before = Infinity; ;) {
+    const { unread } = history.arrived({ present: false })
+    if (!unread) return
+    // A whole reading that left as many unread as before met files that cannot be read now.
+    if (unread >= before) refuse()
+    before = unread
+    if (!await withinGrace(history.load(), until - Date.now())) refuse()
+  }
+}
+
+/**
+ * `work` on the history as it was read for its operation, by default one that has made its first change already: a
+ * record sync delivers meanwhile counts as arriving after it, so it neither refuses a step nor stops a roll-back half way.
+ */
+export const historyHeld = <T>(root: string, work: () => Promise<T>, operation: Operation = { changed: true, refused: null, look() {} }): Promise<T> =>
+  readFor.run(new Map([...(readFor.getStore() ?? []), [root, operation]]), work)
+
+/** Every version, for a synchronous step that must know all of them: refuses when part is unread. */
+function projectMovedVersions(root: string) {
+  const { records, unread, total } = replicaHistoryFor(root).arrived()
+  if (unread && !readFor.getStore()?.has(root)) throw new VersionHistoryNotRead(unread, total)
+  return project(root, records)
+}
 
 export function readHeldBackVersions(root: string): Version[] { return projectMovedVersions(root).heldBack }
 
 export function readMovedVersions(root: string): Version[] { return projectMovedVersions(root).visible }
+
+/** How long a view waits for records, so that a Collection on this disk is listed whole the first time. */
+const VIEW_WAIT_MS = 100
+
+/**
+ * For a view that is shown again when more arrives (replica-history.ts `onArrived`): the versions read so
+ * far. Each is exact (its own record and the journal decide its name and path); others may be missing yet.
+ */
+export async function arrivedVersions(root: string, waitMs = VIEW_WAIT_MS): Promise<Version[]> {
+  const history = replicaHistoryFor(root)
+  await Promise.all([versionMovesHere(root), withinGrace(history.load(), waitMs)])
+  return project(root, history.arrived().records).visible
+}
+
+/** For a reader with nothing to show until it has them: every version that can be read, however long that takes. */
+export async function allVersions(root: string): Promise<Version[]> {
+  const history = replicaHistoryFor(root)
+  await Promise.all([versionMovesHere(root), history.load()])
+  return project(root, history.arrived().records).visible
+}
+
+/** Whether nothing of the history is outstanding, without waiting for what is: that is asked for, and `onArrived` tells. */
+export async function versionHistoryIsRead(root: string): Promise<boolean> {
+  return versionHistoryRead(root, VIEW_WAIT_MS).then(() => true, () => false)
+}
 
 /** Collection-wide notice: held-back versions are never offered as restorable file versions. */
 export function waitingVersionHistory(root: string): Array<{ from: string; count: number }> {
@@ -145,6 +333,7 @@ function append(root: string, record: MoveRecord | Finish): void {
 
 /** Called before a known move, including a folder move. No versions means no journal write. */
 export function prepareVersionMove(root: string, from: string, to: string, copy = false): { id: string | null; finish(): void; cancel(): void } {
+  beforeFirstChange(root)
   settleVersionMoves(root)
   historyPath(from); historyPath(to)
   if (!readMovedVersions(root).length) return { id: null, finish() {}, cancel() {} }
@@ -168,6 +357,8 @@ export function prepareVersionMove(root: string, from: string, to: string, copy 
   const evidence: Evidence = { from, to, dev: info.dev, ino: info.ino, ...(info.isFile() ? { beforeHash: fileHash(source) } : {}), ...(copy && info.isFile() ? { hash: fileHash((() => { try { return ordinary(root, to) } catch { return source } })()) } : {}) }
   if (copy && info.isFile() && !evidence.hash) throw new Error('This file is too large to identify a history copy safely.')
   append(root, { kind: 'version-paths', id, assignments, destinationIds, evidence })
+  // A journal made just now came from nowhere else: read at once, so that a later look does not take it for new history.
+  if (!records.length) mergedJournal(root)
   return {
     id,
     finish() {
@@ -197,6 +388,7 @@ export function versionMovesForRestore(root: string, turns: ReadonlyArray<{ star
 /** Bridle restores snapshots rather than calling Workspace.renameFile. Carry the exact
  * reversed move map in durable intents before that restore, including chains across turns. */
 export function prepareVersionRestore(root: string, moves: ReadonlyArray<{ from: string; to: string }>): { settle(): void } {
+  if (!moves.length) return { settle() {} }
   const rows = journal(root)
   const states = finishState(rows)
   const groups = new Map<string, { from: string; to: string; evidenceTo: string; hash?: string; assignments: Assignment[] }>()
@@ -252,31 +444,165 @@ export function finishVersionMove(root: string, id: string | null): void {
 }
 
 /** Freeze recovered moves. Cancellation is allowed only at fresh owner claim or before
- * a save in the Collection write turn; heartbeat checks may observe a move in flight. */
-export function settleVersionMoves(root: string, cancelBeforeMove = false): void {
+ * a save in the Collection write turn; heartbeat checks may observe a move in flight. A claim that settles
+ * after the Collection is already in use (its journal had to be downloaded) cancels only moves begun before it. */
+export function settleVersionMoves(root: string, cancelBeforeMove: boolean | { begunBefore: number } = false): void {
   const rows = journal(root)
   const finished = finishState(rows)
   for (const row of rows) {
     if ('kind' in row && row.kind === 'version-paths' && row.evidence && !finished.has(row.id)) {
       const evidence = moveEvidence(root, row.evidence)
-      if (evidence === 'happened' || (cancelBeforeMove && evidence === 'not-happened')) {
+      const mayCancel = typeof cancelBeforeMove === 'object' ? (row.ts ?? 0) <= cancelBeforeMove.begunBefore : cancelBeforeMove
+      if (evidence === 'happened' || (mayCancel && evidence === 'not-happened')) {
         append(root, { kind: 'version-paths-finish', id: row.id, state: evidence === 'happened' ? 'done' : 'cancelled' })
       }
     }
   }
 }
 
-export async function withVersionMove<T>(root: string, from: string, to: string, move: () => Promise<T>): Promise<T> {
+/** How long a save waits for a journal that is still being downloaded. */
+const SAVE_WAIT_MS = 250
+
+/**
+ * `settleVersionMoves` before the bytes of a document are replaced. A journal OneDrive does not deliver never
+ * holds up saving: the save goes on without settling. If a crash cut a move of that document short, the file the
+ * move is recognised by is then gone, so its earlier versions are held back until the writer attaches them.
+ */
+export async function settleBeforeSave(root: string, cancelBeforeMove = false): Promise<void> {
+  const reading = versionMovesHere(root)
+  try {
+    if (!reading || await withinGrace(reading, SAVE_WAIT_MS)) return settleVersionMoves(root, cancelBeforeMove)
+  } catch (error) { if (!(error instanceof VersionHistoryNotRead)) throw error }
+  console.warn('WriteFlex saved before the version-history journal had been downloaded; a later save settles its moves.', { root })
+}
+
+/** How often a move asks for the write turn: again each time more history came while it waited for it. */
+const TURNS_ASKED = 5
+
+/** Thrown inside the write turn, before anything is changed: something a move needs has not been read. */
+class HistoryCameMeanwhile extends VersionHistoryNotRead {}
+
+/** The files a move needed when it was last read for, in the form they then had. */
+type FilesRead = ReadonlyMap<string, string>
+const formNow = (path: string): string => { try { return fileStamp(lstatSync(path, { bigint: true })) } catch { return '' } }
+
+/** Read all that moving `files` needs: the history, and the bytes of each that has versions. Not in the write turn. */
+async function readForMove(root: string, files: readonly string[], waitMs: number): Promise<FilesRead> {
+  await versionHistoryRead(root, waitMs)
+  return historyHeld(root, async () => {
+    for (const file of files) await movedFileHere(root, file)
+    return new Map(filesNeeded(root, files).map((path) => [path, formNow(path)]))
+  })
+}
+
+/** The files whose bytes a move of `files` reads: those with versions, and the copies unfinished moves left. */
+function filesNeeded(root: string, files: readonly string[]): string[] {
+  const moved = files.flatMap((file) => { const path = movedFileToRead(root, file); return path ? [path] : [] })
+  return [...unfinishedCopies(root, mergedJournal(root)), ...moved]
+}
+
+/** Whether the journal at `path` can be read without waiting: read already, or the same file on this disk with rows
+ *  added since (by a move or a save whose turn came first). */
+function journalIsHere(path: string): boolean {
+  let info
+  try { info = lstatSync(path, { bigint: true }) } catch { return true }
+  if (!info.isFile() || info.size === 0n) return true
+  const known = journalsRead.get(path)?.stamp
+  return known === fileStamp(info) || (info.blocks !== 0n && !!known?.startsWith(`${info.dev}:${info.ino}:`) && !wasNotDelivered(path))
+}
+
+/** Refuses when a move would act on part of the history or wait for a download. Looks at names and file states only. */
+function assertNothingCame(root: string, files: readonly string[], read: FilesRead): void {
+  const { unread, total } = replicaHistoryFor(root).arrived({ present: false })
+  if (unread) throw new HistoryCameMeanwhile(unread, total)
+  const { own, copies } = journalFiles(root)
+  if (![...(own ? [own] : []), ...copies].every(journalIsHere)) throw new HistoryCameMeanwhile()
+  if (filesNeeded(root, files).some((path) => !bytesAreHere(path) && read.get(path) !== formNow(path))) throw new HistoryCameMeanwhile()
+}
+
+/** `step`, all that an operation changes and the checks and reads before it, on one view of the whole history. */
+export type OnWholeHistory = <R>(step: () => Promise<R>) => Promise<R>
+
+type BetweenTurns = {
+  /** Files whose bytes the move reads. */
+  files?: readonly string[]
+  /** Read before the first attempt too (left out by an operation that learns only in its turn whether it moves anything). */
+  first?: boolean
+  /** Before each attempt after the first, outside the turn: what was worked out for the last one is worked out anew. */
+  again?: () => Promise<void>
+}
+
+/**
+ * `attempt` asks for the write turn and, inside it, runs in `whole`: whether anything of the history is unread is
+ * looked at as `whole` begins and once more at the first change made in it (`beforeFirstChange`). If something is,
+ * the attempt changes nothing, whatever it answers or throws; what came is read outside the turn, and the attempt is
+ * made again. `TURNS_ASKED` turns at most, and as long as a move may wait for history; then refused, nothing changed.
+ */
+export async function betweenTurns<T>(root: string, attempt: (whole: OnWholeHistory) => Promise<T>, { files = [], first = true, again }: BetweenTurns = {}): Promise<T> {
+  // Part of an operation that holds the history already: that one waits, looks and is made again.
+  if (readFor.getStore()?.has(root)) return attempt((step) => step())
+  // Only waiting for the history counts: reading a large Collection to plan the links is the operation's own time.
+  let left = HISTORY_WAIT_MS
+  const readOutside = async (): Promise<FilesRead> => {
+    const began = Date.now()
+    try { return await readForMove(root, files, left) } finally { left = Math.max(0, left - (Date.now() - began)) }
+  }
+  let read: FilesRead = first ? await readOutside() : new Map()
+  for (let asked = 1; ; asked += 1) {
+    const operation: Operation = { changed: false, refused: null, look: () => assertNothingCame(root, files, read) }
+    try {
+      const answer = await attempt(async (step) => { lookAgain(operation); return historyHeld(root, step, operation) })
+      if (!operation.refused) return answer
+    } catch (error) {
+      if (!operation.refused) throw error
+    } finally { operation.changed = true } // Over: nothing it left running is refused for it.
+    if (asked === TURNS_ASKED || left === 0) throw operation.refused
+    read = await readOutside()
+    await again?.()
+  }
+}
+
+/**
+ * Move `files` (and whatever else `work` moves): `turn` is the Collection's write turn, and `work`, run inside it, the
+ * checks of what is moved and of the place it goes to, and the move. All waiting for history is done before the turn.
+ * `work` may run more than once, and changes nothing but in its last run. `again`: as for `betweenTurns`.
+ */
+export const withMoveReady = <T>(root: string, files: readonly string[], turn: (run: () => Promise<T>) => Promise<T>, work: () => Promise<T>, again?: () => Promise<void>): Promise<T> =>
+  betweenTurns(root, (whole) => turn(() => whole(work)), { files, again })
+
+/**
+ * Carry the versions of `from` with `move`, which starts in the same tick. Its caller waited (`withMoveReady`). A `move`
+ * whose first way failed and moved nothing calls `lookAgain` in the tick of its second: a version that came meanwhile is
+ * not in the intent, so that throws, the intent is cancelled and the attempt is made again.
+ */
+export async function withVersionMove<T>(root: string, from: string, to: string, move: (lookAgain: () => void) => Promise<T>): Promise<T> {
+  const changedNothing = beforeFirstChange(root)
+  const lookAgain = (): void => { changedNothing(); beforeFirstChange(root) }
   let intent: ReturnType<typeof prepareVersionMove>
   try { intent = prepareVersionMove(root, from, to) } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ELOOP') throw error
     console.warn('The file rename will proceed, but its history cannot move through a linked path.', error)
-    return move()
+    return move(lookAgain)
   }
   let result: T
-  try { result = await move() } catch (error) { intent.cancel(); throw error }
+  try { result = await move(lookAgain) } catch (error) { intent.cancel(); throw error }
   intent.finish()
   return result
+}
+
+/** The file at `from` when its bytes will be read to identify it (`beforeHash`): it has versions to carry. */
+function movedFileToRead(root: string, from: string): string | null {
+  let path: string
+  try { path = ordinary(root, from); if (bytesAreHere(path) || lstatSync(path).size > MAX_GUARDED_DOCUMENT_BYTES) return null } catch { return null }
+  const own = from.toLowerCase()
+  return readMovedVersions(root).some(version => version.path.toLowerCase() === own) ? path : null
+}
+
+async function movedFileHere(root: string, from: string): Promise<void> {
+  const path = movedFileToRead(root, from)
+  if (path && (!await withinGrace(bringBytesHere(movesLane(root), [path]) ?? Promise.resolve(), HISTORY_WAIT_IN_TURN_MS) || wasNotDelivered(path))) {
+    throw new Error(`${from} is still being downloaded, so it was not moved. Try again when it has arrived.`)
+  }
 }
 
 export type HistoryFollowResult = { undo: string | null; attached: number; refused: Array<{ line: number; from: string; to: string; reason: string }> }

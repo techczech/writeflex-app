@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { lstat } from 'node:fs/promises'
-import { followVersionMap, historyPath, isHistoryMapPath, readHeldBackVersions, undoVersionMap, type HistoryFollowResult } from './version-moves'
+import { followVersionMap, HISTORY_WAIT_IN_TURN_MS, historyPath, isHistoryMapPath, readHeldBackVersions, undoVersionMap, versionHistoryIsRead, versionHistoryRead, type HistoryFollowResult } from './version-moves'
 import { VersionStore } from './versions'
 import type { Workspace } from './workspace'
 import { readBytes } from './cli/guarded-fs'
@@ -16,6 +16,7 @@ export type HistoryResult = HistoryFollowResult | { restored: number }
 export async function reattachVersionHistory(ws: Workspace, request: HistoryRequest, confirmOwner: () => Promise<void>, approval?: HistoryMapApproval): Promise<HistoryResult> {
   if ('undo' in request) {
     await confirmOwner()
+    await versionHistoryRead(ws.root, HISTORY_WAIT_IN_TURN_MS)
     return { restored: undoVersionMap(ws.root, request.undo) }
   }
   // Read without mutation first; confirm ownership before checking approval and appending anything.
@@ -24,13 +25,15 @@ export async function reattachVersionHistory(ws: Workspace, request: HistoryRequ
   if (approval && (request.map !== approval.map || createHash('sha256').update(bytes).digest('hex') !== approval.hash)) {
     throw new Error('History map changed since approval; preview again. Nothing was written.')
   }
+  await versionHistoryRead(ws.root, HISTORY_WAIT_IN_TURN_MS)
   return followVersionMap(ws.root, bytes.toString('utf8'), approval?.plan)
 }
 
-/** Read-only, active-document suggestion. Missing old names alone grant no write authority. */
+/** Read-only, active-document suggestion. Missing old names alone grant no write authority. Nothing is
+ * suggested until the whole history has been read: the first version of a path decides, and it may be unread. */
 export async function suggestHistoryAttachments(ws: Workspace, path: string): Promise<HistoryAttachment[]> {
   historyPath(path)
-  if (/[\t\r\n]/.test(path)) return []
+  if (/[\t\r\n]/.test(path) || !await versionHistoryIsRead(ws.root)) return []
   const digest = (text: string | Buffer): string => createHash('sha256').update(text).digest('hex')
   const current = digest(await readBytes(ws, path))
   const first = new Map<string, Awaited<ReturnType<VersionStore['list']>>[number]>()

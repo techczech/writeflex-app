@@ -24,7 +24,7 @@
  */
 import { guardFolioWrite, guardFolioFolderMove, finishFolioMove, guardFolioRemoval, carriesSetAsideIndex } from './folio-declaration'
 import { readDocumentBytesGuarded } from './guarded-document-read'
-import { withVersionMove } from './version-moves'
+import { withMoveReady, withVersionMove } from './version-moves'
 import { link, lstat, rename, unlink } from 'node:fs/promises'
 import { basename, join, posix } from 'node:path'
 import { assertCollectionWritable } from './collection-write-gate'
@@ -58,6 +58,8 @@ export type GuardedMoveOptions = {
   seams?: WriteSeams
   expect?: PathIdentity
   beforeCommit?: (commit: MoveCommit) => void
+  /** What the caller worked out for this move, worked out again when more of the history came first (`withMoveReady`). */
+  again?: () => Promise<void>
   /** @internal Test seam for volumes without hard links. */
   linkFile?: typeof link
 }
@@ -89,8 +91,8 @@ export async function moveDocumentGuarded(
   kind: PathKind,
   options: GuardedMoveOptions = {},
 ): Promise<void> {
-  const run = () => moveDocumentGuardedHeld(ws, from, to, kind, options)
-  return ws.exclusiveAll ? ws.exclusiveAll(run) : run()
+  // All waiting for history is done outside the turn: nothing is judged before it (version-moves.ts `withMoveReady`).
+  return withMoveReady(ws.root, kind === 'file' ? [from] : [], (run) => ws.exclusiveAll ? ws.exclusiveAll(run) : run(), () => moveDocumentGuardedHeld(ws, from, to, kind, options), options.again)
 }
 
 async function moveDocumentGuardedHeld(
@@ -139,7 +141,7 @@ async function moveDocumentGuardedHeld(
   if (!again || again.isSymbolicLink() || Number(again.ino) !== source.ino || Number(again.dev) !== source.dev) throw new GuardedMoveRefused('swapped', from, kind)
   const commit: MoveCommit = { moved: fileIdentityOf(again), sameName: caseOnly }
   // The Folio guard above refuses before the history intent is recorded.
-  await withVersionMove(ws.root, from, to, async () => {
+  await withVersionMove(ws.root, from, to, async (lookAgain) => {
     options.beforeCommit?.(commit)
     if (kind === 'folder' || caseOnly) {
       await rename(realFrom, realTo)
@@ -161,6 +163,7 @@ async function moveDocumentGuardedHeld(
         if (errorCode(error) === 'ENOENT') return null
         throw error
       })) throw new GuardedMoveRefused('exists', to, kind)
+      lookAgain()
       options.beforeCommit?.(commit)
       await rename(realFrom, realTo)
       return

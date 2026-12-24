@@ -13,7 +13,7 @@ import { writeflexTheme } from './theme'
 // second copy of a parser extension in this file.
 import { markdownDialect } from '../../../shared/markdown/dialect'
 import { structuralEditingKeymap } from './commands'
-import { editorChordCompartment, editorChordExtension } from '../commands/chords'
+import { editorChordCompartment, editorChordExtension, type OverrideMap } from '../commands/chords'
 import { outlineSelectionExtension } from './outline-selection'
 import { comments } from './comments'
 import { autoLinkTitle } from './auto-link-title'
@@ -110,6 +110,8 @@ export type BaseExtensionOpts = {
   onWriterReviewChanged?: (doc: string, changes: WriterPendingChange[]) => void
   /** Per-window presentation state. Clean is the product default; cached tabs are reconfigured on switch. */
   initialViewMode?: EditorViewMode
+  /** The writer's own shortcuts for editor commands, over the registry defaults. */
+  commandChords?: OverrideMap
   /** First-class wikilink activation. Resolution data is pushed through the field by EditorPane. */
   onWikilinkActivate?: (link: WikilinkRange) => void
   /** Live Collection Piece vocabulary for the `[[` completion source. */
@@ -135,10 +137,10 @@ export function baseExtensions(opts: BaseExtensionOpts): Extension[] {
       { key: 'Mod-Shift-/', preventDefault: true, run: () => { requestCheatSheet(window); return true } },
     ])),
     // Editor-surface command chords (Round A T6): ONE resolver-built keymap in a compartment,
-    // seeded with the registry defaults and reconfigured in place when the writer reassigns a
-    // chord in the Keycap Ledger (EditorPane reapplies it per swapped-in state, the typewriter
-    // pattern). Prec.highest so an assigned chord always wins over the static maps below.
-    editorChordCompartment.of(editorChordExtension({})),
+    // built with the writer's shortcuts and reconfigured in place when the writer reassigns a
+    // chord in the Keycap Ledger (EditorPane reapplies it to a saved state it brings back).
+    // Prec.highest so an assigned chord always wins over the static maps below.
+    editorChordCompartment.of(editorChordExtension(opts.commandChords ?? {})),
     outlineSelectionExtension,
     keymap.of(markdownKeymap),
     // Structural typing keys (⇥/⇧⇥/⌥↑/⌥↓) stay static — they are grammar, not assignable chords.

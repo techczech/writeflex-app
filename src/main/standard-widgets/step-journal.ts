@@ -23,6 +23,7 @@ import { join, posix } from 'node:path'
 import { realpath } from 'node:fs/promises'
 import { walkNoFollowSync } from '../widget-file'
 import type { OperationWrite, Workspace } from '../workspace'
+import { beforeFirstChange, betweenTurns, VersionHistoryNotRead, type OnWholeHistory } from '../version-moves'
 import { putBackStep, putBackMessage, sha256, type FolderId, type StepChange } from './step-put-back'
 import { folderIdentity, removeMadeFolders, type MadeFolder } from './step-folders'
 
@@ -274,7 +275,15 @@ export type CleanUpResult = { ok: true; message: string; restored: string[] } | 
 /** The notice's Clean up (see the module note); a step past its commit point only has its journal put away. */
 export async function cleanUpLeftoverStep(ws: Workspace, id: string): Promise<CleanUpResult> {
   if (typeof id !== 'string' || !/^[a-z0-9-]{1,80}$/.test(id)) return { ok: false, message: 'There is no such step to clean up.', restored: [] }
-  return ws.exclusiveAll(async () => {
+  // Documents put back take their versions with them: the whole history first, outside the turn.
+  try { return await betweenTurns(ws.root, (whole) => cleanUp(ws, id, whole)) } catch (error) {
+    if (error instanceof VersionHistoryNotRead) return { ok: false, message: error.message, restored: [] }
+    throw error
+  }
+}
+
+function cleanUp(ws: Workspace, id: string, whole: OnWholeHistory): Promise<CleanUpResult> {
+  return ws.exclusiveAll(() => whole(async () => {
     const realRoot = await realpath(ws.root)
     const name = `${PREFIX}${id}.json`
     const record = readJournal(realRoot, name)
@@ -306,6 +315,8 @@ export async function cleanUpLeftoverStep(ws: Workspace, id: string): Promise<Cl
       ...record.created.map((file) => ({ path: file.path, before: null, after: { sha256: file.sha256 }, guard: guardOf(file.path) })),
     ]
     const outcome = await putBackStep(ws, realRoot, changes, folders, record.moves)
+    // Nothing put back because more of the history came: the folders and the journal stay too, for the next attempt.
+    beforeFirstChange(ws.root)
     // Stopped by a guard: no further removal of any kind, the step's folders included.
     if (refusedCopies.length) {
       // Stopped at a copy whose original went: the journal keeps what is still there, for another Clean up.
@@ -322,7 +333,7 @@ export async function cleanUpLeftoverStep(ws: Workspace, id: string): Promise<Cl
     const parts = [`Cleaned up: ${outcome.restored.length ? `${named(outcome.restored)} ${outcome.restored.length === 1 ? 'was' : 'were'} put back or removed.` : 'nothing was left to remove.'}`]
     if (outcome.changed.length) parts.push(`${named(outcome.changed)} changed after WriteFlex wrote ${outcome.changed.length === 1 ? 'it, so it was' : 'them, so they were'} left as ${outcome.changed.length === 1 ? 'it is' : 'they are'}.`)
     return { ok: true, message: parts.join(' '), restored: outcome.restored }
-  })
+  }))
 }
 
 /** Put a journal away without acting on it (the writer read the notice of a step past its commit point). */

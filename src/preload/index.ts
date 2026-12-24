@@ -832,6 +832,8 @@ export type WriteFlexApi = {
   setCollectionPageActive: (active: boolean, folio?: boolean, canStart?: boolean) => Promise<void>
   getWorkspaceContext: () => Promise<WorkspaceContext>
   checkStartupTabs: (root: string, paths: string[]) => Promise<string[]>
+  /** The window shows its document's text, or has no document open: main starts what waited for that. */
+  reportTextShown: (root: string) => Promise<void>
   getWorkspace: () => Promise<WorkspaceState>
   /** Every checklist note's progress, read from main's search content cache (no file is read twice). */
   /** With `paths`, just those files' rows (a save patched them in the listing: no walk of the tree). */
@@ -1804,6 +1806,7 @@ const api: WriteFlexApi = {
   setCollectionPageActive: (active, folio = false, canStart = true) => ipcRenderer.invoke('menu:collection-active', { active, folio, canStart }),
   getWorkspaceContext: () => ipcRenderer.invoke('workspace:context'),
   checkStartupTabs: (root, paths) => ipcRenderer.invoke('workspace:check-startup-tabs', root, paths),
+  reportTextShown: (root) => ipcRenderer.invoke('workspace:text-shown', root),
   getWorkspace: () => ipcRenderer.invoke('workspace:get'),
   getChecklistProgress: (input) => ipcRenderer.invoke('workspace:checklist-progress', input),
   getVaultIndex: () => ipcRenderer.invoke('vault:index'),

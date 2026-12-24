@@ -54,18 +54,21 @@ export function pinChain(root: string, rel: string, make: boolean): PinnedChain 
   return { real: current, folders }
 }
 
-/** Whether every folder of `chain` is, at this instant, physically the one pinned. Synchronous. */
+/**
+ * Whether every folder of `chain` is, at this instant, physically the one pinned. Synchronous. The real path is
+ * asked for once, of the innermost folder: it spells out every folder on the way, so it equals the pinned path
+ * only when none of them is a link. (Asked for each folder, it was most of the cost of reading a history.)
+ */
 export function chainStands(chain: PinnedChain): boolean {
-  for (const folder of chain.folders) {
-    try {
-      if (realpathSync.native(folder.real) !== folder.real) return false
+  try {
+    if (realpathSync.native(chain.real) !== chain.real) return false
+    return chain.folders.every((folder) => {
       const now = lstatSync(folder.real)
-      if (now.isSymbolicLink() || !now.isDirectory() || now.dev !== folder.dev || now.ino !== folder.ino) return false
-    } catch {
-      return false
-    }
+      return now.isDirectory() && !now.isSymbolicLink() && now.dev === folder.dev && now.ino === folder.ino
+    })
+  } catch {
+    return false
   }
-  return true
 }
 
 /**
@@ -103,21 +106,30 @@ export function readPinnedSync(chain: PinnedChain, name: string, limit: number):
   }
 }
 
+/** What an asynchronous pinned read found. `absent`: nothing there, or not an ordinary file of at most the
+ *  limit, so nothing to read. `failed`: it could not be read whole now, and may be later. */
+export type PinnedRead = { kind: 'read'; bytes: Buffer } | { kind: 'absent' } | { kind: 'failed' }
+
+const NOTHING_TO_READ = new Set(['ENOENT', 'ELOOP', 'EMLINK', 'ENXIO', 'EISDIR', 'ENOTDIR', 'EFTYPE'])
+
 /**
  * The bytes of `name` in the pinned folder, read asynchronously (a cloud placeholder may take time to
  * deliver, and the app must not stop while it does). The chain is checked in the tick the file is
  * opened; after the open the descriptor holds that file whatever happens to the folders. Bounded like
  * readPinnedSync: size checked before buffering, and a file that changes size while read is refused.
  */
-export async function readPinned(chain: PinnedChain, name: string, limit: number): Promise<Buffer | null> {
-  if (!chainStands(chain)) return null
+export async function readPinnedOutcome(chain: PinnedChain, name: string, limit: number): Promise<PinnedRead> {
+  if (!chainStands(chain)) return { kind: 'failed' }
   let handle
-  try { handle = await open(join(chain.real, name), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK) } catch { return null }
+  try { handle = await open(join(chain.real, name), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK) } catch (error) {
+    return { kind: NOTHING_TO_READ.has((error as NodeJS.ErrnoException).code ?? '') ? 'absent' : 'failed' }
+  }
   try {
     const info = await handle.stat()
+    if (!info.isFile() || info.size > limit) return { kind: 'absent' }
     // The file opened is the one in the pinned folder (not one reached through a folder swapped during the open).
     const standing = chainStands(chain) ? lstatSync(join(chain.real, name), { throwIfNoEntry: false }) : undefined
-    if (!info.isFile() || !standing || standing.ino !== info.ino || standing.dev !== info.dev || info.size > limit) return null
+    if (!standing || standing.ino !== info.ino || standing.dev !== info.dev) return { kind: 'failed' }
     const buffer = Buffer.allocUnsafe(info.size + 1)
     let total = 0
     while (total < buffer.length) {
@@ -125,10 +137,16 @@ export async function readPinned(chain: PinnedChain, name: string, limit: number
       if (bytesRead === 0) break
       total += bytesRead
     }
-    return total === info.size ? buffer.subarray(0, total) : null
+    return total === info.size ? { kind: 'read', bytes: buffer.subarray(0, total) } : { kind: 'failed' }
   } catch {
-    return null
+    return { kind: 'failed' }
   } finally {
     await handle.close().catch(() => {})
   }
+}
+
+/** `readPinnedOutcome` for a caller that only needs the bytes: null when there are none to be had now. */
+export async function readPinned(chain: PinnedChain, name: string, limit: number): Promise<Buffer | null> {
+  const read = await readPinnedOutcome(chain, name, limit)
+  return read.kind === 'read' ? read.bytes : null
 }

@@ -7,12 +7,13 @@
  *
  * The service is the seam the `vault:index` IPC call and the `vault:index-changed` push stand on.
  */
-import { folioDeclaration } from './folio-declaration'
+import { folioAnswer, folioDeclaration } from './folio-declaration'
 import { createHash } from 'node:crypto'
 import { mkdir, rename, stat, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { MANIFEST_NAME } from '../shared/folio-constants'
 import { isPathInSearchScope } from '../shared/search-scope'
+import { SearchIndexClosed } from './search-index'
 import { pieceTitle } from './search-query'
 import { FACTS_READ_CONCURRENCY, mapBounded } from './file-facts'
 import type { VaultIndex } from '../shared/vault-index'
@@ -113,7 +114,13 @@ export class VaultIndexService {
     const generation = this.#generation.get(root) ?? 0
     const running = this.#inflight.get(root)
     if (running) {
-      if (running.generation === generation) return running.run
+      if (running.generation === generation) {
+        // Begun for a window that has since left this root: its reads stopped, so this window's start again.
+        return running.run.catch((error: unknown) => {
+          if (error instanceof SearchIndexClosed) return this.recompute(ws)
+          throw error
+        })
+      }
       return running.run.then(() => undefined, () => undefined).then(() => this.recompute(ws))
     }
     const run = this.#compute(ws, generation).finally(() => {
@@ -187,7 +194,14 @@ export class VaultIndexService {
     const tree = { rootName: basename(root), files: listed.map((file) => file.path), folders, manifests }
     const reader = { declaration: (folder: string) => folioDeclaration(ws, folder), markdown: factsOf, manifest: (folder: string) => manifestTexts.get(folder) ?? null }
     const warn = (message: string): void => console.warn(`${message} (${root})`)
-    let index = detectVaultWorks(tree, settings, reader, warn)
+    // Asked first on its own, so that no online-only Index Note is read while the app waits (`folioAnswer`).
+    let warnings: string[] = []
+    let index = await folioAnswer(root, () => {
+      asked.clear()
+      warnings = []
+      return detectVaultWorks(tree, settings, reader, (message) => { warnings.push(message) })
+    })
+    warnings.forEach(warn)
     for (let pass = 1; asked.size > 0 && pass < MAX_DETECT_PASSES; pass += 1) {
       const toRead = [...asked]
       asked.clear()

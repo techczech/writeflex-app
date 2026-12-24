@@ -1,6 +1,6 @@
 import { declaresSectionPage } from '../shared/folio-sections'
 import { inheritWorkspaceFacts } from './file-facts'
-import { folioDeclaration } from './folio-declaration'
+import { folioDeclarationReady } from './folio-declaration'
 import { outlineHeadings } from './folio-outline'
 import { partTitle } from '../shared/folio-part-title'
 import { readEvidence } from './folio-evidence'
@@ -99,7 +99,7 @@ export async function readFolioRoom(workspace: Workspace, dir: string, essential
     return typeof value === 'function' ? value.bind(target) : value
   } })
   inheritWorkspaceFacts(ws, workspace)
-  if (!folioDeclaration(ws, dir).isFolio) return null
+  if (!(await folioDeclarationReady(ws, dir)).isFolio) return null
   const plan = await readFolioPlan(ws, dir)
   if (!plan) return null
   const leftOut = plan.leftOut ?? []

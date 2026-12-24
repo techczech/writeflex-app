@@ -4,7 +4,7 @@
  * including Index-Note-only Folios. The outermost declaration wins when old data overlaps.
  * Order comes from `folioPieces` (manifest) or the fallback order (no manifest).
  */
-import { folioDeclaration } from './folio-declaration'
+import { folioDeclaration, folioDeclarationReady } from './folio-declaration'
 import { open } from 'node:fs/promises'
 import { join, posix } from 'node:path'
 import { fallbackFolioParts, folioPieces, indexNotePath } from './folio'
@@ -48,7 +48,7 @@ export function invalidateFolioPlaces(root: string): void {
  * lists its folder only when the heading is there.
  */
 export async function indexDeclaresPlan(ws: Workspace, dir: string): Promise<boolean> {
-  try { const state = folioDeclaration(ws, dir); return state.isFolio && state.runningOrder && !state.repairNeeded } catch { return false }
+  try { const state = await folioDeclarationReady(ws, dir); return state.isFolio && state.runningOrder && !state.repairNeeded } catch { return false }
 }
 
 /**
@@ -64,7 +64,7 @@ export function isFolioFolderNow(root: string, dir: string): boolean {
 
 async function findFolio(ws: Workspace, own: string): Promise<FolioOfFolder> {
   for (let cursor = own; ; cursor = parentDir(cursor)) {
-    const declaration = folioDeclaration(ws, cursor)
+    const declaration = await folioDeclarationReady(ws, cursor)
     if (declaration.isFolio) {
       // One listing of the Folio's folder serves the order and the front matter.
       const listing = new Set((await ws.listFilesIn(cursor)).map((file) => file.path))

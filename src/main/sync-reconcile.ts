@@ -162,6 +162,47 @@ export function suffixNamesDevice(suffix: string, devices: readonly string[]): b
   return stripped !== '' && stripped !== whole && keys.has(stripped)
 }
 
+/** What a copy and its original share: the folder, the extension, and (once the copy's suffix is off) the stem, in
+ *  the case-blind form `isConflictCopyOf` and `copySuffix` compare. */
+const nameKey = (folder: string, extension: string, stem: string): string =>
+  `${folder}\0${extension.toLowerCase()}\0${stem.toLocaleLowerCase()}`
+
+/**
+ * Every file of `files` in `inScope` named as a device's copy of another, with that other. A name is a copy only of
+ * a name it begins with, up to a `-` or a space, so the files are looked up by the name each such cut leaves and
+ * only those are compared: comparing every file with every other took 0.2 s for 1,400 documents.
+ */
+export function syncCopyPairs(files: readonly string[], devices: readonly string[], inScope: (path: string) => boolean = () => true): Array<{ copy: string; original: string }> {
+  const named = files.map((path) => {
+    const slash = path.lastIndexOf('/')
+    const stem = path.slice(slash + 1).replace(/\.(?:md|markdown|mdx)$/i, '')
+    return { path, folder: slash < 0 ? '' : path.slice(0, slash), extension: posix.extname(path), stem }
+  })
+  const byName = new Map<string, string[]>()
+  for (const { path, folder, extension, stem } of named) {
+    const key = nameKey(folder, extension, stem)
+    const same = byName.get(key)
+    if (same) same.push(path)
+    else byName.set(key, [path])
+  }
+  const pairs: Array<{ copy: string; original: string }> = []
+  for (const { path: copy, folder, extension, stem } of named) {
+    if (!inScope(copy)) continue
+    // The longest original wins: `a-b-Mac.md` is a copy of `a-b.md`, not of `a.md`.
+    for (let cut = stem.length - 1; cut > 0; cut--) {
+      if (stem[cut] !== '-' && stem[cut] !== ' ') continue
+      const original = byName.get(nameKey(folder, extension, stem.slice(0, cut)))?.find((other) => {
+        const suffix = copySuffix(copy, other)
+        return suffix !== null && suffixNamesDevice(suffix, devices)
+      })
+      if (!original) continue
+      pairs.push({ copy, original })
+      break
+    }
+  }
+  return pairs
+}
+
 const normalised = (text: string): string => text.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n')
 
 export type ReconcileInput = {
@@ -208,16 +249,7 @@ export async function reconcileSyncCopies(input: ReconcileInput): Promise<Reconc
   if (input.alive && !input.alive()) return report
   const files = listed.map((file) => file.path)
   const inScope = (path: string) => !input.folders || input.folders.includes(posix.dirname(path) === '.' ? '' : posix.dirname(path))
-  const pairs: Array<{ copy: string; original: string }> = []
-  for (const copy of files) {
-    if (!inScope(copy)) continue
-    // The longest original wins: `a-b-Mac.md` is a copy of `a-b.md`, not of `a.md`.
-    const original = files
-      .filter((other) => other !== copy)
-      .filter((other) => { const suffix = copySuffix(copy, other); return suffix !== null && suffixNamesDevice(suffix, devices) })
-      .sort((a, b) => b.length - a.length)[0]
-    if (original) pairs.push({ copy, original })
-  }
+  const pairs = syncCopyPairs(files, devices, inScope)
   for (const pair of pairs) {
     try {
       assertAlive(input)

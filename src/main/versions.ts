@@ -1,4 +1,4 @@
-import { readMovedVersions, settleVersionMoves } from './version-moves'
+import { allVersions, arrivedVersions, settleVersionMoves, versionMovesHere } from './version-moves'
 import { mkdir } from 'node:fs/promises'
 import { posix } from 'node:path'
 import { userInfo } from 'node:os'
@@ -99,6 +99,7 @@ export class VersionStore {
       }
       this.#assertWellFormed(version)
       assertCollectionWritable(this.ws.root)
+      await versionMovesHere(this.ws.root)
       settleVersionMoves(this.ws.root)
       await mkdir(this.ws.absolute(STORE_DIR), { recursive: true })
       await this.#appendLine(version, 'record this version')
@@ -136,8 +137,9 @@ export class VersionStore {
     build: () => Promise<Omit<Version, 'id' | 'ts' | 'path'> | null>,
   ): Promise<Version | null> {
     return this.#run(async () => {
-      // Neither unfinished Folio saves nor replica checkpoints suppress the named foundation.
-      const existing = await withoutUnfinishedFolioSaves(this.ws.root, await this.#readLatest())
+      // Neither unfinished Folio saves nor replica checkpoints suppress the named foundation, so what has
+      // arrived of the replica records is enough: closing a document never waits for the rest.
+      const existing = await withoutUnfinishedFolioSaves(this.ws.root, await arrivedVersions(this.ws.root))
       if (existing.some((version) => version.path === path && !isReplicaVersionId(version.id))) return null
       const input = await build()
       if (!input) return null
@@ -149,6 +151,7 @@ export class VersionStore {
       }
       this.#assertWellFormed(version)
       assertCollectionWritable(this.ws.root)
+      await versionMovesHere(this.ws.root)
       settleVersionMoves(this.ws.root)
       await mkdir(this.ws.absolute(STORE_DIR), { recursive: true })
       await this.#appendLine(version, 'record this version')
@@ -160,11 +163,14 @@ export class VersionStore {
    * The per-file versions, newest first. A version written by a Folio save that never finished (its
    * `folioSave` has no Folio version in the Folio journal) is an orphan and is not listed: it is no
    * version of that Folio and must not be offered, or reused, as one. `including` names a Folio save
-   * still under way, whose own versions count already.
+   * still under way, whose own versions count already. `arrived`: answer with the versions read so far
+   * instead of waiting for all of them, for a list that is asked for again when more arrive.
    */
-  async list(scope?: VersionScope, opts: { includingFolioSave?: string } = {}): Promise<Version[]> {
+  async list(scope?: VersionScope, opts: { includingFolioSave?: string; arrived?: boolean } = {}): Promise<Version[]> {
+    // Records are waited for outside the queue: a list never holds up a version being saved.
+    await (opts.arrived ? arrivedVersions : allVersions)(this.ws.root)
     return this.#run(async () => {
-      const versions = await this.#readLatest()
+      const versions = await arrivedVersions(this.ws.root, 0)
       const ids = new Set(versions.map((version) => version.id))
       let extra: Version[] = []
       try { extra = (this.opts.extra?.() ?? []).filter((version) => !ids.has(version.id)) } catch { extra = [] }
@@ -177,7 +183,8 @@ export class VersionStore {
     const nextName = name.trim()
     if (nextName === '') throw new Error('Version name cannot be blank.')
     return this.#run(async () => {
-      const current = (await this.#readLatest()).find((version) => version.id === id)
+      const named = (versions: Version[]) => versions.find((version) => version.id === id)
+      const current = named(await arrivedVersions(this.ws.root)) ?? named(await allVersions(this.ws.root))
       if (!current) throw new Error(`No version with id ${id}.`)
       const renamed: Version = {
         ...current,
@@ -187,15 +194,12 @@ export class VersionStore {
       }
       this.#assertWellFormed(renamed)
       assertCollectionWritable(this.ws.root)
+      await versionMovesHere(this.ws.root)
       settleVersionMoves(this.ws.root)
       await mkdir(this.ws.absolute(STORE_DIR), { recursive: true })
       await this.#appendLine(renamed, 'rename this version')
       return renamed
     })
-  }
-
-  async #readLatest(): Promise<Version[]> {
-    return readMovedVersions(this.ws.root)
   }
 }
 

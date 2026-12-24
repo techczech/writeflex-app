@@ -1,9 +1,9 @@
 import { app, BrowserWindow, dialog, shell, webFrameMain, type Rectangle } from 'electron'
 import { join, dirname, relative, basename, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { registerWindow, allStates, setQuitting, waitForAgentDisposals, type WindowState } from './state'
+import { registerWindow, allStates, focusFile, setQuitting, waitForAgentDisposals, type WindowState } from './state'
 import { waitForRequestDisposals } from './request-inbox-watch'
-import { bindWorkspace, flushPendingFocus, type OpenPathRouter } from './ipc'
+import { bindWorkspace, type OpenPathRouter } from './ipc'
 import { normaliseRoot, resolveWorkspaceRoot, WorkspaceRootError } from './root-resolution'
 import { createCloseController, shouldGuardClose, type CloseStallKind } from './window-close'
 import { THEME_SETTING } from '../shared/appearance'
@@ -18,7 +18,7 @@ import { readerFrameOrigin, readerRegistry } from './reading-room-policy'
 import { applyWidgetNetworkPolicy } from './widget-network'
 import { attachKeyboardGate, mainOwnKeyHooks } from './widget-keyboard'
 import { registerRenderer } from './renderer-boundary'
-import { isMarkdownPath } from './writeflex-url'
+import { isMarkdownPath, type OpenPathKind } from './writeflex-url'
 import type { ExampleCollection } from './example-collection'
 import { EXAMPLE_OBJECTS_FILE, OBJECTS_LESSON } from '../shared/example-files'
 import { e2eWriteHooksArguments } from '../shared/e2e-write-hooks'
@@ -76,6 +76,8 @@ export class WindowManager {
 
   /** The Collection each window has open, by webContents id. */
   readonly #ownedRoots = new Map<number, string>()
+  /** Roots being bound to a window now (`openFolder`). */
+  readonly #opening = new Map<string, Promise<void>>()
   /** The close of a closed window's Collection still under way, by its root. */
   readonly #releasing = new Map<string, Promise<void>>()
 
@@ -309,6 +311,7 @@ export class WindowManager {
     // On commit, not on start: a navigation that is refused replaces nothing. The same event tells the
     // controller that the app has not started in the new page.
     window.webContents.on('did-navigate', () => {
+      state.pageListens = false
       if (!closing.reset()) return
       setQuitting(false)
       state.onCloseCancelled?.()
@@ -351,6 +354,8 @@ export class WindowManager {
     // physical root and corrupt the single-writer Snapshot Store (Bridle ADR-0008). Everything
     // downstream (Workspace, recents, window title) stores the canonical form.
     const canonicalRoot = normaliseRoot(root)
+    // Two opens of one root at once (two files of it from Finder): the second finds the first one's window.
+    while (this.#opening.has(canonicalRoot)) await this.#opening.get(canonicalRoot)
     const existing = this.windowForRoot(canonicalRoot)
     if (existing) {
       // A hidden window a switch has opened is not this open's to show (round 2): the switch's own
@@ -361,27 +366,30 @@ export class WindowManager {
       if (process.env.WRITEFLEX_E2E !== '1' && !existing.window.isDestroyed()) existing.window.focus()
       return existing
     }
-    await this.openCollections.open(canonicalRoot)
-    // Opening is asynchronous: this root may have opened meanwhile in another window (which shares
-    // the open just made), and `from` may have closed or been bound.
-    const opened = this.windowForRoot(canonicalRoot)
-    if (opened) {
-      void this.openCollections.close(canonicalRoot)
-      if (this.#switchingInto(opened, canonicalRoot)) return null
-      this.#recordRecent(canonicalRoot)
-      if (process.env.WRITEFLEX_E2E !== '1' && !opened.window.isDestroyed()) opened.window.focus()
-      return opened
+    let done!: () => void
+    this.#opening.set(canonicalRoot, new Promise((resolve) => { done = resolve }))
+    try { return await this.#openNewRoot(from, canonicalRoot, options) } finally {
+      this.#opening.delete(canonicalRoot)
+      done()
     }
+  }
+
+  /** Bind `canonicalRoot`, which no window shows, to `from` (a start screen) or a new window. Nothing
+   *  before the window is made reads the Collection: its document must not wait for that (text-first.ts). */
+  async #openNewRoot(from: WindowState | null, canonicalRoot: string, options: { placement?: WindowPlacement }): Promise<WindowState | null> {
+    void this.openCollections.register(canonicalRoot)
     let target: WindowState | null = null
     let created = false
     try {
-      if (from && !from.workspace && !from.window.isDestroyed()) target = from
+      // A start screen another open has taken already (two folders dropped on the app at once) is not free.
+      if (from && !from.workspace && !from.window.isDestroyed() && !this.#ownedRoots.has(from.window.webContents.id)) target = from
       else {
         target = this.createWindow(options.placement)
         created = true
       }
       this.#ownedRoots.set(target.window.webContents.id, canonicalRoot)
       await bindWorkspace(target, canonicalRoot, this.settings, (root) => this.openCollections.isOpen(root))
+      this.#recoverOnceTextIsShown(target, canonicalRoot)
       this.#recordRecent(canonicalRoot)
       this.#recordGuideStep(canonicalRoot)
     } catch (error) {
@@ -403,6 +411,18 @@ export class WindowManager {
       throw error
     }
     return target
+  }
+
+  /** What an earlier session left half done is finished in the Collection's first write turn: every save
+   *  and move of this window queues behind it, so none is taken for a move that never happened. */
+  #recoverOnceTextIsShown(target: WindowState, root: string): void {
+    const { workspace, textFirst } = target
+    void workspace?.exclusiveAll(async () => {
+      await textFirst?.opened
+      if (this.openCollections.isOpen(root)) await this.openCollections.recover(root)
+    }).catch((error: unknown) => {
+      void recordMainProcessDiagnostic('open-collections.recover-failed', { root, message: error instanceof Error ? error.message : String(error) })
+    })
   }
 
   /** The switches in flight: which hidden windows they have opened, and for which window. A test
@@ -459,16 +479,12 @@ export class WindowManager {
       const fullScreen = window.isFullScreen()
       return { bounds: fullScreen || window.isMaximized() ? window.getNormalBounds() : window.getBounds(), fullScreen, maximized: window.isMaximized() }
     },
-    openHidden: async (candidate, placement, focusFile) => {
+    openHidden: async (candidate, placement, wanted) => {
       const before = new Set(allStates())
       const opened = await this.openFolder(null, candidate, { placement })
       if (!opened) return { kind: 'busy' }
       if (before.has(opened)) return { kind: 'existing', window: opened }
-      // A fresh window carries the file until its renderer pulls its workspace context.
-      if (focusFile) {
-        opened.pendingFocusFile = focusFile
-        opened.pendingFocusLine = null
-      }
+      if (wanted) focusFile(opened, wanted)
       return { kind: 'opened', window: opened }
     },
     whenReady: (state) => this.#whenRendererReady(state),
@@ -602,14 +618,22 @@ export class WindowManager {
       }
       throw error
     }
-    // Whether the target window is already mounted decides how the focus push is delivered.
-    const alreadyMounted = this.windowForRoot(root) !== undefined || (from !== null && !from.workspace)
     const state = await this.openFolder(from, root)
-    if (!state) return null
-    state.pendingFocusFile = relative(root, canonicalPath)
-    state.pendingFocusLine = line ?? null
-    if (alreadyMounted) flushPendingFocus(state)
-    // Fresh windows carry pendingFocusFile until their renderer pulls its workspace context.
+    // A window a switch is still bringing up is not answered, but the document opens in it all the same.
+    const target = state ?? this.windowForRoot(root)
+    if (target) focusFile(target, relative(root, canonicalPath), line)
+    return state
+  }
+
+  /**
+   * An open the window's own page did not ask for: Finder, a link, the menu, a second launch. A start
+   * screen that was given the Collection is told, or it would stay a start screen with the document
+   * waiting behind it. (A page that asked reads its Collection when its request is answered.)
+   */
+  async openFromOutside(from: WindowState | null, kind: OpenPathKind, path: string, line?: number): Promise<WindowState | null> {
+    const wasStartScreen = from !== null && !from.workspace
+    const state = kind === 'folder' ? await this.openFolder(from, path) : await this.openFile(from, path, line)
+    if (wasStartScreen && state === from && state && !state.window.isDestroyed()) state.window.webContents.send('collection:changed', null)
     return state
   }
 
@@ -643,13 +667,10 @@ export class WindowManager {
   async openChapter(from: WindowState | null, chapter: TaskGroup | typeof OBJECTS_LESSON): Promise<WindowState | null> {
     const root = (await this.example?.current()) ?? null
     if (root === null) throw new Error('The Example collection is not on this Mac.')
-    const alreadyMounted = this.windowForRoot(root) !== undefined
     const state = await this.openFolder(from?.workspace ? from : null, root)
     // Null: another program holds the folder and the person chose not to wait (openFolder said so).
     if (!state) return null
-    state.pendingFocusFile = chapter === OBJECTS_LESSON ? EXAMPLE_OBJECTS_FILE : lessonFileFor(chapter)
-    state.pendingFocusLine = null
-    if (alreadyMounted) flushPendingFocus(state)
+    focusFile(state, chapter === OBJECTS_LESSON ? EXAMPLE_OBJECTS_FILE : lessonFileFor(chapter))
     this.#wantGuideTab(state)
     if (process.env.WRITEFLEX_E2E !== '1' && !state.window.isDestroyed()) state.window.focus()
     return state
@@ -765,17 +786,12 @@ export class WindowManager {
     const root = (await this.example?.current()) ?? null
     if (root === null) throw new Error('The Example collection is not on this Mac.')
     const alreadyOpen = this.windowForRoot(root) !== undefined
-    const alreadyMounted = alreadyOpen || (from !== null && !from.workspace)
     const state = await this.openFolder(from, root)
     // Null: another program holds the folder and the person chose not to wait (openFolder said so).
     if (!state) return null
     const startFile = alreadyOpen && options.atStartFile === 'when-new' ? null : (await this.example?.startFile()) ?? null
     if (options.atStartFile === 'always') this.#wantGuideTab(state)
-    if (startFile !== null) {
-      state.pendingFocusFile = startFile
-      state.pendingFocusLine = null
-      if (alreadyMounted) flushPendingFocus(state)
-    }
+    if (startFile !== null) focusFile(state, startFile)
     return state
   }
 

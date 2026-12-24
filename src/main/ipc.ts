@@ -5,14 +5,15 @@ import { requireSettingsPagePreference } from './main-window-settings'
 import { receiveCommandMenu, invokeNativeMenuCommand } from './menu'
 import type { MenuCommand, MenuFocus } from '../shared/command-menu'
 import { readEditorFile } from './editor-read'
+import { TextFirst } from './text-first'
 import { readDiaryGlance } from './diary-views'
 import { askConfirm, registerConfirmIpc } from './confirm-ask'
 import { createFolioManifest } from './folio-manifest-create'
 import { withFolioTitleIdentity } from './folio-title-write'
 import { announcesFolioDocumentWrite } from '../shared/folio-write-preparation'
-import { clearFolioDeclarations, activateFolioDeclaration, folioDeclaration } from './folio-declaration'
+import { clearFolioDeclarations, activateFolioDeclaration, folioDeclaration, folioDeclarationReady } from './folio-declaration'
 import { restoredFolioMessage, prepareMakeFolio, restoreTurnedBackFolio, writeRestoredFolioInstructions } from './folio-conversion'
-import { previewVersionMap, waitingVersionHistory, pendingHistoryAttachment, followVersionMap, undoVersionMap } from './version-moves'
+import { HISTORY_WAIT_IN_TURN_MS, previewVersionMap, waitingVersionHistory, pendingHistoryAttachment, followVersionMap, undoVersionMap, versionHistoryIsRead, versionHistoryRead } from './version-moves'
 import { suggestHistoryAttachments } from './version-history-reattach'
 import { ASSISTANT_MODE_KEY } from '../shared/assistant-turns'
 import { gatedSnapshots } from './gated-snapshots'
@@ -32,7 +33,7 @@ import { BridleAuth, createModelService, scriptedSessionFactory, SnapshotStore, 
 import { registerWriteFlexAuth } from './auth'
 import { settingsWindowOnlyAuth } from './auth-guard'
 import { fetchLinkTitle } from './fetch-title'
-import { allStates, notifyWindowReleased, onWindowReleased, stateForSender, setQuitting, trackPendingDisposal, type WindowState } from './state'
+import { allStates, focusFile, notifyWindowReleased, onWindowReleased, pageListens, stateForSender, setQuitting, trackPendingDisposal, type WindowState } from './state'
 import { duringRestartHold } from './restart-holds'
 import { saveReceiptPort } from './backup-helper/save-port'
 import type { MainSaveReceipt } from './backup-helper/receipt-service'
@@ -652,23 +653,6 @@ function assertSameWorkspaceAfterConfirm(state: WindowState, ws: Workspace): voi
 /** What the last look at the request inbox did, per window, for `changes:outside-summary`. Cleared when the window is bound again. */
 const outsideLooks = new WeakMap<WindowState, OutsideLook>()
 
-/**
- * Deliver a queued file-focus to a window at most once. Freshly-created windows can't receive the
- * push until their renderer has mounted and registered `onFocusFile`; those windows carry the
- * pending path and it is flushed when the renderer pulls its workspace context. Already-mounted
- * windows (existing / start-screen reuse) are flushed immediately by the WindowManager. Clearing the
- * field on send makes both paths idempotent.
- */
-export function flushPendingFocus(state: WindowState): void {
-  if (!state.pendingFocusFile) return
-  const relPath = state.pendingFocusFile
-  const line = state.pendingFocusLine
-  state.pendingFocusFile = null
-  state.pendingFocusLine = null
-  // A bare path keeps the original payload; a line rides with it only when a link named one.
-  sendSafe(state, 'workspace:focus-file', line === null ? relPath : { path: relPath, line })
-}
-
 /** The e2e write hooks below (another program writing between a write and its readback) run only in an
  *  unpackaged build with the e2e flag set, as example-collection.ts gates its own (review S1). */
 function e2eHooksAllowed(): boolean {
@@ -1044,7 +1028,8 @@ export function registerIpc(
     // The shortcut-at-launch spec presses a key before the renderer knows its workspace.
     const e2eDelay = e2eHooksAllowed() ? Number(process.env.WRITEFLEX_E2E_WORKSPACE_GET_DELAY_MS ?? 0) : 0
     if (e2eDelay > 0) await new Promise((resolve) => setTimeout(resolve, e2eDelay))
-    flushPendingFocus(state)
+    state.textFirst?.asked()
+    pageListens(state)
     const workspace = state.workspace
     return {
       root: workspace?.root ?? null,
@@ -1052,6 +1037,11 @@ export function registerIpc(
       canRestoreTabsEarly: Boolean(state.workspaceWatcher?.isWatching()
         || (!state.syncReplicas && settings.get('workspace.watchExternalChanges') === false)),
     }
+  })
+  // The window shows its document's text (or has none open): what the opening held may start (text-first.ts).
+  ipcMain.handle('workspace:text-shown', (event, root: unknown) => {
+    const state = stateForSender(event.sender.id)
+    if (state.workspace?.root === root) state.textFirst?.shown()
   })
   ipcMain.handle('workspace:check-startup-tabs', async (event, root: unknown, paths: unknown) => {
     const state = stateForSender(event.sender.id)
@@ -1069,8 +1059,7 @@ export function registerIpc(
     const e2eDelay = e2eHooksAllowed() ? Number(process.env.WRITEFLEX_E2E_WORKSPACE_LIST_DELAY_MS ?? 0) : 0
     if (e2eDelay > 0) await new Promise((resolve) => setTimeout(resolve, e2eDelay))
     const view = await workspaceState(state)
-    // Also handles a post-mount bind or focus that arrived after the initial context pull.
-    flushPendingFocus(state)
+    pageListens(state)
     return view
   })
   const workspaceRootInput = (raw: unknown): string => {
@@ -1213,13 +1202,14 @@ export function registerIpc(
     return vaultIndexService.preview(workspace, previewSettingsFrom(input))
   })
   ipcMain.handle('workspace:checklist-progress', async (event, input?: unknown) => {
-    const workspace = stateForSender(event.sender.id).workspace
+    const { workspace, textFirst } = stateForSender(event.sender.id)
     if (!workspace) return []
     // `{ paths }` asks for just those files (a save patched them in the listing); anything else asks for all.
     const paths = input && typeof input === 'object' && Array.isArray((input as { paths?: unknown }).paths)
       ? (input as { paths: unknown[] }).paths.filter((path): path is string => typeof path === 'string')
       : undefined
-    return workspace.checklistProgress(paths)
+    // Every document's count comes after the opened document's text (text-first.ts).
+    return paths || !textFirst ? workspace.checklistProgress(paths) : textFirst.after(() => workspace.checklistProgress())
   })
   ipcMain.handle('workspace:search', async (event, query: unknown, input?: { scope?: unknown }) => {
     const workspace = requireWorkspace(stateForSender(event.sender.id))
@@ -2066,12 +2056,28 @@ export function registerIpc(
     sendSafe(state, 'versions:changed', null)
     return result
   })
-  ipcMain.handle('versions:attachment-suggestions', async (event, path: unknown) =>
-    suggestHistoryAttachments(requireWorkspace(stateForSender(event.sender.id)), fileMutationPath(path, 'the document path')))
-  ipcMain.handle('versions:waiting', async (event) =>
-    waitingVersionHistory(requireWorkspace(stateForSender(event.sender.id)).root))
-  ipcMain.handle('versions:attachment-undo', async (event, path: unknown) =>
-    pendingHistoryAttachment(requireWorkspace(stateForSender(event.sender.id)).root, fileMutationPath(path, 'the document path')))
+  // The four history answers a window asks for with every document come after the document itself (text-first.ts):
+  // each works through the whole Collection's history on the main thread, once the records have been read.
+  const afterText = <T,>(state: WindowState, work: () => T | Promise<T>): T | Promise<T> => state.textFirst ? state.textFirst.after(work) : work()
+  ipcMain.handle('versions:attachment-suggestions', async (event, raw: unknown) => {
+    const state = stateForSender(event.sender.id)
+    const workspace = requireWorkspace(state)
+    const path = fileMutationPath(raw, 'the document path')
+    return afterText(state, () => suggestHistoryAttachments(workspace, path))
+  })
+  // The notice counts versions, so it says nothing until the whole history has been read; `versions:changed`
+  // follows the last of it (sync-replica-session.ts).
+  ipcMain.handle('versions:waiting', async (event) => {
+    const state = stateForSender(event.sender.id)
+    const { root } = requireWorkspace(state)
+    return afterText(state, async () => await versionHistoryIsRead(root) ? waitingVersionHistory(root) : [])
+  })
+  ipcMain.handle('versions:attachment-undo', async (event, raw: unknown) => {
+    const state = stateForSender(event.sender.id)
+    const { root } = requireWorkspace(state)
+    const path = fileMutationPath(raw, 'the document path')
+    return afterText(state, async () => await versionHistoryIsRead(root) ? pendingHistoryAttachment(root, path) : null)
+  })
   ipcMain.handle('versions:attach', async (event, raw: unknown) => {
     const request = fileMutationRecord(raw)
     const input = {
@@ -2084,6 +2090,7 @@ export function registerIpc(
     const state = stateForSender(event.sender.id)
     const ws = requireWorkspace(state)
     const text = `${input.from}\t${input.to}\n`
+    await versionHistoryRead(ws.root)
     const heldBackOnly = waitingVersionHistory(ws.root).some(row => row.from === input.from)
     const validate = async () => {
       const suggestions = await suggestHistoryAttachments(ws, input.to)
@@ -2103,7 +2110,9 @@ export function registerIpc(
       })
     if (!confirmed) return null
     assertSameWorkspaceAfterConfirm(state, ws)
+    await versionHistoryRead(ws.root) // before the turn: no save waits behind history still being downloaded
     const result = await ws.exclusiveAll(async () => {
+      await versionHistoryRead(ws.root, HISTORY_WAIT_IN_TURN_MS)
       const current = await validate()
       if (JSON.stringify(current) !== JSON.stringify(plan)) throw new Error('History attachment changed since confirmation. Try again. Nothing was written.')
       return followVersionMap(ws.root, text, JSON.stringify(plan), heldBackOnly)
@@ -2115,11 +2124,20 @@ export function registerIpc(
     const id = reviewName(raw, 'the attachment ID')
     const state = stateForSender(event.sender.id)
     const ws = requireWorkspace(state)
-    await ws.exclusiveAll(async () => undoVersionMap(ws.root, id))
+    await versionHistoryRead(ws.root)
+    await ws.exclusiveAll(async () => {
+      await versionHistoryRead(ws.root, HISTORY_WAIT_IN_TURN_MS)
+      return undoVersionMap(ws.root, id)
+    })
     sendSafe(state, 'versions:changed', null)
   })
-  ipcMain.handle('versions:list', async (event, scope?: VersionScope) =>
-    requireVersions(stateForSender(event.sender.id)).list(scope))
+  // In a synced Collection the list shows what has been read so far, and is asked for again when more arrives.
+  ipcMain.handle('versions:list', async (event, scope?: VersionScope) => {
+    const state = stateForSender(event.sender.id)
+    const versions = requireVersions(state)
+    const arrived = !!state.syncReplicas
+    return afterText(state, () => versions.list(scope, { arrived }))
+  })
   ipcMain.handle('versions:rename', async (event, raw: unknown) => {
     const input = fileMutationRecord(raw)
     const id = reviewName(input.id, 'the version ID')
@@ -2244,7 +2262,8 @@ export function registerIpc(
     let path: string
     try { path = fileMutationPath(raw, 'the document path') } catch { return { kind: 'unavailable' } }
     const bound = state.bindGeneration
-    const result = await readEditorFile(workspace, path)
+    const reading = readEditorFile(workspace, path)
+    const result = await (state.textFirst?.reading(reading) ?? reading)
     if (state.bindGeneration !== bound || state.workspace !== workspace) return { kind: 'stale' }
     if (result.kind === 'read') {
       state.workspaceWatcher?.noteRead(result.file.path, result.content, async () =>
@@ -2406,9 +2425,7 @@ export function registerIpc(
     assertRelativeWorkspacePath(input.path)
     const target = allStates().find((candidate) => candidate.window.webContents.id === input.windowId)
     if (!target?.workspace || !(await target.workspace.listFiles()).some((file) => file.path === input.path)) throw new Error('The selected Piece is no longer available.')
-    target.pendingFocusFile = input.path
-    target.pendingFocusLine = null
-    flushPendingFocus(target)
+    focusFile(target, input.path)
     focusWindow(target.window)
   })
   const stubTarget = (event: Electron.IpcMainInvokeEvent, input: StubInput & { windowId?: number }): { state: WindowState; stub: StubInput } => {
@@ -2489,7 +2506,7 @@ export function registerIpc(
   // "Make Folio" — it drafts a manifest from the folder's numbered parts and, after a native confirm
   // showing that draft, writes it (only when absent). The AGENT's equivalent is folio.create_manifest,
   // staged/allowed through the capability pipeline; this direct path is the writer's own act.
-  ipcMain.handle('folio:declaration', (event, input: { dir?: string }) => folioDeclaration(requireWorkspace(stateForSender(event.sender.id)), collectionDir(input)))
+  ipcMain.handle('folio:declaration', (event, input: { dir?: string }) => folioDeclarationReady(requireWorkspace(stateForSender(event.sender.id)), collectionDir(input)))
   ipcMain.handle('folio:undo-turn-back', async (event, input: { dir?: string }) => {
     const state = stateForSender(event.sender.id)
     const dir = collectionDir(input)
@@ -3967,6 +3984,9 @@ export async function bindWorkspace(
   state.approvalOwners.clear() // owners of the old manager's approvals died with its agents
   state.bindGeneration += 1
   const generation = state.bindGeneration
+  // What the Collection's opening starts by itself waits for the window's document (text-first.ts).
+  state.textFirst?.shown()
+  const textFirst = state.textFirst = new TextFirst()
   if (state.diaryIdleTimer) clearTimeout(state.diaryIdleTimer)
   state.diaryIdleTimer = null
   if (state.explicitDurationTimer) clearTimeout(state.explicitDurationTimer)
@@ -3996,6 +4016,8 @@ export async function bindWorkspace(
   invalidateFolioOrderFacts(root)
   invalidateFolioOutlines(root)
   if (previousWorkspace) clearFolioDeclarations(previousWorkspace.root)
+  // The Collection left behind hears of no more changes: save its search cache now, not minutes later.
+  void previousWorkspace?.searchIndex.close()
   state.workspace = withFolioTitleIdentity(new Workspace(root, {
     searchCacheDir: join(app.getPath('userData'), 'search-index'),
     areaImageJournal,
@@ -4038,9 +4060,14 @@ export async function bindWorkspace(
   // A rebind starts from the NEW root's recorded focus (or none); a folder gone since is dropped.
   state.folderFocus = restoreFolderFocus(settings, workspace)
   configureWorkspaceWatcher(state, settings.get('workspace.watchExternalChanges') !== false)
-  for (const listener of workspaceOpenedListeners) {
-    try { listener(state.workspace.root) } catch { /* a listener never breaks opening a Collection */ }
-  }
+  /** This binding is still the window's: not bound to another Collection since, and not closed. */
+  const stillBound = (): boolean => state.workspace === workspace && state.bindGeneration === generation
+  const onceTextIsShown = (work: () => void): void => { void textFirst.opened.then(() => { if (stillBound() && !state.window.isDestroyed()) work() }) }
+  onceTextIsShown(() => {
+    for (const listener of workspaceOpenedListeners) {
+      try { listener(workspace.root) } catch { /* a listener never breaks opening a Collection */ }
+    }
+  })
   // The Scraps store shares the Workspace guard; scraps/ is created on the first cut (ADR-0008).
   state.scraps = new ScrapStore(state.workspace)
   const scraps = state.scraps
@@ -4049,9 +4076,9 @@ export async function bindWorkspace(
   configureScratchpadHolders((root) => allStates().filter((other) => other.workspace?.root === root && !other.window.isDestroyed()).map((other) => other.window.webContents.id))
   state.scratchpad = new ScratchpadStore(state.workspace, scraps)
   // Temporary files a killed command-line write left beside documents (older than ten minutes, its own names only).
-  void removeStaleTemporaryFiles(workspace.root).then((removed) => {
+  onceTextIsShown(() => void removeStaleTemporaryFiles(workspace.root).then((removed) => {
     if (removed.length) void recordMainProcessDiagnostic('command-line.stale-temporary-files-removed', { root: workspace.root, removed })
-  })
+  }))
   // The Change Ledger store shares the same guard; .writeflex/changes.jsonl on the first captured change.
   state.changes = new ChangeStore(state.workspace)
   const changes = state.changes
@@ -4077,16 +4104,15 @@ export async function bindWorkspace(
     },
     report: (event, details) => { void recordMainProcessDiagnostic(event, { root: workspace.root, ...details }) },
   }, { recoveryDir: replicaRecoveryDir(app.getPath('userData')) })
-  void state.syncReplicas?.reconcile()
+  const replicas = state.syncReplicas
+  onceTextIsShown(() => void replicas?.reconcile())
   // With "watch outside changes" off, the watcher made above was none: a OneDrive Collection still gets its
   // arrivals-only watcher.
   if (state.syncReplicas && settings.get('workspace.watchExternalChanges') === false) configureWorkspaceWatcher(state, false)
-  /** This binding is still the window's: not bound to another Collection since, and not closed. */
-  const stillBound = (): boolean => state.workspace === workspace && state.bindGeneration === generation
   const fileServices = agentFileServices(state)
-  void areaImageJournal?.sweep(workspace, () => stillBound() && !state.window.isDestroyed()).then((removed) => {
+  onceTextIsShown(() => void areaImageJournal?.sweep(workspace, () => stillBound() && !state.window.isDestroyed()).then((removed) => {
     if (removed.length) void recordMainProcessDiagnostic('area-images.abandoned-removed', { root, removed })
-  })
+  }))
   // The command line's writes while this Collection is open here: carried out by the app, on request.
   // The executor is bound to THIS Collection for its life: everything it is given here was made for
   // this root above, and it is disposed when the window is bound again or closed.
@@ -4169,7 +4195,7 @@ export async function bindWorkspace(
 
   // Readers' notes and proposed edits (0.24 ticket 07): into THIS Collection's ledger, through the
   // outside-changes door, only while this window has the Collection open. Never a write to a piece.
-  state.readerNotes = startReaderNotesCollection({
+  onceTextIsShown(() => { state.readerNotes = startReaderNotesCollection({
     workspace, changes,
     focused: () => BrowserWindow.getFocusedWindow() !== null,
     onFocusChanged: (changed) => {
@@ -4183,7 +4209,7 @@ export async function bindWorkspace(
     onHeard: () => { if (stillBound()) sendSafe(state, 'changes:changed', null) },
     report: (event, details) => { void recordMainProcessDiagnostic(event, { root: workspace.root, ...details }) },
     ...(e2eHooksAllowed() && process.env.WRITEFLEX_E2E_READER_NOTES_MS ? { intervalMs: Math.max(200, Number(process.env.WRITEFLEX_E2E_READER_NOTES_MS) || 1000) } : {}),
-  })
+  }) })
 
   // E2E ONLY — Bridle ADR-0009 upstream parcel: runtime-fed scriptedSessionFactory queue. Bridle's
   // routeFor captures this ARRAY by reference and indexes it lazily, so agent:stub can push a validated
@@ -4329,7 +4355,8 @@ export async function bindWorkspace(
   state.threads = manager
   // agentReady must exist SYNCHRONOUSLY from bind (requireAgent's contract since 0.2): seed it with
   // the first activation's boot; onActiveChanged repoints it as threads switch.
-  const firstReady = manager.bind().then(() => {
+  // It starts once the document's text is shown.
+  const firstReady = textFirst.opened.then(() => manager.bind()).then(() => {
     const ready = manager.activeReady()
     // "Ask first": the first chat waits for a model choice; say so instead of "no agent".
     if (!ready && manager.activeModelChoice()) throw new Error(manager.activeModelNotice() ?? 'Choose a model to continue.')

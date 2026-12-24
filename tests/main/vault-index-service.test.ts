@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, relative } from 'node:path'
+import { SearchIndex } from '../../src/main/search-index'
 import { Workspace } from '../../src/main/workspace'
 import { readVaultWorkSettings, VaultIndexService } from '../../src/main/vault-index-service'
 import { DEFAULT_SUPPORT_FOLDERS, DEFAULT_VAULT_HIDDEN } from '../../src/main/vault-works'
@@ -50,6 +51,22 @@ describe('VaultIndexService', () => {
     expect(existsSync(join(root, '.writeflex'))).toBe(false)
     expect(snapshotTree(root)).toEqual(before)
     expect(readdirSync(cacheDir)).toEqual([])
+  })
+
+  test('a window that joined the pass of one that then left the root gets a whole index of its own', async () => {
+    const root = folder({ 'a.md': '# A', 'b.md': '# B' }, '{}')
+    const leaving = new Workspace(root)
+    let arrive = (): void => {}
+    const arrives = new Promise<void>((resolve) => { arrive = resolve })
+    Object.assign(leaving, { searchIndex: new SearchIndex(async () => { await arrives; return '' }, () => []) })
+    const service = new VaultIndexService({})
+    const first = service.get(leaving).then(() => 'complete', () => 'told it closed')
+    const joined = service.get(new Workspace(root))
+    while (leaving.searchIndex.reads === 0) await Bun.sleep(1)
+    await leaving.searchIndex.close()
+    expect(await first).toBe('told it closed')
+    expect(await joined).toEqual(await new VaultIndexService({}).get(new Workspace(root)))
+    arrive()
   })
 
   test('a vault gets its index; a second ask is the cached result with no reads; nothing is written inside the vault', async () => {

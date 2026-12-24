@@ -11,9 +11,11 @@ import { fileNameProblem } from '../shared/file-name-rules'
 import { markdownNameProblem, newPathNameProblem } from './file-name-rules'
 import { assertCollectionMove, collectionMoveFolderPieces } from './collection'
 import { applyFolderRenameRepair, planFolderRenameRepair, type FolderRenameRepairResult } from './folder-rename-repair'
+import { indexNotePath } from './folio'
 import type { PathIdentity } from './guarded-document-move'
 import { applyRenameRepair, failedRenameRepairResult, planRenameRepair, type RenameRepairResult } from './rename-repair'
 import { RenameRepairMarkdownCache } from './rename-repair-markdown'
+import { withMoveReady } from './version-moves'
 import { sanitiseFileName, type FileReadResult, type Workspace } from './workspace'
 
 /** Whatever follows a document to its new name. Each never fails the rename (it records its own diagnostic). */
@@ -150,13 +152,16 @@ async function renameWithRepair(
   const preview = previewMarkdown.get(workspace)
   const markdownCache = preview?.from === path && preview.to === targetPath ? preview.cache : undefined
   if (markdownCache) previewMarkdown.delete(workspace)
-  const plan = await planRenameRepair(workspace, path, targetPath, {
+  const planRepair = () => planRenameRepair(workspace, path, targetPath, {
     ...(batchMoves?.size ? { batchMoves } : {}),
     ...(markdownCache ? { markdownCache } : {}),
   })
+  let plan = await planRepair()
   // One turn for the rename and the ledger's follow: an undecided Change from outside filed for this
   // document follows it to its new name before any decision on it can run.
-  const renamed = await workspace.exclusiveAll(async () => {
+  // History is waited for outside the turn: no save waits behind what is still being downloaded. When more of it came
+  // before the document moved, all of this is done again, the repair planned over the documents as they then are.
+  const renamed = await withMoveReady(workspace.root, [path], (run) => workspace.exclusiveAll(run), async () => {
     await checkCollectionMove()
     const expectedSource = await guardedSource?.()
     const moved = await workspace.renameFile(path, newPath, expectedSource
@@ -167,7 +172,7 @@ async function renameWithRepair(
     await follow.scratchpad(path, moved.file.path)
     follow.sharing(path, moved.file.path)
     return moved
-  })
+  }, async () => { plan = await planRepair() })
   collection?.batch?.record(path, renamed.file.path)
   let repair: RenameRepairResult
   try {
@@ -202,7 +207,9 @@ export async function renameFolder(deps: RenameDoorDeps, path: string, newName: 
   if (nameProblem) throw new Error(nameProblem)
   const { workspace, follow, checkpointer, notify } = deps
   type Held = { agent: RenameCheckpointAgent } | { error: unknown } | null
-  const attempt = (given: Held | undefined) => workspace.exclusiveAll(async () => {
+  // Waited for outside the turn, as for a document; the folder and its Index Note then move on one view of the history.
+  // The repair is planned inside, so a turn asked for again (more of the history came before the folder moved) plans anew.
+  const attempt = (given: Held | undefined) => withMoveReady<FolderRenameResult | null>(workspace.root, [indexNotePath(workspace, path)], (run) => workspace.exclusiveAll(run), async () => {
     const from = workspace.relative(workspace.absolute(path))
     const parent = posix.dirname(from)
     const predicted = parent === '.' ? cleaned : `${parent}/${cleaned}`
