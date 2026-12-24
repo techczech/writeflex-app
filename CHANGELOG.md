@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.29.0-alpha.18] — 2026-12-24
+
+### Fixed
+- A document could be overwritten with an older version of itself. If you opened an older version of a document, went to another document and came back, WriteFlex showed the old text as if it were the current document. The old text could then replace the newer file, even if you did not save: when you closed the tab or the window, quit, or switched vault. It could also happen by itself within about a second, if Track my changes was off in the first document and on in the second. Renaming a document while an older version of it was open could do the same damage.
+- Going to another document while an older version was open could also lose the undo history of the first document, and changes in it that had not been saved yet.
+- Find and Replace, and some other editing commands, could change an older version although it looked locked. If WriteFlex then crashed, that text could be written over your document. These commands now do nothing there and tell you why.
+- A table or another block opened for editing inside an older version could write into your current text. Blocks no longer open for editing there.
+- If another program or a sync changed the open document exactly where you had deleted text with Track my changes on, WriteFlex could miss that change. Your next save could then write over it.
+- A dropped or pasted SVG file could land in another document if you switched while WriteFlex was reading it. Now nothing is inserted, and WriteFlex says so.
+
+Earlier versions, including the stable version 0.28.0, alpha.16 and alpha.17, have these faults. Until you update, choose **Return to current** before you leave an older version, and do not use Find and Replace or open a table for editing while one is shown.
+
+If a document has gone back to older text, look in its Versions list. An earlier version may still hold the newer text, but this is not certain.
+
+### Known limits
+- If you open another document while an older version is shown, you may have to click in the text before you can type. No text is lost.
+- If a folder's Index Note is open while you rename the folder in Files, its tab can close or keep the old name. The note itself is not overwritten.
+
 ## [0.29.0-alpha.17] — 2026-12-24
 
 ### Changed

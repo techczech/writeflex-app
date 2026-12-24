@@ -162,7 +162,7 @@ test('put_back: a copy cannot be put back (nothing stages), and a cutting with n
   const copy = await store.addText({ origin: 'doc.md', markdown: FRAGMENT, how: 'copy', by: 'writer' })
   const refused = await propose('scratchpad.put_back', { id: copy.id, path: 'doc.md', insertAfter: 'Alpha paragraph.' })
   expect(refused.change).toBeNull()
-  agent?.dispose(); agent = null
+  await agent?.dispose(); agent = null
 
   const cut = await store.addText({ origin: 'doc.md', markdown: 'Cut words.', how: 'copy', by: 'writer' })
   await store.reserveCut(cut.id, 'holder-a')

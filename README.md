@@ -15,18 +15,19 @@ Open WriteFlex, choose a folder of Markdown files, or explore the Example collec
 
 ## Build from source
 
-Install [Bun](https://bun.sh) 1.3.10 and Node.js 24. On Windows, also install Rust and the Visual Studio C++ build tools for the sandbox helper.
+Install [Bun](https://bun.sh) 1.3.12 and Node.js 24.
 
 ```sh
 bun install
 bun run typecheck
 node node_modules/playwright/cli.js install chromium-headless-shell
+bun run build:backup-helper
 bun test
 bun run build
 bun run dev
 ```
 
-Installation builds the included Bridle and ReadFlex source packages before the app. No private repository is needed. To make an unsigned local Mac app directory:
+Installation builds the included ReadFlex source packages before the app. No private repository is needed. To make an unsigned local Mac app directory:
 
 ```sh
 bun run build

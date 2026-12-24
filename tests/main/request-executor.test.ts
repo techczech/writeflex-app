@@ -261,7 +261,7 @@ test('sync conflict copies of request files are ignored and reported, never acte
   const realId = await plantRequest(fx, 'create', { path: 'asked.md', content: 'x' })
   for (let i = 0; i < 200 && !reports.some(([event]) => event === 'handled'); i++) await new Promise((done) => { setTimeout(done, 10) })
   await new Promise((done) => { setTimeout(done, 40) })
-  watching.dispose()
+  await watching.dispose()
   expect(reports.filter(([event]) => event === 'handled')).toMatchObject([['handled', { id: realId, outcome: 'applied' }]])
   expect(reports.filter(([event]) => event === 'ignored').map(([, details]) => details.name).sort()).toEqual([...copies, 'README.txt'].sort())
   expect(await fx.read('asked.md')).toBe('---\ncreated-by: Outside agent\n---\n\nx')

@@ -58,9 +58,13 @@ beforeAll(() => {
 test('start-up, opening, switching, saving and listing never wait for 1,700 online-only records', async () => {
   // Timed on its own: the other scenarios have finished, so a pause here is this scenario's.
   await Promise.allSettled([...results.values()])
-  const result = await run('everyday', { records: RECORDS, ms: 2 })
+  const DELIVERY_MS = 2
+  const result = await run('everyday', { records: RECORDS, ms: DELIVERY_MS })
   expect(result.firstSyncWait).toBeNull()
-  expect(result.longestBlock).toBeLessThan(100)
+  // No machine can wait for every record in less than 1,700 x 2 ms = 3,400 ms; the source that did wait held the
+  // thread for 4,500 to 5,700 ms. This source holds it for 30 to 80 ms, and for up to 500 ms on an overloaded Mac.
+  // Half the least possible wait stands clear of both. `firstSyncWait` above catches a wait for even one record.
+  expect(result.longestBlock).toBeLessThan(RECORDS * DELIVERY_MS / 2)
   // The list was answered with part of the history, and was told when more had arrived.
   expect(result.deliveredEarly).toBeLessThan(RECORDS)
   expect(result.earlyIsPart).toBe(true)

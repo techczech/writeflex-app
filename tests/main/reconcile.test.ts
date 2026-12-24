@@ -1,8 +1,8 @@
-import { EditorState, ChangeSet } from '@codemirror/state'
+import { EditorState, ChangeSet, Transaction } from '@codemirror/state'
 import { scratchpadEditing, insertWithAnchor, insertionPoint, liveAnchors, externalReconciliation } from '../../src/renderer/src/scratchpad/scratchpad-editor'
 import { expect, test } from 'bun:test'
 import { closeRefusalMessage, diskNoticeRefusalMessage, externalContentReconcileAction, mayWriteUnderDiskNotice, keepMineWrites, minimalReplace, noticeAfterRefusal, noticeForRefusedSave, reconcileChanges, reconcileReplace, sameDiskNotice, saveBasisFor, type ExternalDiskNotice } from '../../src/renderer/src/editor/reconcile'
-import { deriveCleanWriterDocument, type WriterPendingChange } from '../../src/renderer/src/editor/writer-review'
+import { deriveCleanWriterDocument, documentTextForPersistence, pendingWriterChanges, skipWriterReviewTracking, writerReviewing, type WriterPendingChange } from '../../src/renderer/src/editor/writer-review'
 
 test('minimalReplace trims the common prefix and suffix', () => {
   expect(minimalReplace('The old draft.', 'The new draft.')).toEqual({ from: 4, to: 7, insert: 'new' })
@@ -249,4 +249,55 @@ test('separate edits within one pending review span expand to one nonoverlapping
   expect(edits).toHaveLength(1)
   const state = EditorState.create({ doc: raw })
   expect(state.update({ changes: edits }).state.doc.toString()).toBe(next)
+})
+
+test('text another program inserts exactly at a pending deletion goes after the struck text, whatever else is pending there', () => {
+  const raw = 'This sentence stays.'
+  const struck = [change(14, 19, 'stays', '')]
+  const clean = deriveCleanWriterDocument(raw, struck)
+  expect(clean).toBe('This sentence .')
+  expect(reconcileChanges(struck, clean, 'This sentence WAS.')).toEqual([{ from: 19, to: 19, insert: 'WAS' }])
+  // Two deletions side by side: a change of the text after them leaves both.
+  const two = [change(14, 17, 'sta', ''), change(17, 19, 'ys', '')]
+  expect(reconcileChanges(two, clean, 'This sentence !')).toEqual([{ from: 19, to: 20, insert: '!' }])
+})
+
+test('an outside change always lands as the file has it, whatever the writer has pending (4,000 seeded documents)', () => {
+  let seed = 596
+  const random = (below: number): number => {
+    seed = (Math.imul(seed, 1103515245) + 12345) >>> 0
+    return (seed >>> 8) % below
+  }
+  const words = ['alpha', 'beta ', 'g', ' ', '\n', '\n\n', 'delta.', '- ', '']
+  const edit = (text: string): { from: number; to: number; insert: string } => {
+    const from = random(text.length + 1)
+    return { from, to: Math.min(text.length, from + random(7)), insert: words[random(words.length)]! }
+  }
+  const failures: string[] = []
+  for (let round = 0; round < 4_000; round += 1) {
+    let state = EditorState.create({
+      doc: 'One two three.\n\nFour five six.\n\nSeven eight.',
+      extensions: [scratchpadEditing(), writerReviewing({ initialMode: 'reviewing' })],
+    })
+    for (let step = random(5); step >= 0; step -= 1) state = state.update({ changes: edit(state.doc.toString()), userEvent: 'input.type' }).state
+    const clean = documentTextForPersistence(state)
+    let next = clean
+    // Half of the outside edits begin exactly at a pending deletion.
+    const strike = pendingWriterChanges(state).find((pending) => pending.newText === '')
+    if (strike && round % 2 === 0) {
+      const at = documentTextForPersistence(state.update({ changes: { from: strike.anchor.to, to: state.doc.length }, annotations: skipWriterReviewTracking.of(true) }).state).length
+      next = next.slice(0, at) + 'WAS' + next.slice(at)
+    }
+    for (let step = random(3); step > 0; step -= 1) { const change = edit(next); next = next.slice(0, change.from) + change.insert + next.slice(change.to) }
+    try {
+      const edits = reconcileChanges(pendingWriterChanges(state), clean, next)
+      const after = state.update({ ...externalReconciliation(state, edits), annotations: [skipWriterReviewTracking.of(true), Transaction.addToHistory.of(false)] }).state
+      const got = documentTextForPersistence(after)
+      if (got !== next) failures.push(JSON.stringify({ raw: state.doc.toString(), pending: pendingWriterChanges(state).map((p) => [p.anchor, p.newText]), next, got }))
+    } catch (error) {
+      failures.push(JSON.stringify({ error: String(error), raw: state.doc.toString(), next }))
+    }
+  }
+  expect(failures.slice(0, 3)).toEqual([])
+  expect(failures).toHaveLength(0)
 })

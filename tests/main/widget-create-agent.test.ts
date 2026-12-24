@@ -33,7 +33,7 @@ beforeEach(async () => {
   await writeFile(join(root, 'essays/doc.md'), DOC)
 })
 afterEach(async () => {
-  agent?.dispose()
+  await agent?.dispose()
   agent = null
   await rm(root, { recursive: true, force: true })
   await rm(appData, { recursive: true, force: true })
@@ -384,7 +384,7 @@ test('a widget proposal whose record lost its file part is still a widget propos
   await nothingWritten()
 
   // Restart: a new agent over the same workspace and app data. Nothing frozen in memory, no live link.
-  live.dispose()
+  await live.dispose()
   const changes = new ChangeStore(ws)
   agent = await WorkspaceAgent.create({ mode: 'work',
     workspace: ws, appDataDir: appData, changes,
@@ -404,7 +404,7 @@ test('a widget proposal whose record lost its file part is still a widget propos
 
 test('an intact widget proposal is refused plainly after a restart, by either door', async () => {
   const { change, agent: live } = await propose()
-  live.dispose()
+  await live.dispose()
   agent = await WorkspaceAgent.create({ mode: 'work',
     workspace: ws, appDataDir: appData, changes: new ChangeStore(ws),
     onChangesChanged: () => {}, onTrace: () => {}, onApprovalRequest: () => {}, onSuggestionsChanged: () => {},

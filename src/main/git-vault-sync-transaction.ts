@@ -164,7 +164,8 @@ export async function acquireIndex(c: Repository, timing: { now: () => number; s
     }
     const nonce = randomUUID()
     const owner: Owner = { app: 'WriteFlex', machineId: c.machineId, pid: process.pid, nonce, ino: identity.ino, dev: identity.dev, birthtimeMs: identity.birthtimeMs }
-    let closed = false
+    let closed = false, handleOpen = true
+    const closeHandle = async () => { if (handleOpen) { handleOpen = false; await handle.close() } }
     try { await durable(ownerPath(c), owner) }
     catch (error) {
       await handle.close()
@@ -179,7 +180,7 @@ export async function acquireIndex(c: Repository, timing: { now: () => number; s
         const live = await lstat(path)
         if (live.ino !== identity.ino || live.dev !== identity.dev) refuse('repository-changed', 'The index lock changed while sync was applying.')
         // The index already holds these bytes: leave it, and its time, which Git's racy check reads (close drops the lock).
-        if (bytes.equals(await readFile(c.index))) { await handle.close(); return }
+        if (bytes.equals(await readFile(c.index))) { await closeHandle(); return }
         await handle.writeFile(bytes); await handle.truncate(bytes.length)
         if (earlier) {
           // Recorded first: a crash from here to the rename leaves a lock recovery still knows as its own (reclaim).
@@ -196,7 +197,7 @@ export async function acquireIndex(c: Repository, timing: { now: () => number; s
           owner.birthtimeMs = written.birthtimeMs
           await durable(ownerPath(c), owner)
         }
-        await handle.close()
+        await closeHandle()
         // Keep Git excluded until close. Install only from a private name, even
         // without hard links: renaming index.lock directly could install a replacement.
         const prepared = `${path}.${randomUUID()}.tmp`
@@ -225,7 +226,7 @@ export async function acquireIndex(c: Repository, timing: { now: () => number; s
       async close() {
         if (closed) return
         closed = true
-        await handle.close().catch(() => undefined)
+        await closeHandle().catch(() => undefined)
         await release(c, owner)
       },
     }

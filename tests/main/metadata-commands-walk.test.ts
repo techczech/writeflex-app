@@ -67,7 +67,7 @@ describe('scripted frontmatter.set', () => {
       await agent.applySuggestion(turn.suggestions[0].id)
       expect(await readFile(join(root, 'bare.md'), 'utf8')).toBe('---\ntitle: Bare\ntags: [draft, review]\n---\n\n# Bare\n')
     } finally {
-      agent.dispose()
+      await agent.dispose()
     }
   })
 })

@@ -179,7 +179,7 @@ beforeEach(async () => {
   agent = await WorkspaceAgent.create({ mode: 'work', workspace: ws, appDataDir: appData, changes, onChangesChanged: () => {}, onTrace: () => {}, onApprovalRequest: () => {}, onSuggestionsChanged: () => {} })
 })
 afterEach(async () => {
-  agent?.dispose()
+  await agent?.dispose()
   for (const dir of [root, appData]) await rm(dir, { recursive: true, force: true })
 })
 const write = async (rel: string, content: string): Promise<void> => {

@@ -36,7 +36,7 @@ beforeEach(async () => {
   })
 })
 afterEach(async () => {
-  agent.dispose()
+  await agent.dispose()
   for (const dir of [root, appData]) await rm(dir, { recursive: true, force: true })
 })
 

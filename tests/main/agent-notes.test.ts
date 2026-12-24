@@ -76,7 +76,7 @@ test('two recalls update the originating note so three settlement cycles remain 
   expect(history).toHaveLength(1)
   expect(history[0].status).toBe('discarded')
   expect(history[0].settlements.map((entry) => entry.status)).toEqual(['discarded', 'accepted', 'discarded'])
-  agent.dispose()
+  await agent.dispose()
 })
 
 test('a restaged accept uses the renderer payload shape: the entire safe document prefix', async () => {
@@ -100,7 +100,7 @@ test('a restaged accept uses the renderer payload shape: the entire safe documen
   const landed = await readFile(join(root, 'draft.md'), 'utf8')
   expect(landed).toStartWith('---\ntitle: River\nstatus: drafting\n---')
   expect(landed.indexOf('```query')).toBeGreaterThan(landed.indexOf('\n---', 3))
-  agent.dispose()
+  await agent.dispose()
 })
 
 test('stores and lists Agent notes in the active Collection agent-notes directory', async () => {
@@ -156,7 +156,7 @@ test('reject clears a restaged origin even when the Change was no longer pending
   await agent.resolveChange(change.id, 'reject')
 
   expect(agent.restagedOriginCountForTests()).toBe(0)
-  agent.dispose()
+  await agent.dispose()
 })
 
 test('strict-writer sourceDocument escaping is unescaped when the note is read', async () => {
@@ -186,7 +186,7 @@ test('a failed note create keeps reject settled and returns a visible path-namin
   expect(result.applied).toBe(true)
   expect(result.message).toMatch(/Change declined.*agent-notes\/.*\.md.*forced createFile failure/)
   expect((await changes.get(change.id))?.status).toBe('rejected')
-  agent.dispose()
+  await agent.dispose()
 })
 
 test('a failed note create keeps accept settled, lands the object, and returns a path-naming warning', async () => {
@@ -209,7 +209,7 @@ test('a failed note create keeps accept settled, lands the object, and returns a
   expect(result.message).toMatch(/Change accepted.*agent-notes\/.*\.md.*forced createFile failure/)
   expect((await changes.get(change.id))?.status).toBe('accepted')
   expect(await readFile(join(root, 'draft.md'), 'utf8')).toContain('```query\nstatus: editing\n```')
-  agent.dispose()
+  await agent.dispose()
 })
 
 test('direct discard returns its note-write warning once and does not leak it into the next settlement', async () => {
@@ -246,7 +246,7 @@ test('direct discard returns its note-write warning once and does not leak it in
 
   expect(clean.settlementWarning).toBeUndefined()
   expect(clean.suggestions).toEqual([])
-  agent.dispose()
+  await agent.dispose()
 })
 
 test('lists no rows when agent-notes does not exist', async () => {
@@ -269,7 +269,7 @@ test('restage validates the stored object and lands at an exact zero-width curso
 
   expect((await agent.resolveChange(change.id, 'accept')).applied).toBe(true)
   expect(await readFile(join(root, 'draft.md'), 'utf8')).toStartWith('```query\nstatus: editing\n```')
-  agent.dispose()
+  await agent.dispose()
 
   const raw = await readFile(join(root, original.path), 'utf8')
   await writeFile(join(root, original.path), raw.replace('status: editing', 'not a query'), 'utf8')

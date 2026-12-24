@@ -237,6 +237,18 @@ export function createDocumentOwner(ports: DocumentOwnerPorts) {
     ports.dirtyChanged(new Set(dirty))
   }
 
+  /** The buffer takes `disk`; false when it did not (the editor threw, or holds something else after it).
+   *  The caller sets the baseline only on true: a buffer left behind on a baseline that moved on would count
+   *  as the writer's change to the newer file, and the next save would write over it. */
+  const takeIntoBuffer = (path: string, disk: string, discardLocal?: boolean): boolean => {
+    try { ports.replaceBuffer(path, disk, discardLocal) } catch (error) {
+      console.error(`[WriteFlex] The editor could not take the version of ${path} on disk.`, error)
+      return false
+    }
+    const buffer = ports.buffer(path)
+    return buffer == null || !isTextChange(disk, buffer)
+  }
+
   /** Run `op` in the path's queue, after everything queued before it and after every folder scope held
    *  over the path now. */
   const enqueue = <T>(path: string, op: () => Promise<T>): Promise<T> => {
@@ -743,9 +755,12 @@ export function createDocumentOwner(ports: DocumentOwnerPorts) {
       const previousDisk = baselines.diskText(path)
       const readBack = answer.content !== undefined
       const base = answer.written ?? previousDisk ?? answer.content
-      if (options.mode === 'replace' && moved) {
-        // Typed while main wrote: kept, still based on what it was; main's version is asked about (the
-        // readback, or with none what main says it wrote, the disk then being unknown).
+      const takes = options.mode === 'replace' && !moved && answer.written !== undefined && ports.buffer(path) != null
+      const taken = takes && takeIntoBuffer(path, answer.written!, options.discardLocal)
+      if (options.mode === 'replace' && (moved || takes !== taken)) {
+        // Typed while main wrote, or the editor could not take main's text: the buffer is kept, still
+        // based on what it was; main's version is asked about (the readback, or with none what main says
+        // it wrote, the disk then being unknown).
         const buffer = ports.buffer(path)
         const diskText = answer.content ?? answer.written
         if (buffer != null) ports.registry.typed(path, buffer)
@@ -765,11 +780,7 @@ export function createDocumentOwner(ports: DocumentOwnerPorts) {
       }
       const outside = readBack && answer.content !== base
       baselines.set(path, base)
-      let buffer = ports.buffer(path)
-      if (options.mode === 'replace' && !moved && buffer != null && answer.written !== undefined) {
-        ports.replaceBuffer(path, answer.written, options.discardLocal)
-        buffer = ports.buffer(path) ?? answer.written
-      }
+      const buffer = ports.buffer(path) ?? (taken ? base : null)
       if (buffer != null) {
         const differs = isTextChange(base, buffer)
         if (differs) ports.registry.typed(path, buffer)
@@ -873,10 +884,10 @@ export function createDocumentOwner(ports: DocumentOwnerPorts) {
         recheck?.()
         return 'kept'
       }
-      baselines.set(path, disk)
       const buffer = show()
       if (previousDisk === undefined) {
         // A fresh buffer is the read itself.
+        baselines.set(path, disk)
         if (!isTextChange(disk, buffer) && rec.inflight === 0 && !rec.diskUnknown) rec.savedGen = rec.gen
         const differs = isTextChange(disk, buffer)
         if (differs) ports.registry.typed(path, buffer)
@@ -885,14 +896,14 @@ export function createDocumentOwner(ports: DocumentOwnerPorts) {
         return 'kept'
       }
       const action = externalContentReconcileAction({ buffer, baseline: previousEditor, baselineDisk: previousDisk, disk, diskUnknown: rec.diskUnknown || ports.registry.diskIsUnknown(path) })
-      if (action === 'conflict' || (action === 'replace' && !owner.unchangedSinceSave(path))) {
-        baselines.set(path, previousDisk) // still based on the old version (main compares against it)
-        ports.registry.typed(path, buffer)
+      if (action === 'conflict' || (action === 'replace' && !(owner.unchangedSinceSave(path) && takeIntoBuffer(path, disk)))) {
+        // Still based on the old version (main compares against it).
+        ports.registry.typed(path, ports.buffer(path) ?? buffer)
         setDot(path, true)
         return 'conflict'
       }
+      baselines.set(path, disk)
       if (action === 'replace') {
-        ports.replaceBuffer(path, disk)
         rec.savedGen = rec.gen
         ports.registry.matchesDisk(path, disk)
         setDot(path, false)
@@ -960,8 +971,12 @@ export function createDocumentOwner(ports: DocumentOwnerPorts) {
           return { kind: 'adopted' }
         }
         if (action === 'replace' && owner.unchangedSinceSave(path)) {
+          if (!takeIntoBuffer(path, disk)) {
+            ports.registry.typed(path, ports.buffer(path) ?? buffer)
+            setDot(path, true)
+            return { kind: 'conflict', diskText: disk }
+          }
           baselines.set(path, disk)
-          ports.replaceBuffer(path, disk)
           rec.savedGen = rec.gen
           ports.registry.matchesDisk(path, disk)
           setDot(path, false)
@@ -1010,8 +1025,8 @@ export function createDocumentOwner(ports: DocumentOwnerPorts) {
         if (result.kind !== 'read') return { ok: false as const, reason: result.kind }
         const disk = result.content
         if (rec.gen !== pressedAt) return { ok: false as const, reason: 'typed' as const }
+        if (!takeIntoBuffer(path, disk, true)) return { ok: false as const, reason: 'unavailable' as const }
         baselines.set(path, disk)
-        ports.replaceBuffer(path, disk, true)
         rec.savedGen = rec.gen
         // The writer chose the disk version: the buffer is that version now, known (review S6).
         rec.diskUnknown = false
