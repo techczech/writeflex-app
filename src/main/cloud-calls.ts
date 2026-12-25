@@ -7,6 +7,8 @@
  * again. Each open folder has places of its own, so that one unanswered question about the whole folder holds
  * up neither the rows on screen nor the document being opened.
  */
+import { pureRead } from './under-way'
+
 export type CloudLane = keyof typeof PLACES
 const PLACES = { document: 2, rows: 1, folder: 1 }
 /** In the whole app, whatever became of the folders that asked. The last ones are for documents. */
@@ -28,7 +30,7 @@ export class CloudCalls {
     inAll += 1
     this.#asked[lane] += 1
     try {
-      const answer = await question()
+      const answer = await pureRead(question) // null once the folder is closed, and then nothing is saved from it
       return this.#closed ? null : answer
     } catch { return null } finally {
       inAll -= 1

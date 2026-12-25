@@ -54,7 +54,7 @@ export type UseTabs = {
  * instance) would leave this hook rootless forever: no hydration, and the pre-hydration guard
  * below would swallow every open() (fix wave 1). One workspace source, one truth.
  */
-export function useTabs(root: string | null | undefined, files: MarkdownFile[], listingReady: boolean, canRestoreTabsEarly: boolean, boardDir = '', keepTab: (path: string) => boolean = () => false, onRestored?: (path: string) => void): UseTabs {
+export function useTabs(root: string | null | undefined, files: MarkdownFile[], listingReady: boolean, canRestoreTabsEarly: boolean, boardDir = '', keepTab: (path: string) => boolean = () => false, onRestored?: (path: string) => void, mayShow: (path: string | null) => boolean = () => true): UseTabs {
   // A tab whose file left the tree is kept while `keepTab` says so (its buffer holds unsaved text that the
   // writer has to resolve: review round 1, Sol S6). Read when the file list changes.
   const restoredRef = useRef(onRestored)
@@ -64,12 +64,26 @@ export function useTabs(root: string | null | undefined, files: MarkdownFile[], 
   const [{ state, hydratedRoot }, setTabState] = useState(
     () => ({ state: emptyTabState, hydratedRoot: null as string | null }),
   )
+  const mayShowRef = useRef(mayShow)
+  mayShowRef.current = mayShow
+  // The state as the last request left it: another request in the same turn starts from it, before anything is drawn.
+  const latest = useRef(state)
   const setState = useCallback((update: (state: TabState) => TabState) => {
-    setTabState(current => {
-      const next = update(current.state)
-      return next === current.state ? current : { ...current, state: next }
-    })
+    const next = update(latest.current)
+    if (next === latest.current) return
+    latest.current = next
+    setTabState(current => ({ ...current, state: next }))
   }, [])
+  // The person goes to another tab: asked of the app first, which stops once over an open edit it cannot save.
+  // One act may ask for several documents: a refusal holds for all of them.
+  const refused = useRef(false)
+  const show = useCallback((update: (state: TabState) => TabState) => {
+    const { active } = update(latest.current)
+    if (active !== latest.current.active && (refused.current || !mayShowRef.current(active))) {
+      refused.current = true
+      queueMicrotask(() => { refused.current = false })
+    } else setState(update)
+  }, [setState])
   // Callbacks can accept new opens as soon as hydration enqueues its state. Consumers that read
   // the restored active tab use hydratedRoot from that same state update instead.
   const loadedRoot = useRef<string | null>(null)
@@ -122,10 +136,9 @@ export function useTabs(root: string | null | undefined, files: MarkdownFile[], 
       const queued = pendingOpen.current.filter(path => known.has(path) || path === BOARD_TAB_ID
         || (isWidgetWorkbenchTabId(path) && known.has(workbenchDocumentOf(path))))
       pendingOpen.current = []
-      if (queued.length > 0) {
-        setTabState({ state: queued.reduce(openTab, hydrated), hydratedRoot: root })
-      } else {
-        setTabState({ state: hydrated, hydratedRoot: root })
+      latest.current = queued.reduce(openTab, hydrated)
+      setTabState({ state: latest.current, hydratedRoot: root })
+      if (queued.length === 0) {
         if (hydrated.active) restoredRef.current?.(hydrated.active)
       }
     }
@@ -175,9 +188,9 @@ export function useTabs(root: string | null | undefined, files: MarkdownFile[], 
       setAsked((count) => count + 1)
       return
     }
-    setState((s) => openTab(s, path))
+    show((s) => openTab(s, path))
   }, [])
-  const replaceActive = useCallback((path: string) => setState((s) => replaceActiveTab(s, path)), [])
+  const replaceActive = useCallback((path: string) => show((s) => replaceActiveTab(s, path)), [])
   const renamed = useCallback((from: string, to: string) => setState((state) => {
     if (from === to || !state.tabs.includes(from)) return state
     const move = (path: string) => path === from ? to : path
@@ -185,10 +198,10 @@ export function useTabs(root: string | null | undefined, files: MarkdownFile[], 
     return { tabs: paths(state.tabs), active: state.active && move(state.active), pinned: paths(state.pinned), recent: paths(state.recent) }
   }), [])
   // ⌘W focuses a neighbour ON THE STRIP; an emptied group hands the strip to the most recent other one.
-  const close = useCallback((path: string) => setState((s) => closeTab(s, path, groupOfRef.current)), [])
-  const activate = useCallback((path: string) => setState((s) => activateTab(s, path)), [])
+  const close = useCallback((path: string) => show((s) => closeTab(s, path, groupOfRef.current)), [])
+  const activate = useCallback((path: string) => show((s) => activateTab(s, path)), [])
   // ⌃⇥ / ⇧⌘] cycle only the tabs on the strip.
-  const cycle = useCallback((dir: 1 | -1) => setState((s) => cycleTab(s, dir, tabStripView(s, groupOfRef.current).strip)), [])
+  const cycle = useCallback((dir: 1 | -1) => show((s) => cycleTab(s, dir, tabStripView(s, groupOfRef.current).strip)), [])
   const pin = useCallback((path: string, pinned: boolean) => setState((s) => pinTab(s, path, pinned)), [])
   const reorderPin = useCallback((path: string, before: string | null) => setState((s) => reorderPinnedTab(s, path, before)), [])
 

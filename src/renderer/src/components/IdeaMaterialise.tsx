@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from 'react'
+import { useContext, useEffect, useRef, useState } from 'react'
 import { Lightbulb, Plus } from 'lucide-react'
 import type { StubPreview } from '../../../preload'
+import { MayMakeDocument } from '../app/may-make-document'
 
 type Props = {
   dir: string
@@ -15,6 +16,7 @@ type Props = {
 export function IdeaMaterialise({ dir, from, target, gist, onCreated, onClose, onError }: Props): JSX.Element {
   const [preview, setPreview] = useState<StubPreview | null>(null)
   const [busy, setBusy] = useState(false)
+  const mayMakeDocument = useContext(MayMakeDocument)
   const confirmRef = useRef<HTMLButtonElement | null>(null)
 
   useEffect(() => {
@@ -28,7 +30,7 @@ export function IdeaMaterialise({ dir, from, target, gist, onCreated, onClose, o
   useEffect(() => { preview && confirmRef.current?.focus() }, [preview])
 
   const create = async (): Promise<void> => {
-    if (busy) return
+    if (busy || !mayMakeDocument()) return
     setBusy(true)
     try {
       const result = await window.writeflex.collection.createStub({ dir, from, title: target, gist })

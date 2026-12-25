@@ -124,7 +124,8 @@ export const ROOM_VIEW_EVENT = 'writeflex:folio-room-view'
 export const FOLIO_VERSION_COMMAND_EVENT = 'writeflex:folio-version-command'
 export type FolioVersionCommand = 'back-to-working-draft'
 /** A view, status lanes, Split, or a heading navigation target in the open workspace. */
-type RoomPathRequest = { path: string; owner?: { current: () => boolean; cancel: () => void } }
+/** `keepView`: the part is chosen in the view and Split shown now. */
+type RoomPathRequest = { path: string; keepView?: boolean; owner?: { current: () => boolean; cancel: () => void } }
 type RoomFilesControlRequest = { dir: string; control: CollectionControl; current: () => boolean }
 export type RoomViewCommand = RoomView | 'split' | 'status-lanes' | RoomPathRequest | RoomFilesControlRequest
 
@@ -581,7 +582,7 @@ export function FolioRoom({ dir, onOpenPiece, onOpenFolio, files, board, onBoard
       return
     }
     if (!parts.some(part => part.key.path === path)) { onOpenPiece(path); return }
-    update({ view: 'text', split: false, selected: { title: '', path } }, owner)
+    update({ ...(request.keepView ? {} : { view: 'text', split: false }), selected: { title: '', path } }, owner)
   }, [roomLoading, parts, onOpenPiece, onNavigate, update, retireRoomVersionOpen])
   useEffect(() => {
     const onView = (event: Event): void => {

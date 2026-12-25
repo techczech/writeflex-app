@@ -28,6 +28,7 @@ function fakeClose(options: { guarded?: boolean } = {}) {
   let loading = false
   const timers: Array<{ run: () => void; at: number; live: boolean }> = []
   const events: string[] = []
+  const unfinished: Record<string, unknown>[] = []
   const questions: Array<{ kind: CloseStallKind; signal: AbortSignal; answer: (choice: CloseStallChoice) => void }> = []
   let requests = 0
   let closes = 0
@@ -40,9 +41,9 @@ function fakeClose(options: { guarded?: boolean } = {}) {
     closeNow: () => { closes += 1 },
     kept: () => { kept += 1 },
     ask: (kind, signal) => new Promise((resolve) => { questions.push({ kind, signal, answer: resolve }) }),
-    record: (event, details) => { events.push(details?.reason ? `${event}:${String(details.reason)}` : details?.kind ? `${event}:${String(details.kind)}` : event) },
+    record: (event, details) => { if (event === 'window.close.unfinished') { unfinished.push(details!); return } events.push(details?.reason ? `${event}:${String(details.reason)}` : details?.kind ? `${event}:${String(details.kind)}` : event) },
     now: () => clock,
-    setTimer: (run, ms) => { const timer = { run, at: clock + ms, live: true }; timers.push(timer); return timer },
+    setTimer: (run, ms) => { const timer = { run, ms, at: clock + ms, live: true }; timers.push(timer); return timer },
     clearTimer: (handle) => { (handle as { live: boolean }).live = false },
   })
   const tick = (ms: number): void => {
@@ -50,12 +51,14 @@ function fakeClose(options: { guarded?: boolean } = {}) {
     for (const timer of timers) if (timer.live && timer.at <= clock) { timer.live = false; timer.run() }
   }
   return {
-    controller, events, questions, tick,
+    controller, events, unfinished, questions, tick,
     setGone: (value: boolean) => { gone = value },
     setLoading: (value: boolean) => { loading = value },
     get requests() { return requests }, get closes() { return closes }, get kept() { return kept },
-    get armed() { return timers.filter((timer) => timer.live).length },
-    get timersMade() { return timers.length },
+    // The wait that can ask or close. The other timer (CLOSE_STALLED_MS) only writes a line in the log.
+    get armed() { return timers.filter((timer) => timer.live && timer.ms === CLOSE_ACK_MS).length },
+    get timersMade() { return timers.filter((timer) => timer.ms === CLOSE_ACK_MS).length },
+    get alive() { return timers.filter((timer) => timer.live).length },
   }
 }
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0))
@@ -387,5 +390,42 @@ describe('a close called off (abandon)', () => {
     fake.controller.abandonAcked()
     expect(fake.controller.onNativeClose()).toBe('hold')
     expect(fake.requests).toBe(2)
+  })
+})
+
+describe('the line a close that does not finish leaves in the log', () => {
+  it('says once, after 5 s, which step the page is in, how much is unsaved, and that nobody is asked', () => {
+    const w = fakeClose()
+    w.controller.onNativeClose()
+    w.controller.acked()
+    w.controller.step('documents', 2)
+    w.tick(CLOSE_STALLED_MS - 1)
+    expect(w.unfinished).toEqual([])
+    w.tick(1)
+    w.tick(60_000)
+    expect(w.unfinished).toEqual([{ ms: CLOSE_STALLED_MS, acked: true, step: 'documents', unsaved: 2, question: null }])
+    expect(w.closes).toBe(0) // it says so; it ends nothing
+    expect(w.questions).toHaveLength(0)
+  })
+
+  it('names the question on screen when the page never answered', () => {
+    const w = fakeClose()
+    w.controller.onNativeClose()
+    w.tick(CLOSE_ACK_MS)
+    w.tick(CLOSE_STALLED_MS)
+    expect(w.unfinished).toEqual([{ ms: CLOSE_STALLED_MS, acked: false, step: 'asked', question: 'no-answer' }])
+  })
+
+  it('is not written for a close that ended, and a step told outside a close is forgotten', () => {
+    const w = fakeClose()
+    w.controller.step('documents', 9)
+    w.controller.onNativeClose()
+    w.controller.acked()
+    w.controller.cancelled()
+    expect(w.alive).toBe(0)
+    w.controller.onNativeClose()
+    w.tick(CLOSE_ACK_MS)
+    w.tick(CLOSE_STALLED_MS)
+    expect(w.unfinished).toEqual([{ ms: CLOSE_STALLED_MS, acked: false, step: 'asked', question: 'no-answer' }])
   })
 })

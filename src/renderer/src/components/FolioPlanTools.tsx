@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ArrowDownAZ, FilePlus2, Heading, ListPlus, X, Lightbulb } from 'lucide-react'
 import type { Folio, Plan, StubPreview, TitleFixDirection } from '../../../preload'
 import type { FolioRunningOrder } from '../app/folio-running-order'
+import { MayMakeDocument } from '../app/may-make-document'
 import { useTitleConflictContext, type TitleFixTarget } from '../app/title-conflict-actions'
 import { HANDOVER_PART_GONE, type PlanCommandName } from '../plan/plan-commands'
 import { dispatchSidebar } from '../plan/folio-sidebar'
@@ -60,6 +61,7 @@ export function useFolioPlanTools({ dir, active, model, runningOrder, onStatus, 
 }): FolioPlanTools {
   const [plan, setPlan] = useState<Plan | null>(null)
   const [busy, setBusy] = useState(false)
+  const mayMakeDocument = useContext(MayMakeDocument)
   const [addAllOpen, setAddAllOpen] = useState(false)
   const [preview, setPreview] = useState<{ index: number; stub: StubPreview; manifestLine: string } | null>(null)
   const [chooseFrontOpen, setChooseFrontOpen] = useState(false)
@@ -164,7 +166,7 @@ export function useFolioPlanTools({ dir, active, model, runningOrder, onStatus, 
     })()
   }
   const materialise = (): void => {
-    if (!preview) return
+    if (!preview || !mayMakeDocument()) return
     const at = preview.index
     void run(async () => {
       try {

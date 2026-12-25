@@ -46,7 +46,8 @@ export type ActiveBackupServices = {
   setCopyGuard(roots: ReadonlySet<string>): void
   /** Preserve current capture roots before account-driven helper retirement. */
   holdCopyGuard(): void
-  dispose(): Promise<void>
+  /** False when something of an instance can still write. */
+  dispose(): Promise<boolean>
 }
 
 export type ActiveServicesOptions = {
@@ -181,10 +182,12 @@ export function createActiveBackupServices(options: ActiveServicesOptions): Acti
     return 'configured'
   }
 
-  async function dispose(): Promise<void> {
+  async function dispose(): Promise<boolean> {
     const old = current
     current = { pair: disabled, trial: BACKUP_HELPER_TRIAL_DISABLED, inFlight: 0 }
-    if (old.pair !== disabled) await retire(old)
+    const retired = old.pair === disabled || await retire(old)
+    await chain // a reconfiguration under way retires an instance of its own
+    return retired && !paused && current.pair === disabled
   }
 
   return {

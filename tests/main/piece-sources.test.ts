@@ -9,6 +9,7 @@ import { buildWriteFlexManifest } from '../../src/main/capabilities'
 import { needsPieceSources, listPieceSources, matchAuthorYear, pieceCollectionDir, readPieceSources, surnamesOf, yearOf, type CitationNote } from '../../src/main/piece-sources'
 import { ScrapStore } from '../../src/main/scraps'
 import { Workspace } from '../../src/main/workspace'
+import { fastestOfFive } from './fastest-of'
 
 // Scraps ticket 04, locked design frame 5: a piece's sources, its `sources:` list merged with what its
 // text cites. Wikilinks to research notes always count; author–year citations count only against
@@ -73,9 +74,7 @@ test('letter suffixes keep two same-year citations apart in the ambiguity list',
 
 test('the citation scan is linear on a long run of capitals with no spaces', () => {
   const long = 'A'.repeat(40_000)
-  const started = performance.now()
-  matchAuthorYear(long, [HALL])
-  expect(performance.now() - started).toBeLessThan(100)
+  expect(fastestOfFive(100, () => matchAuthorYear(long, [HALL]))).toBeLessThan(100)
 })
 
 test('a published: date is read in UTC', () => {

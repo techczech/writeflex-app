@@ -13,7 +13,7 @@ import type { SettingsStore } from './settings'
 import { forwardBrowserWindowFocus } from './window-focus'
 import { ownsWidgetDocument } from './widget-protocol'
 import { decideFrameNavigation, decideNavigation, navigationRefusalReason, type NavigationInitiator } from './navigation'
-import { recordMainProcessDiagnostic } from './shutdown'
+import { recordMainProcessDiagnostic, recordMainProcessDiagnosticNow } from './shutdown'
 import { readerFrameOrigin, readerRegistry } from './reading-room-policy'
 import { applyWidgetNetworkPolicy } from './widget-network'
 import { attachKeyboardGate, mainOwnKeyHooks } from './widget-keyboard'
@@ -25,8 +25,7 @@ import { e2eWriteHooksArguments } from '../shared/e2e-write-hooks'
 import { EXAMPLE_CLOSE_MS, type ExampleRemoval, type ExampleRemovalPreview, type ExampleRemoveResult, type ExampleRestoreResult, type ExampleWindowsClosed } from './example-removal'
 import { startScreenModel } from './start-screen-model'
 import { GuideProgressStore } from './guide-progress-store'
-import { lessonFileFor } from '../renderer/src/commands/guide-chapters'
-import type { TaskGroup } from '../renderer/src/commands/command-task-groups'
+import { lessonFileFor, type TaskGroup } from '../renderer/src/commands/command-task-groups'
 import { REPLY_KEY_FOLDER } from './reply-key'
 import type { RecallableClose } from './restart-windows'
 import { updateTestKeepsWindow } from './update-test-build'
@@ -286,7 +285,12 @@ export class WindowManager {
       },
       // As for a close the renderer cancels: a ⌘Q it came from is over too.
       kept: () => { setQuitting(false); state.onCloseCancelled?.() },
-      record: (name, details) => { void recordMainProcessDiagnostic(name, { windowId: webContentsId, ...details }) },
+      // A close can be unfinished because every file thread is held: that line is written without one.
+      record: (name, details) => {
+        const line = { windowId: webContentsId, ...details }
+        if (name === 'window.close.unfinished') recordMainProcessDiagnosticNow(name, line)
+        else void recordMainProcessDiagnostic(name, line)
+      },
       now: () => Date.now(),
       setTimer: (run, ms) => setTimeout(run, ms),
       clearTimer: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),

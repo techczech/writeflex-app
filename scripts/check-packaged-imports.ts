@@ -5,6 +5,8 @@
 // (not a devDependency) and, for a file: dependency, its node_modules copy exists. Absolute and
 // URL specifiers (file:, https:, /abs) are never fine. Syntax is parsed with TypeScript. Computed
 // requires cannot be resolved statically; the packaged launch smoke covers those.
+// It also fails when `dependencies` names a package that main and preload never load: the renderer
+// bundles its packages, so they belong in devDependencies or the app ships a second, raw copy.
 import { transformSync } from 'esbuild'
 import ts from 'typescript'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
@@ -14,6 +16,9 @@ import { join, resolve } from 'node:path'
 export interface Manifest {
   dependencies?: Record<string, string>
   devDependencies?: Record<string, string>
+  optionalDependencies?: Record<string, string>
+  peerDependencies?: Record<string, string>
+  peerDependenciesMeta?: Record<string, { optional?: boolean }>
 }
 
 const NODE_BUILTINS = new Set(builtinModules.map((name) => name.replace(/^node:/u, '')))
@@ -92,6 +97,28 @@ export function checkSources(
   return problems
 }
 
+// @bridle/core imports this at run time but declares it as an optional peer. Other optional peers
+// (such as @bridle/electron's @bridle/react) are for renderers and do not count as loaded.
+const LOADED_OPTIONAL_PEERS = ['@bridle/contract']
+
+/** Declared dependencies that neither the bundles nor any package they load asks for. */
+export function unusedDependencies(
+  sources: ReadonlyArray<{ source: string }>,
+  manifest: Manifest,
+  manifestOf: (name: string) => Manifest | null,
+): string[] {
+  const queue = sources.flatMap(({ source }) => findSpecifiers(source).map(packageNameOf)).filter((name) => name !== null)
+  const used = new Set<string>()
+  for (let name = queue.pop(); name !== undefined; name = queue.pop()) {
+    if (used.has(name)) continue
+    used.add(name)
+    const loaded = manifestOf(name)
+    const peers = Object.keys(loaded?.peerDependencies ?? {}).filter((peer) => LOADED_OPTIONAL_PEERS.includes(peer) || !loaded?.peerDependenciesMeta?.[peer]?.optional)
+    queue.push(...Object.keys({ ...loaded?.dependencies, ...loaded?.optionalDependencies }), ...peers)
+  }
+  return Object.keys(manifest.dependencies ?? {}).filter((name) => !used.has(name))
+}
+
 function bundleFiles(root: string): Array<{ file: string; source: string }> {
   const files: Array<{ file: string; source: string }> = []
   const walk = (directory: string): void => {
@@ -123,6 +150,15 @@ if (import.meta.main) {
   if (problems.length > 0) {
     console.error('check-packaged-imports: the packaged app would fail to start:')
     for (const problem of problems) console.error(`  ${problem.file}: import "${problem.specifier}": ${problem.reason}`)
+    process.exit(1)
+  }
+  // Only the full build shows what main loads; a partial output folder would report every package.
+  const unused = outputRoot !== resolve(repo, 'out') ? [] : unusedDependencies(files, manifest, (name) => {
+    const path = join(repo, 'node_modules', name, 'package.json')
+    return existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) as Manifest : null
+  })
+  if (unused.length > 0) {
+    console.error(`check-packaged-imports: main and preload never load ${unused.join(', ')}. Move to devDependencies, or the app ships an unused copy.`)
     process.exit(1)
   }
   console.log(`check-packaged-imports: ${files.length} bundle files in ${outputRoot} import only shipped packages.`)

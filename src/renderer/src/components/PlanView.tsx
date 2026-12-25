@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ArrowDownAZ, BookOpen, BookOpenText, ChevronDown, Columns3, CornerDownRight, FilePlus2, FileText, Heading, Lightbulb, ListOrdered, ListPlus, ListTree, Plus, TriangleAlert, X } from 'lucide-react'
 import type { Collection, Folio, Plan, StubPreview } from '../../../preload'
 import { continuesChip, folioOutlineFlow, type HeadingFlow } from '../../../shared/folio-heading-flow'
@@ -15,6 +15,7 @@ import type { FolioRunningOrder } from '../app/folio-running-order'
 import { addAllCandidates, type AddAllCandidate } from '../../../shared/folio-add-all'
 import { HANDOVER_PART_GONE, PLAN_COMMAND_EVENT, handoverStep, type PendingPlanCommand, type PlanCommandName } from '../plan/plan-commands'
 import { TITLE_FIX_LABEL, titleConflictSentence } from '../../../shared/title-conflict'
+import { MayMakeDocument } from '../app/may-make-document'
 import { useTitleConflictContext, type TitleFixTarget } from '../app/title-conflict-actions'
 import type { TitleFixDirection } from '../../../preload'
 import { REPORT_SKILL_COMMAND } from '../plan/report-skill'
@@ -385,6 +386,7 @@ export function PlanView({ headerActions, createActions, onOpenList, dir, onOpen
   const [composer, setComposer] = useState<ComposerState | null>(null)
   const [preview, setPreview] = useState<PreviewState | null>(null)
   const [busy, setBusy] = useState(false)
+  const mayMakeDocument = useContext(MayMakeDocument)
   const [dragged, setDragged] = useState<number | null>(null)
   const [addAllOpen, setAddAllOpen] = useState(false)
   const titleRef = useRef<HTMLInputElement>(null)
@@ -490,6 +492,7 @@ export function PlanView({ headerActions, createActions, onOpenList, dir, onOpen
       titleRef.current?.focus()
       return
     }
+    if (materialise && !mayMakeDocument()) return
     setBusy(true)
     // Where main puts it: front matter at the edge of its block, a contents part no earlier than the contents.
     const at = placeInOrder(frontFlags, composer.at, isFrontMatterRole(composer.role))
@@ -512,7 +515,7 @@ export function PlanView({ headerActions, createActions, onOpenList, dir, onOpen
     } finally {
       setBusy(false)
     }
-  }, [busy, composer, dir, frontFlags, onOpenPiece, onStatus, plan])
+  }, [busy, composer, dir, frontFlags, mayMakeDocument, onOpenPiece, onStatus, plan])
 
   const moveSelected = useCallback(async (delta: -1 | 1) => {
     if (!plan || selected === null || busy) return
@@ -564,7 +567,7 @@ export function PlanView({ headerActions, createActions, onOpenList, dir, onOpen
   }, [folio, onOpenPiece, onStatus, plan])
 
   const materialise = useCallback(async () => {
-    if (!preview || busy) return
+    if (!preview || busy || !mayMakeDocument()) return
     setBusy(true)
     try {
       const result = await window.writeflex.plan.materialisePart(dir, preview.index)
@@ -576,7 +579,7 @@ export function PlanView({ headerActions, createActions, onOpenList, dir, onOpen
     } finally {
       setBusy(false)
     }
-  }, [busy, dir, onOpenPiece, onStatus, preview])
+  }, [busy, dir, mayMakeDocument, onOpenPiece, onStatus, preview])
 
   // Remove (ADR-0049): at once, no question asked. The part's file goes to the Folio bin and the flash offers Undo
   // (folio-bin.ts); a planned part only loses its line.

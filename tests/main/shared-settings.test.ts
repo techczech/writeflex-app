@@ -22,6 +22,8 @@ import { AuthKeySlots, type AuthLike } from '../../src/main/key-slots'
 import { SETTINGS_ONLY_AUTH_CHANNELS, settingsWindowOnlyAuth } from '../../src/main/auth-guard'
 import { SettingsStore as LegacyStore } from '../../src/main/settings'
 import { storeOptions } from '../../src/main/settings-migration'
+import { SharedSettingsStore } from '../../src/main/shared-settings-store'
+import { THEME_SETTING } from '../../src/shared/appearance'
 import { run as runSettingsCli } from '../../src/cli/settings-cli'
 import { settingsPageOf } from '../../src/renderer/src/app/settings-page-of'
 
@@ -340,4 +342,23 @@ test('the new main-command sheet rows retain literal minus-key shortcuts', () =>
   expect(canonicalChord(minus.keys as string)).toBe('⌘-')
   // The sheet and palette formatter must not mistake a glyph chord's minus key for a spec separator.
   expect(defaultChords(minus)).toEqual(['⌘-'])
+})
+
+// ---- Quitting --------------------------------------------------------------------------------
+
+test('closing the store waits for a change being saved, past the limit, and for nothing else beyond it', async () => {
+  const dir = fresh()
+  const store = new SharedSettingsStore(storeOptions(dir, '0.0.0-test'))
+  await store.ready
+  const update = store.file.update.bind(store.file)
+  store.file.update = (async (step: Parameters<typeof update>[0]) => { await Bun.sleep(150); return update(step) }) as typeof store.file.update
+  const change = store.set(THEME_SETTING, 'dark') // asked for in the turn before the quit
+  await store.close(20)
+  expect(JSON.parse(readFileSync(join(dir, SETTINGS_V2_FILE), 'utf8')).settings[THEME_SETTING]).toBe('dark')
+  expect(await change).toMatchObject({ ok: true })
+
+  const stuck = new SharedSettingsStore(storeOptions(fresh(), '0.0.0-test'))
+  await stuck.ready
+  stuck.file.flush = () => new Promise<void>(() => {}) // a read of the settings that never answers
+  await expect(stuck.close(20)).rejects.toThrow('no change was being saved')
 })

@@ -1552,6 +1552,8 @@ export type WriteFlexApi = {
   /** Ack a close-request the instant it arrives (before flushing) so main's dead-renderer safety-net timer
    *  is cancelled — proving the renderer is alive so a slow flush is never force-closed out from under it. */
   acknowledgeClose: () => Promise<void>
+  /** What this page's close has begun, and how many documents are unsaved: for the log of a close that hangs. */
+  noteCloseStep: (step: 'diary' | 'documents' | 'room-files' | 'review-records', unsaved: number) => Promise<void>
   /** A native window close (red light, Window menu, ⌘Q) was intercepted: the renderer acks, flushes its
    *  LIVE dirty set (saving is automatic, ADR-0012), then closeWindow() — or cancelClose() if a write fails. */
   onCloseRequested: (fn: () => void) => () => void
@@ -2248,6 +2250,7 @@ const api: WriteFlexApi = {
   closeUnsaved: () => ipcRenderer.invoke('window:close-unsaved'),
   cancelClose: () => ipcRenderer.invoke('window:cancel-close'),
   acknowledgeClose: () => ipcRenderer.invoke('window:close-ack'),
+  noteCloseStep: (step, unsaved) => ipcRenderer.invoke('window:close-step', step, unsaved),
   onAbandonClose: on<void>('window:abandon-close'),
   acknowledgeAbandonClose: () => ipcRenderer.invoke('window:abandon-close-ack'),
   reportRendererReady: (root) => ipcRenderer.invoke('renderer:ready', root),

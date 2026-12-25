@@ -25,6 +25,7 @@ import { ROOM_ON_SCREEN_EVENT, roomOnScreen } from '../plan/room-on-screen'
 import { flushRoomPending } from '../folio-room-pending'
 import { addCollectionBatchToFolio, addCollectionTagsFlushed, runCollectionBatch } from './collection-bulk'
 import { setPieceStatusFlushed } from './piece-status'
+import { MayMakeDocument } from './may-make-document'
 import { setFolderPieceModeFlushed } from './folder-piece-mode'
 import { setCountedCollectionFlushed } from './diary-counted'
 import { COLLECTION_PAGE_COMMANDS, dispatchCollectionPageCommand } from '../components/collection-page-commands'
@@ -121,7 +122,7 @@ import {
 import { clampVolume, DEFAULT_TYPING_SCHEME, normaliseTypingScheme, SoundEngine, type AmbientLoop, type TypingScheme } from './sounds'
 import { documentTitle, parseFrontmatter, parseGoal } from '../../../main/frontmatter'
 import { formatRenameRepairMessage, formatFolderRenameRepairMessage } from '../../../shared/rename-repair-message'
-import { isTextChange } from '../../../shared/line-endings'
+import { editorTextOf, isTextChange } from '../../../shared/line-endings'
 import { OBJECTS_LESSON } from '../../../shared/example-files'
 import { countUnits, countWords } from '../editor/word-count'
 import { DocumentFind, type FindStatus } from '../components/DocumentFind'
@@ -997,6 +998,10 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
   const { ref: externalDiskNoticesRef, notices: externalDiskNotices } = diskNoticeStore
   const [folioOpenNavigation] = useState(() => createFolioOpenNavigation(readFolioOpenParts))
   const collectionRenameFollow = useRef<object | null>(null)
+  /** Whether the document the editor holds may give way to `path`: not while its open edit was refused just now. */
+  const mayLeaveEditRef = useRef<(path: string | null) => boolean>(() => true)
+  /** {@link MayMakeDocument} */
+  const mayMakeDocument = useCallback(() => mayLeaveEditRef.current(null), [])
   const tabsInTransit = useRef(new Set<(path: string) => boolean>())
   const [navigationActions] = useState(createNavigationActions)
   useLayoutEffect(() => () => navigationActions.observe({ kind: 'window-disposed' }), [navigationActions])
@@ -1007,13 +1012,14 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
     collectionRenameFollow.current = null
   }, [navigationActions])
   const { tabs, active: activeTab, hydrated: tabsHydrated, pinned: pinnedTabs, recent: recentTabs, strip: stripTabs, groups: openTabGroups, open: openTab, replaceActive: replaceActiveTab, renamed: renameTab, close: closeTabInStrip, activate: activateTab, cycle: cycleTab, pin: pinTab, reorderPin: reorderPinnedTab } = useTabs(root, files, listingReady, canRestoreTabsEarly, boardDir, (path) => namingInFlight.current.has(path) || unsaved.textOf(path) !== undefined || externalDiskNoticesRef.current.get(path)?.kind === 'unavailable'
+    || editorRef.current?.typedInBlock(path) === true
     || navigationActions.keepRenamingTab(path) || [...tabsInTransit.current].some(keep => keep(path)), path => {
     if (path.includes('://')) return
     const restoredRoot = root
     void window.writeflex.readFolioPlace(path).then(place => {
       if (place && restoredIdentityRoot.current === restoredRoot) void requestIdentityLinks.current(place.dir)
     }).catch(error => console.warn('Could not check the restored Folio’s chapter links.', error))
-  })
+  }, path => mayLeaveEditRef.current(path))
   // A fresh listing with the same paths (such as after a save) does not restart Search.
   const searchFilePaths = useMemo(() => JSON.stringify(files.map(file => file.path)), [files])
   const [visibleTabStripPaths, setVisibleTabStripPaths] = useState<string[]>([])
@@ -1616,6 +1622,10 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
     refusalReasons.current.set(path, UNFINISHED_EDIT_KEPT)
     return false
   }, [])
+  mayLeaveEditRef.current = (path) => {
+    const held = editorRef.current?.path()
+    return !held || held === path || finishEdit(held)
+  }
   if (!ownerRef.current) {
     ownerRef.current = createDocumentOwner({
       buffer: (p) => {
@@ -2418,6 +2428,11 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
     owner, unsaved, tabs, tabsRef, files, active, activeRef, editorRef, loadedPath, guardRefusalPath, refusalReasons, uncheckpointed, finishEdit,
     overlay, bufferNow, savePath, cancelAutosaveFor, queueAutosave, readEditorDocument, queueLiveCompareRefresh, bumpSaved, flash,
   })
+  /** Main wrote and the document's newer writing was kept: main's version is asked about. */
+  const askAboutDisk = useCallback((path: string, diskText: string) => {
+    cancelAutosaveFor(path)
+    if (!sameDiskNotice(externalDiskNoticesRef.current.get(path), 'changed', diskText)) raiseExternalDiskNotice(path, { kind: 'changed', dirty: true, diskText })
+  }, [cancelAutosaveFor, raiseExternalDiskNotice])
   reconcileWithDiskRef.current = (paths) => reconcileExternalDiskChanges(paths, { now: true })
   diskChangedUnderBufferRef.current = noteDiskChangedUnderBuffer
   outsideAfterWriteRef.current = noteOutsideAfterWrite
@@ -2653,6 +2668,7 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
           flash(`Could not read “${version.name}” from history.`)
           return
         }
+        if (!finishEdit(version.path)) return
         const liveContent = editorRef.current?.currentDoc() ?? ''
         const view = enterHistoricalView({
           version,
@@ -2665,7 +2681,7 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
         flash(`Viewing “${version.name}” read-only`)
       })()
     },
-    [active, flash, hasCurrentVersion, retirePaletteSkill],
+    [active, finishEdit, flash, hasCurrentVersion, retirePaletteSkill],
   )
   // Task 3 branches the exact live session into Reviewing and every older session into read-only recall.
   const viewSession = useCallback((session: SessionSummary): void => {
@@ -2708,6 +2724,7 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
           }
         })
 
+      if (!finishEdit(path)) return
       const liveContent = editorRef.current?.currentDoc() ?? ''
       let historicalContent = liveContent
       let version: Version | null = null
@@ -2739,7 +2756,7 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
       editorRef.current?.enterSessionRecall(path, view.displayContent, view.records)
       flash('Viewing a past session read-only')
     })()
-  }, [active, changeWriterMode, currentHistory, currentSessionIdForFile, flash, historicalView, isHistorySubjectCurrent, retirePaletteSkill])
+  }, [active, changeWriterMode, currentHistory, currentSessionIdForFile, finishEdit, flash, historicalView, isHistorySubjectCurrent, retirePaletteSkill])
   // Restore a version as the open document (Muse M2): like every editor write it replaces only the version
   // the buffer is based on. The buffer is flushed first through the guarded save (a standing notice or a
   // refusal stops the restore, and the writer is told why); the restore then carries that baseline as its
@@ -3388,6 +3405,7 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
     return () => { cancelled = true; dispose() }
   }, [listingReady, root])
   const newPiece = useCallback(async (dir: string) => {
+    if (!mayMakeDocument()) return
     const request = navigationActions.beginCreate()
     if (!request) return
     try {
@@ -3402,6 +3420,7 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
   }, [navigationActions, refresh])
 
   const startNestedFolio = useCallback((dir: string) => {
+    if (!mayMakeDocument()) return
     const request = navigationActions.beginCreate()
     if (!request) return
     void (async () => {
@@ -6991,6 +7010,8 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
         // Ack immediately — before the (possibly slow) flush — so main knows the renderer is alive. A
         // blank/crashed renderer never reaches this line.
         void window.writeflex.acknowledgeClose()
+        const begins = (step: Parameters<typeof window.writeflex.noteCloseStep>[0]) => { void window.writeflex.noteCloseStep?.(step, unsaved.pending().length) }
+        begins('diary')
         await flushDiaryActivity().catch((error: unknown) => flashRef.current?.(humanReadableError(error, 'Could not update the Diary.')))
         // A request while a close runs: main sends one only after it called the running close off
         // (window:abandon-close), so it is run once the called-off flush has ended.
@@ -7025,10 +7046,13 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
             // Every buffer, then the writer-review records still waiting for their debounce (vaults 06
             // review round 2): the window must not go before the ledger has them.
             flush: async () => {
+              begins('documents')
               const flushed = await flushEveryDirtyBuffer(failedPaths)
+              begins('room-files')
               const room = await flushRoomPending()
               failedPaths.push(...room.failed)
               const combined = { flushed: [...new Set([...flushed.flushed, ...room.flushed])], failed: flushed.failed + room.failed.length, clean: flushed.clean && room.failed.length === 0 }
+              begins('review-records')
               // A record the ledger refused does not keep the window open; it is logged (round 3, S3).
               const { failed: unrecorded } = await flushWriterChangesNow()
               if (unrecorded.length > 0) void reportRendererError(new Error(`Close: writer-review records could not be written for ${unrecorded.join(', ')}`))
@@ -7468,6 +7492,12 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
   // but stay in the room. Reading and showing the file writes nothing to the Folio.
   useEffect(() => {
     if (roomTextPath === null || collectionDir === null) return
+    const held = editorRef.current?.path()
+    if (held && !mayLeaveEditRef.current(roomTextPath)) {
+      // The room goes back to the part whose open edit was refused; choosing the other again goes on.
+      window.dispatchEvent(new CustomEvent<RoomViewCommand>(ROOM_VIEW_EVENT, { detail: { path: held, keepView: true } }))
+      return
+    }
     navigationActions.observe({ kind: 'room-text-activating', dir: collectionDir, path: roomTextPath })
     noteOpenSource(roomTextPath, 'other')
     openTab(roomTextPath)
@@ -7687,10 +7717,13 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
         if (await sha256OfText(repaired) !== receipt.written) continue
         if (!showing() || owner.baselineDiskOf(path) !== basis) continue
         const take = repairInBuffer(owner.baselineOf(path), bufferNow(path), repaired)
-        if (take.kind !== 'merge') continue
+        // Typed in an open object editor only: the buffer has nothing over its basis and takes the repair as it is.
+        const text = take.kind === 'merge' ? take.merged
+          : take.kind === 'none' && editorRef.current?.typedInBlock(path) && bufferNow(path) === owner.baselineOf(path) ? editorTextOf(repaired) : null
+        if (text === null) continue
         const since = owner.generationsOf(path)?.gen ?? 0
-        editorRef.current?.setContent(path, take.merged, { silent: true })
-        if (bufferNow(path) !== take.merged) continue
+        editorRef.current?.setContent(path, text, { silent: true })
+        if (bufferNow(path) !== text) continue
         owner.replaceFromMain(path, { written: repaired, content: repaired }, { since, mode: 'integrated' })
         queueAutosave(path)
       } catch {
@@ -7800,6 +7833,7 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
   const sidebarFileOps: SidebarFileOps = useMemo(
     () => ({
       createFile: async (name, directory) => {
+        if (!mayMakeDocument()) return { problem: UNFINISHED_EDIT_KEPT }
         const request = navigationActions.beginCreate()
         try {
           const created = await window.writeflex.createFile(name, directory || undefined)
@@ -8126,9 +8160,9 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
   // The Board's status move: the shared flushed route (D-STA-1), never the IPC on its own.
   const setBoardPieceStatus = useCallback(
     async (dir: string, path: string, status: string): Promise<void> => {
-      await setPieceStatusFlushed(owner, window.writeflex.collection.setStatus, dir, path, status)
+      await setPieceStatusFlushed(owner, window.writeflex.collection.setStatus, dir, path, status, askAboutDisk)
     },
-    [owner],
+    [owner, askAboutDisk],
   )
 
   /** The Board for a Folio, drawn inside its workspace's Cards tab: the same Board, its offcuts, Sources rail and Undo included. */
@@ -8171,17 +8205,12 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
         bufferOf: bufferNow,
         recordInEditor: (p, changeId, resolvedContent, scratchPlacement) => editorRef.current?.recordSuggestionResolution(p, changeId, 'accept', resolvedContent, scratchPlacement) === true,
         // Typing that arrived while main applied the change is kept; main's version is asked about.
-        askAbout: (p, diskText) => {
-          cancelAutosaveFor(p)
-          if (!sameDiskNotice(externalDiskNoticesRef.current.get(p), 'changed', diskText)) {
-            raiseExternalDiskNotice(p, { kind: 'changed', dirty: true, diskText })
-          }
-        },
+        askAbout: askAboutDisk,
         refusalReason: (p) => (guardRefusalPath.current === p ? refusalReasons.current.get(p) : undefined),
         changedOnDisk: askAboutRefusedWrite,
       }, path, id, resolveMaybeHeld)
     },
-    [owner, bufferNow, cancelAutosaveFor, raiseExternalDiskNotice, askAboutRefusedWrite],
+    [owner, bufferNow, cancelAutosaveFor, askAboutDisk, askAboutRefusedWrite],
   )
   // A reject runs in the document's queue too, so that main receives it in order with the other resolutions.
   const inDocumentQueue = useCallback(<T,>(path: string, run: () => Promise<T>): Promise<T> => owner.inQueue(path, run), [owner])
@@ -8865,7 +8894,7 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
     <ActionsHereContext.Provider value={actionsHereApi}>
     <UpdateNotices protectedMode={distractionFree} />
     <ConfirmHost />
-    <TitleConflictContext.Provider value={titleConflictActions}>
+    <MayMakeDocument.Provider value={mayMakeDocument}><TitleConflictContext.Provider value={titleConflictActions}>
     <BackNameProvider value={(active ?? lastEditablePath)?.split('/').pop() ?? 'text'}>
     <div className={`app-shell window${distractionFree ? ' df' : ''}`} ref={shellRef} tabIndex={-1}>
       <Toolbar
@@ -9156,10 +9185,10 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
                         })
                         if (!result) throw new Error('Could not save this document. Try again.')
                       } else if (action === 'status') {
-                        await setPieceStatusFlushed(owner, window.writeflex.collection.setStatus, collectionDir, path, value)
+                        await setPieceStatusFlushed(owner, window.writeflex.collection.setStatus, collectionDir, path, value, askAboutDisk)
                       } else {
                         const tags = value.split(',').map(tag => tag.trim()).filter(Boolean)
-                        await addCollectionTagsFlushed(owner, window.writeflex.collection.addTags, collectionDir, path, tags)
+                        await addCollectionTagsFlushed(owner, window.writeflex.collection.addTags, collectionDir, path, tags, askAboutDisk)
                       }
                     })
                     flash(result.message)
@@ -10069,7 +10098,7 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
       />
     </div>
     </BackNameProvider>
-    </TitleConflictContext.Provider>
+    </TitleConflictContext.Provider></MayMakeDocument.Provider>
     </ActionsHereContext.Provider>
   )
 }

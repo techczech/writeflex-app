@@ -24,6 +24,7 @@ import { assertCollectionWritable } from './collection-write-gate'
 import { DocumentReadRefused, asFileSystemError, readDocumentBytesGuarded, readDocumentFile } from './guarded-document-read'
 import { GuardedMoveRefused, moveDocumentGuarded, type PathIdentity } from './guarded-document-move'
 import { recordMainProcessDiagnostic } from './shutdown'
+import { pureRead, pureReadText } from './under-way'
 import { isOnlineOnly as hasNoBytesHere, type CloudPresence } from './cloud-presence'
 import type { SearchCoverage } from '../shared/cloud-files'
 import { GuardedWriteRefused, carryLeftover, documentSaveSeams, standsAsPinnedFolder, writeDocumentGuarded, type CommitTarget, type FolderIdentity } from './guarded-document-write'
@@ -482,15 +483,16 @@ export class Workspace {
   constructor(readonly root: string, options: { searchCacheDir?: string; areaImageJournal?: AreaImageJournal } = {}) {
     this.#areaImageJournal = options.areaImageJournal
     this.searchIndex = new SearchIndex(
+      // Pure reads: the index drops their answer once the window has closed (search-index.ts `close`).
       async (path, leaveAway) => {
         const absolute = this.absolute(path)
         if (leaveAway && this.cloud) {
           // Looked at again just before: it may have left while it waited for its turn.
-          const info = await lstat(absolute)
+          const info = await pureRead(() => lstat(absolute))
           this.cloud.note(path, info)
           if (hasNoBytesHere(info)) throw new Error('Not on this computer.')
         }
-        return readFile(absolute, 'utf8')
+        return pureReadText(absolute)
       },
       extractFrontmatterTags,
       (path) => {

@@ -115,7 +115,7 @@ const probe = String.raw`
     }
     await invoke('collection:begin-batch')
     const batch = runCollectionBatch(['c.md', 'd.md'], path =>
-      addCollectionTagsFlushed(owner, addTags, '', path, ['batch-tag']))
+      addCollectionTagsFlushed(owner, addTags, '', path, ['batch-tag'], () => {}))
     await readC.promise
     try {
       await writeFile(join(root, 'c.md'), '# Newer C\n')

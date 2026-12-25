@@ -7,6 +7,7 @@ import { schema } from '../shared/settings-schema'
 import { SYNC_VAULTS_KEY } from '../shared/git-sync-settings'
 import { APP_KEYS_SETTING, effectiveBindings, parseOverrideJson } from '../shared/keymap-overrides'
 import { bridleIdOf, bridleChordOf } from '../shared/bridle-commands'
+import { waitForCleanupWithTimeout } from './shutdown'
 import { updateSettings, type StateOperation, type TransactionOptions } from './settings-transaction'
 import { guardSettingsFile } from './settings-file-policy'
 
@@ -22,13 +23,27 @@ export class SharedSettingsStore extends SettingsStore {
     this.version = opts.appVersion
     this.actor = opts.who ?? { kind: 'you' }
   }
+  readonly #saving = new Set<Promise<unknown>>()
+  #owe<T>(change: Promise<T>): Promise<T> {
+    const settled = (): void => { this.#saving.delete(change) }
+    this.#saving.add(change)
+    change.then(settled, settled)
+    return change
+  }
+  /** The app is quitting. A change being saved is waited for as long as it takes; anything else for `limitMs`. */
+  override async close(limitMs = 1000): Promise<void> {
+    const closed = super.close()
+    closed.catch(() => {}) // it can fail while the change is waited for; the answer is read below
+    while (this.#saving.size) await Promise.allSettled(this.#saving)
+    if (await waitForCleanupWithTimeout(closed, limitMs, () => {}) === 'timed-out') throw new Error('The settings did not close in time; no change was being saved.')
+  }
   override set(key: string, value: unknown): Promise<StoreResult> {
     if (key === APP_KEYS_SETTING) return Promise.resolve({ ok: false, code: 'rejected', error: 'These shortcuts are managed by migration. Use Shortcuts to rebind a command.' })
-    return super.set(key, value)
+    return this.#owe(super.set(key, value))
   }
   /** Save machine-managed vault preferences under the usual write policy, preserving existing history. */
   setSyncVaultPreferences(value: string): Promise<StoreResult> {
-    return updateSettings(this, this.version, this.actor, (state, ctx) => {
+    return this.#owe(updateSettings(this, this.version, this.actor, (state, ctx) => {
       const result = set(state, SYNC_VAULTS_KEY, value, ctx)
       if (!result.ok || !result.entries.length) return result
       // Keep the proposed change for the write policy, while preserving the entire stored change list.
@@ -38,10 +53,10 @@ export class SharedSettingsStore extends SettingsStore {
         return { ok: false, code: 'invalid-value', error: 'The vault preferences would make the settings file too large.' }
       }
       return { ...result, state: next }
-    }, { ...this.transactionOptions, route: 'set' })
+    }, { ...this.transactionOptions, route: 'set' }))
   }
   private change(route: WriteRoute, operation: StateOperation, ids?: readonly string[] | 'all'): Promise<StoreResult> {
-    return updateSettings(this, this.version, this.actor, (state, ctx) => {
+    return this.#owe(updateSettings(this, this.version, this.actor, (state, ctx) => {
       const out = operation(state, ctx)
       if (!out.ok) return out
       const touched = ids === 'all' ? null : new Set(ids ?? out.entries.flatMap((e) => e.commandId ? [e.commandId] : []))
@@ -71,7 +86,7 @@ export class SharedSettingsStore extends SettingsStore {
       const batch = out.batch ?? (entries.length > 1 ? ctx.newId() : undefined)
       entries = entries.map(e => ({ ...e, ...(batch ? { batch } : {}) }))
       return { ...out, ...(batch ? { batch } : {}), state: { ...cleaned.state, changes: capChanges([...entries, ...state.changes]) }, entries }
-    }, { ...this.transactionOptions, route })
+    }, { ...this.transactionOptions, route }))
   }
   override rebind(commandId: string, chord: string): Promise<StoreResult> { return this.rebindMany([{ commandId, chord }]) }
   override rebindMany(pairs: readonly { commandId: string; chord: string }[]): Promise<StoreResult> {
