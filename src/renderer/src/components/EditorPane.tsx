@@ -61,7 +61,7 @@ import { loadCursor, saveCursor } from '../editor/cursor-memory'
 import { uniqueRange } from '../editor/suggestion-anchor'
 import type { CompareEditorHighlights } from './compare-live'
 import { setCompareHighlights } from '../editor/compare-highlights'
-import { activeBlock, blockHasPendingChange, discardOpenBlockEdit, finishOpenBlockEdit, typedInOpenBlock, livePreview, livePreviewBlocks, refuseBlockEditors, setOpenLivePreviewBlock, type LivePreviewBlock, type LivePreviewCommand } from '../editor/live-preview'
+import { activeBlock, blockHasPendingChange, changesTypedBlock, discardOpenBlockEdit, finishOpenBlockEdit, typedInOpenBlock, livePreview, livePreviewBlocks, refuseBlockEditors, setOpenLivePreviewBlock, type LivePreviewBlock, type LivePreviewCommand } from '../editor/live-preview'
 import { setEditorViewMode, type EditorViewMode } from '../editor/view-mode'
 import { buildCodeBlock, buildMarkmap, buildMermaid, buildSvg, insertFootnote, isSvgFile, isSvgText, metadataEntry } from '../editor/insert-objects'
 import { insertBlockObject } from '../editor/insert-block-object'
@@ -195,6 +195,15 @@ const closedToEdits = (state: EditorState, spec: TransactionSpec = {}): EditorSt
  * edits into plain text — the 2026-07-11 "auto-accepted my sentence" walk report). addToHistory:false keeps
  * disk reconciles out of ⌘Z, so undo only ever walks the writer's own edits.
  */
+/** Whole lines put in, counted from the start of the line they stand above, not from after the first marks both have
+ *  (`| ` of two tables): the block below them is then not changed. */
+function fromLineStart(state: EditorState, change: { from: number; to: number; insert: string }): { from: number; to: number; insert: string } {
+  const { from } = state.doc.lineAt(change.from)
+  const shared = state.sliceDoc(from, change.from)
+  if (change.from !== change.to || !change.insert.endsWith('\n' + shared)) return change
+  return { from, to: from, insert: shared + change.insert.slice(0, change.insert.length - shared.length) }
+}
+
 function outsideTextTransaction(state: EditorState, content: string, discardLocal: boolean): TransactionSpec | null {
   const clean = documentTextForPersistence(state)
   if (clean === content) return null
@@ -1630,7 +1639,8 @@ export const EditorPane = forwardRef<EditorHandle, EditorPaneProps>(function Edi
           // or typed, NOTHING may change its scroll position. Identical reconciles therefore do nothing;
           // genuine external edits preserve the exact selection and scrollTop instead of navigating.
           const spec = outsideTextTransaction(view.state, content, opts?.discardLocal === true)
-          if (!spec) return
+          // Not taken over what is typed in an open object editor on that same text: the caller asks the person.
+          if (!spec || changesTypedBlock(view, spec)) return
           const preservedScrollTop = view.scrollDOM.scrollTop
           suppressChangeRef.current = opts?.silent === true
           try {
@@ -1662,6 +1672,7 @@ export const EditorPane = forwardRef<EditorHandle, EditorPaneProps>(function Edi
           const pending = pendingWriterChanges(view.state)
           pendingCount = pending.length
           changes = reconcileReplace(pending, documentTextForPersistence(view.state), resolvedContent)
+          if (changes && typedInOpenBlock(view)) changes = fromLineStart(view.state, changes)
         }
         // An accepted agent Put back: main's receipt becomes an explicit anchor on THIS
         // transaction (verified against the very change dispatched), so Undo/Redo carry the
@@ -1670,21 +1681,23 @@ export const EditorPane = forwardRef<EditorHandle, EditorPaneProps>(function Edi
         const placementEffect = action === 'accept' && scratchPlacement && scratchPlacement.path === path && changes
           ? acceptedPlacementEffect(view.state, changes, scratchPlacement, pendingCount > 0)
           : null
+        const spec = suggestionResolutionSpec({
+          id,
+          path,
+          action,
+          // Put back is a one-use approval. History already carries its text and placement;
+          // reopening its spent proposal would make Redo refuse and leave editor and disk apart.
+          ...(action === 'accept' && scratchPlacement ? { replay: 'text' as const } : {}),
+          ...(action === 'accept' ? { beforeContent } : {}),
+          ...(changes ? { changes } : {}),
+          ...(placementEffect ? { effects: [placementEffect] } : {}),
+        })
+        if (changesTypedBlock(view, spec)) return false // as in setContent: main's text is then asked about
         suppressChangeRef.current = true
         try {
           preserveViewportPosition(
             view.scrollDOM,
-            () => view.dispatch(suggestionResolutionSpec({
-              id,
-              path,
-              action,
-              // Put back is a one-use approval. History already carries its text and placement;
-              // reopening its spent proposal would make Redo refuse and leave editor and disk apart.
-              ...(action === 'accept' && scratchPlacement ? { replay: 'text' as const } : {}),
-              ...(action === 'accept' ? { beforeContent } : {}),
-              ...(changes ? { changes } : {}),
-              ...(placementEffect ? { effects: [placementEffect] } : {}),
-            })),
+            () => view.dispatch(spec),
             (restore) => {
               if (viewportRestoreFrameRef.current !== null) cancelAnimationFrame(viewportRestoreFrameRef.current)
               const resolvedState = view.state

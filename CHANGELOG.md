@@ -1,5 +1,33 @@
 # Changelog
 
+## [0.29.0-alpha.21] — 2026-12-25
+
+This version keeps the words in an open box in more cases, closes although a document never arrives, and makes the Mac app about 180 MB smaller.
+
+### Fixed
+- If a box held an edit that WriteFlex cannot use, for example a table with everything deleted, and you went to another document, the edit was lost without a message. WriteFlex now stops once, says that the edit could not be saved, and leaves the box open. This holds for tabs, Quick Open, Files, older versions, new documents and the parts of a Folio. If you do the same again, WriteFlex goes on without the edit.
+- Words in an open box could be lost when WriteFlex itself changed the document, for example to repair a link after a rename, or when you accepted a suggestion above the box. The box now stays open with your words in it. If the change is to the text of the box itself, you see **Changed on disk** above the document, and both texts are kept until you choose.
+- If you typed while WriteFlex was saving a status or a tag to the same document, it did not tell you that the file and your text now differed. It now asks which one to keep.
+- A document that is deleted outside WriteFlex keeps its tab while a box in it holds words you typed.
+- On a Mac, WriteFlex kept running after its windows had closed if a document never arrived from the cloud. An update could not install either. WriteFlex now closes, and saves what you typed in other documents first.
+- If a change to your settings never finishes saving, you can now quit again after five seconds, and WriteFlex closes.
+
+### Changed
+- The Mac app takes about 180 MB less space, because some packages are no longer in it twice. Nothing you can see or use is meant to have changed. If an icon, a diagram or an export is missing, please tell us.
+
+### Added
+- If WriteFlex is slow to close, its log says what it was waiting for: only kinds, times and numbers, never the name or the words of a document. On a Mac the log is `~/Library/Application Support/writeflex-desktop/main-process.log`. If WriteFlex does not close, please send us its last lines. Read them before you send them: other lines in the log can name a folder or a document.
+
+**Before you update:** press **Done** in any open table, diagram, code or metadata box. The update starts from the version you have now. Alpha.18 and earlier lose the words in an open box when you update. Alpha.19 and alpha.20 save them, but can still lose an edit that they cannot use, such as an emptied table, or words you type while WriteFlex changes the document.
+
+### Known limits
+- WriteFlex still waits before it closes in some cases: when it is reading documents for the file list, or saved versions, and one of them does not arrive; and when so many reads are waiting that nothing can be saved. On Windows it waits for any document that has not arrived.
+- Twice in our tests of alpha.20, WriteFlex did not close in time. We found and repaired one cause. It fits the first case, but we could not prove that it was the reason. The second case is not explained. If WriteFlex does not close on your computer, please tell us.
+- WriteFlex cannot use some edits, for example a table with everything deleted. It tells you and stops once. If you then save, close, quit or go to another document again without changing the edit, that edit is lost. The document keeps the table it had.
+- In a mind map box, **⌘↵** saves your words but also adds an empty branch. Click **Done** instead, or delete the branch afterwards.
+- Opening a vault still reads every document, so OneDrive downloads the missing ones. Opening the page of a folder reads the documents in it. The file list and Search do not.
+- We tested documents that do not arrive with imitation files only, not with a real OneDrive download.
+
 ## [0.29.0-alpha.20] — 2026-12-25
 
 If your vault is in a OneDrive folder on a Mac, some documents may be only in the OneDrive cloud, not synced to this computer. WriteFlex now shows you which ones, and tells you when it is waiting for one.

@@ -564,3 +564,22 @@ describe('R10 only a proven runtime-bound completion restarts at once', () => {
     expect(f.timers).toHaveLength(0)
   })
 })
+
+describe('a quit asks whether the backup services have ended (quit-clean-up.ts)', () => {
+  const trialOf = (root: string) => ({ enabled: true, vaults: new Map([[root, {}]]) }) as unknown as BackupHelperTrial
+  test('ended: true. A call still inside them, or a reconfiguration that could not settle: false', async () => {
+    const quiet = createActiveBackupServices({ make: (t) => fakePair(t), sleep: () => tick() })
+    expect(await quiet.dispose()).toBe(true)
+    await quiet.configure(trialOf('/a'))
+    expect(await quiet.dispose()).toBe(true)
+
+    const make = (t: BackupHelperTrial): ServicePair => { const pair = fakePair(t); return t.enabled ? { ...pair, receipts: { ...pair.receipts, beginSave: () => new Promise<never>(() => {}) } } : pair }
+    for (const reconfigured of [false, true]) {
+      const busy = createActiveBackupServices({ make, sleep: () => tick(), settleLimitMs: 40 })
+      await busy.configure(trialOf('/a'))
+      void busy.receipts.beginSave(1, '/a', 'one.md', {} as never)
+      if (reconfigured) void busy.configure(trialOf('/b'))
+      expect(await busy.dispose()).toBe(false)
+    }
+  })
+})

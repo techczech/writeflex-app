@@ -32,6 +32,9 @@ export const CLOSE_STALLED_MS = 5000
 /** Why the person is being asked: the renderer never answered; it answered and is still saving; or its
  *  app has stopped and it holds text it could not write (nothing is left on screen to say so). */
 export type CloseStallKind = 'no-answer' | 'still-saving' | 'could-not-save'
+/** What a page is doing with a close request, as it says itself (`window:close-step`); `asked` until it does. */
+export const CLOSE_STEPS = ['asked', 'diary', 'documents', 'room-files', 'review-records'] as const
+export type CloseStep = (typeof CLOSE_STEPS)[number]
 export type CloseStallChoice = 'wait' | 'close'
 
 export type CloseControllerPorts = {
@@ -63,6 +66,8 @@ export type CloseController = {
   onNativeClose(): 'pass' | 'hold'
   /** The renderer received the request and is alive. */
   acked(): void
+  /** The renderer has begun `step`, with `unsaved` documents still to write. For the log only. */
+  step(step: CloseStep, unsaved: number): void
   /** The renderer finished (every buffer written), or asked for a close of its own: the window goes. */
   proceed(): void
   /** The renderer abandoned the close (a write failed): the window stays open. */
@@ -118,6 +123,9 @@ export function createCloseController(ports: CloseControllerPorts): CloseControl
   /** When the renderer acknowledged, or when the person last chose to keep waiting. */
   let waitingSince = 0
   let timer: unknown = null
+  /** Runs once, when a close is CLOSE_STALLED_MS old, to put in the log what it is waiting for. */
+  let unfinished: unknown = null
+  let doing: { step: CloseStep; unsaved: number } | null = null
   /** The app has started in the window's current page. Cleared only by `reset` (a new document). */
   let appEverStarted = false
   let asking: AbortController | null = null
@@ -135,6 +143,8 @@ export function createCloseController(ports: CloseControllerPorts): CloseControl
   }
   const end = (): void => {
     clearAckTimer()
+    if (unfinished !== null) { ports.clearTimer(unfinished); unfinished = null }
+    doing = null
     withdrawQuestion()
     inFlight = false
     acked = false
@@ -182,6 +192,10 @@ export function createCloseController(ports: CloseControllerPorts): CloseControl
       acked = false
       overdue = false
       ports.record('window.close.requested')
+      unfinished = ports.setTimer(() => {
+        unfinished = null
+        ports.record('window.close.unfinished', { ms: CLOSE_STALLED_MS, acked, step: 'asked', ...doing, question: asking ? askingKind : null })
+      }, CLOSE_STALLED_MS)
       ports.requestRenderer()
       timer = ports.setTimer(() => {
         timer = null
@@ -201,6 +215,9 @@ export function createCloseController(ports: CloseControllerPorts): CloseControl
       overdue = false
       waitingSince = ports.now()
       ports.record('window.close.acked')
+    },
+    step(step, unsaved) {
+      if (inFlight) doing = { step, unsaved }
     },
     proceed() {
       // The answer to a close that was called off: the window stays.

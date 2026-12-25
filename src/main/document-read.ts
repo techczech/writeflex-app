@@ -19,7 +19,7 @@ export type DocumentBytes = { content: string; modifiedAt: number; size: number 
 /** `steady`: the file was the same before its bytes were read and after, so they are of one moment. */
 type Answer = DocumentBytes & { ino: number; changedAt: number; steady: boolean }
 type Reply = { answer: Answer } | { error: { message: string; code?: string } }
-type Job = { path: string; away: boolean; settle: (reply: Reply) => void }
+type Job = { path: string; away: boolean; at?: number; settle: (reply: Reply) => void }
 
 /** Most online-only documents downloading at once; a further one waits for one of these. */
 const MOST_AWAY = 16
@@ -58,10 +58,17 @@ export class DocumentReader {
   /** Openings beyond the bounds. The last one asked for goes first, a local one before any other. */
   readonly #waiting: Job[] = []
   readonly #reading = new Map<string, { answer: Promise<Answer>; job: Job }>()
+  readonly #threads = new WeakSet<Worker>()
   readonly #isAway: (info: Stats, path: string) => boolean
 
   /** `isAway`: whether a document's bytes are known not to be on this Mac (a test has its own). */
   constructor(isAway = (info: Stats, _path: string): boolean => info.size > 0 && info.blocks === 0) { this.#isAway = isAway }
+
+  /** When each read that has a thread now began. */
+  underWay(): number[] { return [...this.#working.values()].map((job) => job.at ?? 0) }
+
+  /** Whether `worker` is one of this reader's: it reads one file at a time and does nothing else. */
+  owns(worker: Worker): boolean { return this.#threads.has(worker) }
 
   /** Start a thread before the first document is asked for. */
   warm(): void {
@@ -141,6 +148,7 @@ export class DocumentReader {
     if (!this.#mayRun(job)) { this.#waiting.push(job); return }
     const worker = this.#idle.pop() ?? this.#start()
     if (worker === null) { void readWithoutThread(job); return }
+    job.at = Date.now()
     this.#working.set(worker, job)
     worker.postMessage(job.path)
   }
@@ -149,6 +157,7 @@ export class DocumentReader {
   #start(): Worker | null {
     let worker: Worker
     try { worker = new Worker(THREAD, { eval: true }) } catch { return null }
+    this.#threads.add(worker)
     worker.on('message', (reply: Reply) => this.#finished(worker, reply))
     worker.on('error', (error: Error) => this.#lost(worker, error.message))
     worker.on('exit', () => this.#lost(worker, 'The reading thread stopped.'))
@@ -162,6 +171,7 @@ export class DocumentReader {
     this.#working.delete(worker)
     const next = this.#next()
     if (next) {
+      next.at = Date.now()
       this.#working.set(worker, next)
       worker.postMessage(next.path)
     } else if (this.#idle.length < IDLE_THREADS) this.#idle.push(worker)

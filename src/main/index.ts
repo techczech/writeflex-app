@@ -1,7 +1,7 @@
 import { installQuitTrace } from './quit-trace'
 import { HISTORY_APPROVAL_BASENAME } from '../backup-helper/history-approvals'
 import { lookAtCloudSoon } from './cloud-files-ipc'
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, powerMonitor, protocol, shell } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, powerMonitor, protocol, session, shell } from 'electron'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { existsSync, readFileSync, realpathSync, writeSync } from 'node:fs'
@@ -32,7 +32,10 @@ import { schema as settingsSchema } from '../shared/settings-schema'
 import { AuthKeySlots } from './key-slots'
 import { registerAssetProtocol } from './wf-asset'
 import { documentReader } from './document-read'
-import { configureMainProcessDiagnostics, recordMainProcessDiagnostic, waitForCleanupWithTimeout } from './shutdown'
+import { configureMainProcessDiagnostics, recordMainProcessDiagnostic, recordMainProcessDiagnosticNow, waitForCleanupWithTimeout } from './shutdown'
+import { cleanUpForQuit } from './quit-clean-up'
+import { waitForRequestDisposals } from './request-inbox-watch'
+import { endPastHeldReads, noteQuitAsked, onlyReadsStay, underWay, watchUnderWay, writing } from './under-way'
 import { classifyOpenPath, parseWriteflexUrl } from './writeflex-url'
 import { SkillsRegistry } from './skills'
 import { registerReadingRoom, zoteroDatabasePath } from './reading-room'
@@ -142,6 +145,8 @@ if (!app.requestSingleInstanceLock()) {
   // Git sync's checks start once IPC is registered; quit stops them and makes the one bounded send attempt.
   let gitSync: GitSyncLifecycle | null = null
   let ipcDisposal: Promise<void> | undefined
+  let backupsRetired: Promise<boolean> | undefined
+  let sharingInFlight = (): boolean => false
   // macOS delivers open-file before `ready`; buffer those paths until the manager exists.
   const bufferedFiles: string[] = []
   // macOS can likewise deliver a custom-scheme URL before `ready`; keep the same cold-start shape.
@@ -169,6 +174,7 @@ if (!app.requestSingleInstanceLock()) {
   })
 
   app.whenReady().then(async () => {
+    watchUnderWay()
     configureMainProcessDiagnostics(join(app.getPath('userData'), 'main-process.log'))
     recordMainProcessDiagnostic('app.ready')
     documentReader.warm()
@@ -287,7 +293,7 @@ if (!app.requestSingleInstanceLock()) {
       trash: resolveExampleTrash({
         isPackaged: app.isPackaged,
         env: process.env,
-        systemTrash: (path) => shell.trashItem(path),
+        systemTrash: (path) => writing(shell.trashItem(path)),
         harnessTrash: moveIntoHarnessBin,
       }),
       closeWindows: (root) => exampleWindows.closeExampleWindows(root),
@@ -339,6 +345,7 @@ if (!app.requestSingleInstanceLock()) {
     })
     // Ticket 04: the share follows a rename or move (the app's own, a request's, the agent's), ends with
     // the Trash; both told before the save signal.
+    sharingInFlight = () => sharingPublisher.inFlight()
     onDocumentsMoved((root, from, to) => { sharingPublisher.moved(root, from, to) })
     onDocumentsTrashed((root, paths) => { void sharingPublisher.trashed(root, paths) })
     // Ticket 04 (ruling R-A, R-B): a shared piece renamed, moved or gone outside WriteFlex (the workspace
@@ -677,7 +684,7 @@ if (!app.requestSingleInstanceLock()) {
       return { root: settingsRoot(), gitSyncRunning }
     })
     registerBackupEnrolmentIpc(ipcMain, backupEnrolment)
-    app.once('will-quit', () => { githubAuth.quit(); backupEnrolment.quit(); void backupServices.dispose() })
+    app.once('will-quit', () => { githubAuth.quit(); backupEnrolment.quit(); backupsRetired = backupServices.dispose() })
     void githubAuth.startup().then(() => { githubStarted = true; return backupEnrolment.startup() }).catch((error: unknown) => recordMainProcessDiagnostic('backup-enrolment-startup', { message: error instanceof Error ? error.message.slice(0, 300) : String(error).slice(0, 300) }))
     registerBackupReceiptIpc(ipcMain, backupReceipts)
     setSaveReceiptPort(backupReceipts)
@@ -751,6 +758,7 @@ if (!app.requestSingleInstanceLock()) {
   // window for its Save-All sheet (cancelling the quit) — this lets the quit resume once the last
   // window has actually gone. The guard resets the intent if the writer cancels a close.
   app.on('before-quit', () => {
+    if (!isQuitting()) noteQuitAsked()
     setQuitting(true)
     recordMainProcessDiagnostic('app.before-quit', { windows: BrowserWindow.getAllWindows().length })
   })
@@ -761,37 +769,61 @@ if (!app.requestSingleInstanceLock()) {
   app.on('quit', () => {
     readingRoom?.close()
     readingRoom = null
+    if (onlyReads) endPastHeldReads()
   })
-  let agentShutdownFlushed = false
+  let onlyReads = false
+  let cleaningSince = 0
+  let cleanedUp = false
+  let goOn = (): void => {}
+  const askedAgain = new Promise<void>((resolve) => { goOn = resolve })
+  /** A further quit gets past what has no limit of its own, once the clean-up has had this long. */
+  const ASK_AGAIN_MS = 5000
   app.on('will-quit', (event) => {
-    recordMainProcessDiagnostic('app.will-quit', { reentry: agentShutdownFlushed })
-    if (agentShutdownFlushed) return
+    // The last line. From here the process waits, without a limit, for what this names; it can write nothing more.
+    if (cleanedUp) return recordMainProcessDiagnosticNow('app.will-quit', { reentry: true, underWay: underWay() })
     event.preventDefault()
-    const startedAt = Date.now()
-    const agentCleanup = waitForCleanupWithTimeout(waitForAgentDisposals(), 1500, () => {
-      recordMainProcessDiagnostic('app.will-quit.cleanup-timeout', { timeoutMs: 1500 })
-      console.warn('[WriteFlex] Agent cleanup exceeded 1500 ms; continuing quit. See main-process.log.')
-    })
-    void Promise.all([agentCleanup, gitSync?.stop()]).then(async ([outcome]) => {
-      // Await this final line: the serialised logger first persists any queued timeout warning, then this
-      // settlement, before the second app.quit() ends the process.
-      await recordMainProcessDiagnostic('app.will-quit.cleanup-settled', { outcome, elapsedMs: Date.now() - startedAt })
-      // Every window has closed and its writes have settled (or timed out): remove each Collection's
-      // reply key, so the command line on this computer writes directly. A key left by a quit that
-      // outran this is ignored, because its presence record names this process, which will be gone.
-      await waitForCleanupWithTimeout(manager?.openCollections.closeAll() ?? Promise.resolve(), 1000, () => {
-        recordMainProcessDiagnostic('app.will-quit.close-collections-timeout', { timeoutMs: 1000 })
-      })
-      await ipcDisposal
-      try { await closeSettings() }
-      catch { await recordMainProcessDiagnostic('settings.close.failed', { message: 'Settings flush failed during quit' }) }
-      finally {
-        agentShutdownFlushed = true
-        // The packaged smoke runs with piped stdio; Electron can retain the process after app.exit even
-        // though its window and cleanup work have finished. End only this fenced process after the same
-        // awaited cleanup and durable diagnostic that a normal quit uses.
-        app.quit()
-      }
+    if (cleaningSince) { // this clean-up ends the app; there is never a second beside it
+      if (Date.now() - cleaningSince >= ASK_AGAIN_MS) goOn()
+      return
+    }
+    cleaningSince = Date.now()
+    recordMainProcessDiagnostic('app.will-quit', { reentry: false })
+    const sent = gitSync?.stop()
+    void cleanUpForQuit({
+      steps: [
+        // The page's own storage (the open tabs): asked for now, so that it is on disk long before any end.
+        { name: 'page-storage', limitMs: 1000, work: () => session.defaultSession.flushStorageData() },
+        // The assistant, close checkpoints, versions, the Diary, the sync copies.
+        { name: 'agents', limitMs: 1500, work: () => waitForAgentDisposals().then(() => !agentDisposalsPending()) },
+        { name: 'git-sync', limitMs: 5000, work: () => sent },
+        // This line needs a file thread, and all of them can be held. After 1 s the log is told so without one, but the
+        // quit goes on waiting, and a further quit does not get past it: a write queued behind the same held reads is
+        // never made once the app goes on to its end, and with every thread held the process could not end anyway.
+        { name: 'log', work: async () => {
+          const logged = recordMainProcessDiagnostic('app.will-quit.cleanup-settled', { elapsedMs: Date.now() - cleaningSince })
+          await waitForCleanupWithTimeout(logged, 1000, () => { recordMainProcessDiagnosticNow('app.will-quit.log-waits', { underWay: underWay() }) })
+          await logged
+        } },
+        { name: 'requests', limitMs: 1000, work: waitForRequestDisposals },
+        { name: 'backups', limitMs: 1000, work: () => backupsRetired },
+        // Every window has closed and its writes have settled (or timed out): remove each Collection's
+        // reply key, so the command line on this computer writes directly. A key left by a quit that
+        // outran this is ignored, because its presence record names this process, which will be gone.
+        { name: 'collections', limitMs: 1000, work: () => manager?.openCollections.closeAll().then(() => manager!.openCollections.settled()) },
+        { name: 'search-index', limitMs: 3000, work: () => ipcDisposal },
+      ],
+      closeSettings: () => closeSettings(),
+      askedAgain,
+      stillWriting: () => agentDisposalsPending() || sharingInFlight() || (['agent', 'exporting', 'backup'] as const).some(restartHeld),
+      say: recordMainProcessDiagnosticNow,
+    }).then((done) => done && onlyReadsStay()).catch(() => false).then((only) => {
+      onlyReads = only
+      cleanedUp = true
+      // The packaged smoke runs with piped stdio; Electron can retain the process after app.exit even
+      // though its window and cleanup work have finished. End only this fenced process after the same
+      // awaited cleanup and durable diagnostic that a normal quit uses.
+      // In a turn of its own: until this one ends, the runtime counts the write it follows as still under way.
+      setImmediate(() => app.quit())
     })
   })
   installQuitTrace()

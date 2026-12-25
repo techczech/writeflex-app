@@ -1,6 +1,7 @@
 import { metadataWorkspace } from './metadata-view-state'
+import { isolateHistory } from '@codemirror/commands'
 import { ensureSyntaxTree, syntaxTree } from '@codemirror/language'
-import { EditorState, Facet, Prec, StateEffect, StateField, type Extension, type Range } from '@codemirror/state'
+import { EditorState, Facet, Prec, StateEffect, StateField, type Extension, type Range, type TransactionSpec } from '@codemirror/state'
 import { Decoration, EditorView, keymap, WidgetType, type DecorationSet } from '@codemirror/view'
 import { extractOutlineOfState } from './outline'
 import { WidgetBlockWidget } from './live-preview-widget-block'
@@ -171,6 +172,22 @@ const openBlockField = StateField.define<OpenBlock>({
   },
 })
 
+/** Where the block of each object editor starts now, by the opening the editor belongs to: the document may change
+ *  around an open editor (a link repaired, a suggestion accepted), and one just closed still has to find its place.
+ *  Text put in at the block's start is above it: nothing is typed there while its editor covers it. */
+type EditorPlace = { box: symbol; from: number }
+const editorPlaces = StateField.define<EditorPlace[]>({
+  create: () => [],
+  update(places, tr) {
+    const mapped = tr.docChanged && places.length > 0
+      ? places.map(({ box, from }) => ({ box, from: tr.changes.mapPos(from, 1) })) : places
+    const opened = tr.effects.find((item) => item.is(setOpenLivePreviewBlock))?.value
+    // Asked to open what is open already: the same editor stays.
+    if (!opened || (tr.startState.field(openBlockField) && mapped.at(-1)?.from === opened.from)) return mapped
+    return [...mapped.slice(-1), { box: Symbol('editor'), from: opened.from }]
+  },
+})
+
 /** Which document a state belongs to: made with the state, kept through every change of it. */
 const documentKey = StateField.define<symbol>({ create: () => Symbol('document'), update: (value) => value })
 
@@ -243,16 +260,25 @@ class DoneWidget extends WidgetType {
 }
 
 class ObjectEditorWidget extends WidgetType {
-  constructor(readonly block: LivePreviewBlock) { super() }
-  eq(other: WidgetType): boolean { return other instanceof ObjectEditorWidget && other.block.kind === this.block.kind && other.block.from === this.block.from && other.block.to === this.block.to && other.block.source === this.block.source }
+  constructor(readonly block: LivePreviewBlock, readonly box: symbol | undefined) { super() }
+  // The same editor while its block's own text is the same, wherever the block has moved to: what is typed stays in it.
+  eq(other: WidgetType): boolean { return other instanceof ObjectEditorWidget && other.box === this.box && other.block.kind === this.block.kind && other.block.source.trimEnd() === this.block.source.trimEnd() }
   toDOM(view: EditorView): HTMLElement {
+    // CodeMirror draws a widget anew when text is put in exactly where it starts: the editor on screen is kept.
+    const drawn = view.dom.querySelector<EditorSlot>('.oe-slot')
+    if (drawn?.__wfWidget?.eq(this)) return drawn
     const owner = view.state.field(documentKey)
     const onEditNotSaved = view.state.facet(livePreviewConfig).onEditNotSaved
+    const here = (): LivePreviewBlock => {
+      const from = view.state.field(editorPlaces, false)?.find((item) => item.box === this.box)?.from ?? this.block.from
+      return { ...this.block, from, to: from + this.block.source.length }
+    }
     const commit = (inner: string): boolean => {
-      const replacement = objectEditorReplacement(this.block, inner)
+      const block = here()
+      const replacement = objectEditorReplacement(block, inner)
       const refusal = view.state.field(documentKey, false) !== owner
         ? 'another document or version is on screen'
-        : objectEditorCommitRefusal(this.block, view.state.doc.toString(), replacement)
+        : objectEditorCommitRefusal(block, view.state.doc.toString(), replacement)
       if (refusal) {
         const message = `[error] ObjectEditor commit refused: ${refusal}`
         console.error(message)
@@ -264,13 +290,14 @@ class ObjectEditorWidget extends WidgetType {
       // new-table-inserted — raw-buffer soup no table can render from (C4 review find, 2026-07-12).
       // Reviewable object edits need their own designed diff surface — a v2 round.
       view.dispatch({
-        changes: { from: this.block.from, to: Math.min(this.block.to, view.state.doc.length), insert: replacement },
-        selection: { anchor: this.block.from },
+        changes: { from: block.from, to: Math.min(block.to, view.state.doc.length), insert: replacement },
+        selection: { anchor: block.from },
         effects: setOpenLivePreviewBlock.of(null),
-        annotations: [skipWriterReviewTracking.of(true)],
+        // An undo step of its own, also right after a suggestion accepted above it.
+        annotations: [skipWriterReviewTracking.of(true), isolateHistory.of('before')],
         scrollIntoView: true,
       })
-      const committed = detectLivePreviewBlocks(view.state).find((item) => item.from === this.block.from)
+      const committed = detectLivePreviewBlocks(view.state).find((item) => item.from === block.from)
       if (committed?.kind !== this.block.kind) {
         const message = `[warning] ObjectEditor commit no longer detects as ${this.block.kind}.\nBefore:\n${this.block.source}\nAfter:\n${replacement}`
         console.error(message)
@@ -294,13 +321,14 @@ class ObjectEditorWidget extends WidgetType {
      */
     const close = (): void => {
       if (view.state.field(documentKey, false) !== owner) return
-      view.dispatch({ selection: { anchor: this.block.from }, effects: setOpenLivePreviewBlock.of(null), scrollIntoView: true })
+      view.dispatch({ selection: { anchor: here().from }, effects: setOpenLivePreviewBlock.of(null), scrollIntoView: true })
       view.focus()
     }
     // The slot carries the editor's vertical spacing as padding: CodeMirror measures a block widget's
     // box without its margin, and a margin here desynchronises its height map (keys move by screen position).
-    const slot = document.createElement('div')
+    const slot: EditorSlot = document.createElement('div')
     slot.className = 'oe-slot'
+    slot.__wfWidget = this
     const shell: UnfinishedEdit = mountObjectEditor(this.block, { commit, close }, { workspace: metadataWorkspace(view.dom), path: view.state.facet(livePreviewConfig).documentPath() }) ?? new DoneWidget(this.block).toDOM(view)
     shell.__wfNotSaved = (staying) => onEditNotSaved?.(staying ? UNFINISHED_EDIT_KEPT : `The unfinished ${this.block.kind === 'frontmatter' ? 'metadata' : this.block.kind} edit was not saved: its document changed or was no longer on screen.`)
     slot.append(shell)
@@ -314,10 +342,11 @@ class ObjectEditorWidget extends WidgetType {
     // go into its own document (C7.2 review find) is refused, and the writer is told.
     // DEFERRED: destroy runs inside CM's update cycle, where dispatch is forbidden.
     const shell = (dom.firstElementChild ?? dom) as UnfinishedEdit
-    if (shell.__wfCommit && !shell.__wfRefused?.()) queueMicrotask(() => { if (!shell.__wfCommit!()) shell.__wfNotSaved?.() })
+    if (shell.__wfCommit && !shell.__wfRefused?.()) queueMicrotask(() => { if (!dom.isConnected && !shell.__wfCommit!()) shell.__wfNotSaved?.() })
   }
 }
 
+type EditorSlot = HTMLElement & { __wfWidget?: ObjectEditorWidget }
 type UnfinishedEdit = HTMLElement & { __wfCommit?: () => boolean; __wfTyped?: () => boolean; __wfRefused?: () => boolean; __wfDiscard?: () => void; __wfNotSaved?: (staying?: boolean) => void }
 
 export const UNFINISHED_EDIT_KEPT = 'The open edit could not be saved: it is empty, or the text under it changed. It is still open. Do the same again to go on without it.'
@@ -326,16 +355,27 @@ export const UNFINISHED_EDIT_KEPT = 'The open edit could not be saved: it is emp
 const openEdit = (view: EditorView): UnfinishedEdit | null => view.dom.querySelector<UnfinishedEdit>('.oe-slot > .oe')
 /** Something is typed in an object editor and is not in the text yet. */
 export const typedInOpenBlock = (view: EditorView): boolean => openEdit(view)?.__wfTyped?.() === true
+/** The change is to the very text an open object editor was typed over, or leaves it no block of its kind there (words
+ *  put onto a table's first line, a line above the metadata): made, it would take the editor away. */
+export function changesTypedBlock(view: EditorView, spec: TransactionSpec): boolean {
+  if (!typedInOpenBlock(view)) return false
+  const startOf = (state: EditorState): number | undefined => state.field(editorPlaces).at(-1)?.from
+  const block = livePreviewBlocks(view.state).find((item) => item.from === startOf(view.state))
+  const next = view.state.update(spec).state
+  const from = startOf(next)
+  return !block || from === undefined || next.sliceDoc(from, from + block.source.length) !== block.source
+    || !livePreviewBlocks(next).some((item) => item.from === from && item.kind === block.kind && item.source.trimEnd() === block.source.trimEnd())
+}
 /** The open object editor closes and what was typed in it is given up (the person's own Reload). */
 export const discardOpenBlockEdit = (view: EditorView): void => openEdit(view)?.__wfDiscard?.()
 
 /** The person acts on the document (saves, closes, leaves it): an edit still open in its editor joins the text
  *  now, while the text is there to take it. `staying`: the document may stay on screen, so an editor nothing was
- *  typed in stays open, and text already refused once is not tried again. False: the edit was refused just now,
+ *  typed in stays open. Text already refused once is not tried, or told of, again. False: the edit was refused just now,
  *  and the person told. The keyboard stays with whatever outside the editor has it. */
 export function finishOpenBlockEdit(view: EditorView, staying = false): boolean {
   const shell = openEdit(view)
-  if (!shell?.__wfCommit || (staying && (!shell.__wfTyped?.() || shell.__wfRefused?.()))) return true
+  if (!shell?.__wfCommit || shell.__wfRefused?.() || (staying && !shell.__wfTyped?.())) return true
   const focused = document.activeElement
   const joined = shell.__wfCommit()
   if (!joined) shell.__wfNotSaved?.(staying)
@@ -416,24 +456,25 @@ function composePreview(state: EditorState, structure: PreviewStructure, selecte
   const ranges: Range<Decoration>[] = []
   const atomicRanges: Range<Decoration>[] = []
   if (malformedMetadata) ranges.push(Decoration.mark({ class: 'lp-malformed-frontmatter-source' }).range(malformedMetadata.from, malformedMetadata.to))
-  if (open) {
-    const block = blocks.find((item) => item.from === open.from)
-    if (block) {
-      const lastLineEnd = state.doc.lineAt(Math.max(block.from, block.to - 1)).to
-      if (block.kind === 'image') {
-        let line = state.doc.lineAt(open.from)
-        while (line.from < open.to) { ranges.push(Decoration.line({ class: 'lp-editing-line' }).range(line.from)); if (line.number >= state.doc.lines) break; line = state.doc.line(line.number + 1) }
-        ranges.push(Decoration.widget({ widget: new DoneWidget(block), side: 1, block: true }).range(lastLineEnd))
-      } else {
-        ranges.push(Decoration.replace({ widget: new ObjectEditorWidget(block), block: true }).range(block.from, lastLineEnd))
-      }
+  // The editor's own place first: a block put in right above it takes the start of `open`.
+  const place = open ? state.field(editorPlaces).at(-1) : undefined
+  const openBlock = open ? blocks.find((item) => item.kind !== 'image' && item.from === place?.from) ?? blocks.find((item) => item.from === open.from) : undefined
+  if (open && openBlock) {
+    const block = openBlock
+    const lastLineEnd = state.doc.lineAt(Math.max(block.from, block.to - 1)).to
+    if (block.kind === 'image') {
+      let line = state.doc.lineAt(open.from)
+      while (line.from < open.to) { ranges.push(Decoration.line({ class: 'lp-editing-line' }).range(line.from)); if (line.number >= state.doc.lines) break; line = state.doc.line(line.number + 1) }
+      ranges.push(Decoration.widget({ widget: new DoneWidget(block), side: 1, block: true }).range(lastLineEnd))
+    } else {
+      ranges.push(Decoration.replace({ widget: new ObjectEditorWidget(block, place?.box), block: true }).range(block.from, lastLineEnd))
     }
   }
   for (const [blockIndex, block] of blocks.entries()) {
     const pending = intersectsPendingChange(block, pendingRanges)
     // ADR-0018 consequence, metadata exception : ordinary blocks show
     // pending diffs as source, but frontmatter always stays the clickable form and carries a badge.
-    if ((open && block.from === open.from) || (pending && !rendersBlockWithPendingChange(block.kind))) continue
+    if (block === openBlock || (pending && !rendersBlockWithPendingChange(block.kind))) continue
     const selected = selectedFlags[blockIndex]!
     if (block.kind === 'widget') {
       // The widget goes after its line; the line itself is hidden unless the cursor is on it.
@@ -583,6 +624,7 @@ export function livePreview(opts: { assetBaseUrl: () => string; documentPath?: (
     typeEscape,
     fenceTrigger,
     openBlockField, livePreviewConfig.of({ assetBaseUrl: opts.assetBaseUrl, pendingRanges: opts.pendingRanges ?? (() => []), documentPath: opts.documentPath ?? (() => null), onPendingMetadataEdit: opts.onPendingMetadataEdit, onEditNotSaved: opts.onEditNotSaved }),
+    editorPlaces,
     documentKey,
     metadataProposalsField,
     previewField,

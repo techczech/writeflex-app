@@ -32,7 +32,8 @@ export type GitSyncLifecycle = {
   /** Starts the one-second check for due sends and periodic fetches. */
   start: () => void
   /** Stops the checks, then makes one bounded attempt to send pending work. Never rejects. */
-  stop: () => Promise<void>
+  /** False when the last send was given up or failed, or when another operation still holds a vault. */
+  stop: () => Promise<boolean>
 }
 /** Whether the vault or a folder above it has a `.git` entry, read from the file system alone (no Git process). */
 export function hasGitFolder(root: string): boolean {
@@ -139,7 +140,7 @@ function registerSyncOff(settings: SettingsStore): GitSyncLifecycle {
     const file = join(canonicalSyncRoot(windowRoot), savedPath ?? '')
     for (const [root, holder] of holders) if (file === root || file.startsWith(root + '/')) holder.saves = [...(holder.saves ?? []), Date.now()].slice(-50)
   }
-  return { start: () => {}, stop: async () => {} }
+  return { start: () => {}, stop: async () => true }
 }
 export function registerGitSync(
   settings: SettingsStore,
@@ -633,7 +634,7 @@ export function registerGitSync(
     }))
     // A probe can keep its process alive to observe the send after bounded Quit returns.
     observeAttempt?.('quit', sends)
-    await Promise.race([sends, new Promise(resolve => { bound = setTimeout(resolve, 3000) })])
+    return await Promise.race([sends.then(() => true), new Promise<boolean>(resolve => { bound = setTimeout(resolve, 3000, false) })])
       .finally(() => clearTimeout(bound))
   }
   return {
@@ -641,7 +642,7 @@ export function registerGitSync(
     stop: async () => {
       if (timer) { clearInterval(timer); timer = undefined }
       // A renderer closing during the buffer handshake must never cancel normal quit.
-      try { await quitAttempt() } catch { /* pending work is retried on the next open */ }
+      try { return await quitAttempt() && ![...slots.values()].some((slot) => slot.busy) } catch { return false /* pending work is retried on the next open */ }
     },
   }
 }

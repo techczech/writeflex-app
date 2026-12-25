@@ -36,6 +36,7 @@ import { fetchLinkTitle } from './fetch-title'
 import { openCloudFiles, registerCloudFilesIpc } from './cloud-files-ipc'
 import { allStates, focusFile, notifyWindowReleased, onWindowReleased, pageListens, stateForSender, setQuitting, trackPendingDisposal, type WindowState } from './state'
 import { duringRestartHold } from './restart-holds'
+import { writing } from './under-way'
 import { saveReceiptPort } from './backup-helper/save-port'
 import type { MainSaveReceipt } from './backup-helper/receipt-service'
 import { basisAllows, isSaveBasis } from '../shared/save-basis'
@@ -142,6 +143,7 @@ import { saveInitialVersionOnClose, saveNamedVersion } from './save-version'
 import { requestedVersionSave } from './requested-version-save'
 import { RendererErrorLog, type RendererErrorInput } from './renderer-errors'
 import { recordMainProcessDiagnostic } from './shutdown'
+import { CLOSE_STEPS } from './window-close'
 import { parseCloseCheckpointPaths, startCloseCheckpoints } from './close-checkpoints'
 import { createWorkspaceWatcher } from './workspace-watcher'
 import { registerVaultIpcHandlers } from './vault-ipc'
@@ -460,7 +462,7 @@ export function agentFileServices(state: WindowState): { prepareFolioInstruction
     ...folioVersionServices(state),
     onVersionHistoryChanged: () => sendSafe(state, 'versions:changed', null),
     prepareFolioInstructions: (dir) => prepareFolioInstructions(state, dir, workspace, bindGeneration),
-    trashFile: (absolute) => shell.trashItem(absolute),
+    trashFile: (absolute) => writing(shell.trashItem(absolute)),
     // The agent's rename moves the Scratchpad's items with the document and tells sharing, as the app's own rename does.
     onFileRenamed: (from, to) => followAgentRename(renameFollow(state), from, to),
     notifyFilesChangedOnDisk: (paths) => {
@@ -3487,7 +3489,7 @@ export function registerIpc(
     const state = stateForSender(event.sender.id)
     const workspace = requireWorkspace(state)
     // One turn of the Collection's write turn, the write gate asked inside it (Workspace.moveToTrash).
-    const trashed = await workspace.moveToTrash(path, (absolute) => shell.trashItem(absolute))
+    const trashed = await workspace.moveToTrash(path, (absolute) => writing(shell.trashItem(absolute)))
     notifyDocumentsTrashed(state, [path])
     notifyCollectionChanged(state, [path])
     return trashed
@@ -3521,7 +3523,7 @@ export function registerIpc(
     const path = fileMutationPath(fileMutationRecord(raw).path, 'the folder path')
     const state = stateForSender(event.sender.id)
     const workspace = requireWorkspace(state)
-    const trashed = await workspace.moveToTrash(path, (absolute) => shell.trashItem(absolute)) // as file:trash
+    const trashed = await workspace.moveToTrash(path, (absolute) => writing(shell.trashItem(absolute))) // as file:trash
     notifyDocumentsTrashed(state, [path])
     notifyCollectionChanged(state, [path])
     return trashed
@@ -3768,6 +3770,11 @@ export function registerIpc(
   })
   ipcMain.handle('window:close-ack', (event) => {
     stateForSender(event.sender.id).closing?.acked()
+  })
+  // For the log of a close that does not finish (window-close.ts): one of its own words, and a count.
+  ipcMain.handle('window:close-step', (event, step: unknown, unsaved: unknown) => {
+    const known = CLOSE_STEPS.find((name) => name === step)
+    if (known && Number.isSafeInteger(unsaved)) stateForSender(event.sender.id).closing?.step(known, unsaved as number)
   })
   // The close request reached a page in which no script of the app has run (the preload saw no
   // listener at all: a blank shell). There was never an editor in it, so no text; the window goes at
@@ -4141,7 +4148,7 @@ export async function bindWorkspace(
     ownsCollection: () => stillBound() && ownsRoot(workspace.root),
     // Putting back what a request in flight wrote, when the window closes under it: the Collection stays open here until then (windows.ts).
     holdsLock: () => ownsRoot(workspace.root),
-    trash: (absolute) => shell.trashItem(absolute),
+    trash: (absolute) => writing(shell.trashItem(absolute)),
     // Sharing (ticket 04): a requested move or Trash tells the publisher as the app's own does.
     sharing: {
       moved: async (moves) => { for (const move of moves) tellDocumentMoved(workspace.root, move.from, move.to); return null },

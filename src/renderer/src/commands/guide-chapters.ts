@@ -8,8 +8,10 @@
 // commands has run. A command listed in MERGED_ROWS that is not in the registry is skipped, so a
 // row never counts a command this build does not have.
 import { effectiveChords, type OverrideMap } from './chords'
-import { SUBGROUP_ORDER, TASK_GROUPS, type TaskGroup } from './command-task-groups'
+import { SUBGROUP_ORDER, TASK_GROUPS, lessonFileFor, type TaskGroup } from './command-task-groups'
 import { commandRegistry, type Command } from './registry'
+
+export { lessonFileFor }
 
 /** The shape of a command this module reads. The registry's `Command` satisfies it. */
 export type ChapterCommand = Pick<Command, 'id' | 'label' | 'task' | 'subgroup' | 'sheetSource' | 'future' | 'keys'>
@@ -128,9 +130,6 @@ export function rowChords(row: ChapterRow, overrides: OverrideMap, commands: rea
 export function nextUntried(chapter: Chapter, ran: ReadonlySet<string>): ChapterRow | null {
   return chapter.rows.find((row) => !rowTried(row, ran)) ?? null
 }
-
-/** The lesson file of a chapter: `01 Write.md` … `10 Set up WriteFlex.md` (00 is the welcome). */
-export const lessonFileFor = (task: TaskGroup): string => `${String(TASK_GROUPS.indexOf(task) + 1).padStart(2, '0')} ${task}.md`
 
 /** Which chapter a file name in the Example collection belongs to, or null (also for `00 Start here.md`). */
 export function chapterOfLessonFile(fileName: string): TaskGroup | null {

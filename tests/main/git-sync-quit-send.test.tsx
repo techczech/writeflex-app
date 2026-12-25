@@ -28,6 +28,7 @@ const probe = String.raw`
   import { EventEmitter } from 'node:events'
   import { createHash } from 'node:crypto'
   import { writeFile } from 'node:fs/promises'
+  import { existsSync } from 'node:fs'
   import { join } from 'node:path'
   import { electronMainStandIn } from './tests/helpers/electron-main-stand-in.ts'
   import { trackGitSyncAttempts } from './tests/main/git-sync-attempts.ts'
@@ -58,8 +59,8 @@ const probe = String.raw`
   out.openedLeftAtQuit = opened.leftAtQuit ?? null
   if (mode !== 'reopen') {
     // The writer turns sync on and waits for the first check to finish.
-    await call('enable')
-    await attempts.finished('enable')
+    if (mode === 'quit-busy') await attempts.finished('open') // on since last time
+    else { await call('enable'); await attempts.finished('enable') }
     const ready = await call('status')
     assert.ok(!ready.busy && ready.result.checkedAt !== undefined)
   }
@@ -80,6 +81,14 @@ const probe = String.raw`
     await lifecycle.stop()
     await attempts.finished('quit')
     out.resume = settings.get(resumeKey)
+  } else if (mode === 'quit-busy') {
+    // Nothing waits to be sent, but looking for writing from elsewhere is still at work and holds the vault.
+    await writeFile(join(scratch, 'hang-push'), 'fetch')
+    void call('fetch')
+    for (let i = 0; i < 1000 && !existsSync(join(scratch, 'hang-push.met')); i++) await new Promise(r => setTimeout(r, 10))
+    out.met = existsSync(join(scratch, 'hang-push.met'))
+    closed = true
+    out.stopped = await lifecycle.stop()
   } else if (mode === 'quit' || mode === 'quit-complete') {
     // The writer's last save before quitting.
     await writeFile(join(vault, 'draft.md'), text)
@@ -88,9 +97,9 @@ const probe = String.raw`
     assert.ok(!saved.busy && saved.editedAt !== undefined && saved.result.pending.length === 1)
     closed = true
     // The bounded-Quit test keeps the network stalled until the process exits.
-    if (mode === 'quit') await writeFile(join(scratch, 'hang-push'), '')
+    if (mode === 'quit') await writeFile(join(scratch, 'hang-push'), 'push')
     const started = performance.now()
-    await lifecycle.stop()
+    out.stopped = await lifecycle.stop()
     out.stopMs = performance.now() - started
     if (mode === 'quit-complete') await attempts.finished('quit')
     out.resume = settings.get(resumeKey)
@@ -100,20 +109,20 @@ const probe = String.raw`
     assert.equal(sent.busy, false)
     out.sent = { leftAtQuit: sent.leftAtQuit, pending: sent.result.pending.length, state: sent.result.state }
     out.resume = settings.get(resumeKey)
-    await lifecycle.stop()
+    out.stopped = await lifecycle.stop()
   }
   console.log(JSON.stringify(out))
   process.exit(0)
 `
 
-async function launch(scratch: string, vault: string, gitFolder: string, mode: 'quit' | 'quit-complete' | 'reopen' | 'nested', text = '') {
+async function launch(scratch: string, vault: string, gitFolder: string, mode: 'quit' | 'quit-complete' | 'quit-busy' | 'reopen' | 'nested', text = '') {
   const child = Bun.spawn([process.execPath, '-e', probe], {
     cwd: new URL('../..', import.meta.url).pathname, stdout: 'pipe', stderr: 'pipe',
     env: { ...gitEnv, HOME: join(scratch, 'home'), TMPDIR: scratch, WF_PROBE: JSON.stringify({ scratch, vault, gitFolder, mode, text }) },
   })
   const [out, err, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited])
   if (code !== 0) throw new Error(`Probe ${mode} failed (${code}): ${err}`)
-  return JSON.parse(out.trim().split('\n').pop()!) as { openedLeftAtQuit: string | null; stopMs?: number; resume: unknown; sent?: { leftAtQuit: string; pending: number; state: string } }
+  return JSON.parse(out.trim().split('\n').pop()!) as { openedLeftAtQuit: string | null; stopMs?: number; stopped?: boolean; met?: boolean; resume: unknown; sent?: { leftAtQuit: string; pending: number; state: string } }
 }
 
 macTest('a quit that cannot send in time leaves the last save to the next opening, which sends it and tells the writer', async () => {
@@ -125,25 +134,30 @@ macTest('a quit that cannot send in time leaves the last save to the next openin
     git(scratch, 'clone', remote, vault)
     git(vault, 'config', 'user.name', 'Test Mac'); git(vault, 'config', 'user.email', 'test@example.invalid')
     await writeFile(join(vault, 'draft.md'), '# Draft\n\nEarlier writing.\n'); git(vault, 'add', '.'); git(vault, 'commit', '-m', 'Initial'); git(vault, 'push', '-u', 'origin', 'main')
-    // The Git stand-in: `push` never finishes while the flag file exists (the quit's network stall).
+    // The Git stand-in: the command a flag file names never finishes (the quit's network stall).
     const wrapper = join(developer, 'bin', 'git'), gitFolder = developer, flag = join(scratch, 'hang-push')
     await linkBundledHelpers(developer)
-    await writeFile(wrapper, `#!/bin/sh\nif [ -e "${flag}" ]; then for a in "$@"; do [ "$a" = push ] && exec /bin/sleep 30; done; fi\nexec "${bundledGit}" "$@"\n`); await chmod(wrapper, 0o755)
+    await writeFile(wrapper, `#!/bin/sh\nif [ -e "${flag}" ]; then for a in "$@"; do [ "$a" = "$(cat "${flag}")" ] && : > "${flag}.met" && exec /bin/sleep 30; done; fi\nexec "${bundledGit}" "$@"\n`); await chmod(wrapper, 0o755)
 
     const last = '# Draft\n\nSaved just before quitting.\n'
     const quit = await launch(scratch, vault, gitFolder, 'quit', last)
     // The quit stayed within its bound, did not send, and left its next-open mark.
     expect(quit.stopMs!).toBeLessThan(3500)
+    expect(quit.stopped).toBe(false)
     expect(git(remote, 'show', 'main:draft.md')).toBe('# Draft\n\nEarlier writing.')
     expect(quit.resume).toBe(true)
 
-    await unlink(flag)
+    await unlink(flag); await rm(`${flag}.met`, { force: true })
     const reopened = await launch(scratch, vault, gitFolder, 'reopen')
     // Opening the vault again tells the writer at once, sends the save, then says it was sent.
     expect(reopened.openedLeftAtQuit).toBe('sending')
     expect(reopened.sent).toEqual({ leftAtQuit: 'sent', pending: 0, state: 'up-to-date' })
     expect(git(remote, 'show', 'main:draft.md')).toBe(last.trimEnd())
     expect(reopened.resume).toBe(false)
+    expect(reopened.stopped).toBe(true) // nothing to send, and nothing at work
+
+    // A quit with nothing to send, while another operation still holds the vault, was not finished either.
+    expect(await launch(scratch, vault, gitFolder, 'quit-busy')).toMatchObject({ met: true, stopped: false })
   } finally {
     // The quit ends the app's process. If a `git diff` is running then, its folder is left read-only and cannot be removed.
     for (const name of await readdir(scratch)) if (name.startsWith('writeflex-diff-')) await chmod(join(scratch, name), 0o700)

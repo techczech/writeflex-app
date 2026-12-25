@@ -22,6 +22,10 @@ export const TASK_GROUPS = [
 ] as const
 export type TaskGroup = typeof TASK_GROUPS[number]
 
+/** The lesson file of a chapter: `01 Write.md` … `10 Set up WriteFlex.md` (00 is the welcome).
+ *  Here, not in guide-chapters: the main process reads it, and guide-chapters loads the whole editor. */
+export const lessonFileFor = (task: TaskGroup): string => `${String(TASK_GROUPS.indexOf(task) + 1).padStart(2, '0')} ${task}.md`
+
 /** Lucide icon names (the renderer's icon set), one per task group, for any surface that draws the groups. */
 export type TaskGroupIconName = 'PenLine' | 'ListTree' | 'Target' | 'Headphones' | 'History' | 'FolderSearch' | 'Inbox' | 'Sparkles' | 'Share2' | 'Settings'
 export const TASK_GROUP_ICONS: Readonly<Record<TaskGroup, TaskGroupIconName>> = {

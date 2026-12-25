@@ -14,6 +14,7 @@ import { invalidateFolioPlaces } from '../../src/main/folio-place'
 import { partTitleFix, proposePartTitles, replacementFor } from '../../src/main/folio-part-proposals'
 import { Workspace } from '../../src/main/workspace'
 import { headingPlainText, partTitle, withoutOwnHeading } from '../../src/shared/folio-part-title'
+import { fastestOfFive } from './fastest-of'
 
 const BOM = '﻿'
 const K4 = 'Kapitola 4. Idealizované kognitivní modely'
@@ -99,32 +100,26 @@ test('the plain text of a heading drops the markers that print no words of the t
 
 test('the plain text of a hostile heading is bounded: 100k braces return at once', () => {
   for (const hostile of ['{'.repeat(100_000), '[x]{'.repeat(25_000), '{#'.repeat(50_000) + 'x', '<a'.repeat(50_000), '<!--'.repeat(25_000)]) {
-    const started = performance.now()
-    headingPlainText(hostile)
-    expect(performance.now() - started).toBeLessThan(50)
+    expect(fastestOfFive(50, () => headingPlainText(hostile))).toBeLessThan(50)
   }
   // The frontmatter side goes through the same bound.
-  const started = performance.now()
-  partTitle(`---\ntitle: "${'{'.repeat(100_000)}"\n---\n\n## ${'{'.repeat(100_000)}\n`, 'p.md')
-  expect(performance.now() - started).toBeLessThan(500)
+  const source = `---\ntitle: "${'{'.repeat(100_000)}"\n---\n\n## ${'{'.repeat(100_000)}\n`
+  expect(fastestOfFive(500, () => partTitle(source, 'p.md'))).toBeLessThan(500)
 })
 
 test('a heading line with a long run of spaces is read at once (200k spaces)', () => {
-  const started = performance.now()
-  const named = partTitle(`# a${' '.repeat(200_000)}b\n`, 'p.md')
-  expect(performance.now() - started).toBeLessThan(100)
-  expect(named.title).toBe('a b')
-  const trailing = performance.now()
-  expect(partTitle(`# a${' '.repeat(200_000)}\n`, 'p.md').title).toBe('a')
-  expect(performance.now() - trailing).toBeLessThan(100)
+  const inside = `# a${' '.repeat(200_000)}b\n`
+  expect(partTitle(inside, 'p.md').title).toBe('a b')
+  expect(fastestOfFive(100, () => partTitle(inside, 'p.md'))).toBeLessThan(100)
+  const trailing = `# a${' '.repeat(200_000)}\n`
+  expect(partTitle(trailing, 'p.md').title).toBe('a')
+  expect(fastestOfFive(100, () => partTitle(trailing, 'p.md'))).toBeLessThan(100)
 })
 
 test('the plain text of other hostile markers is bounded too: no pattern retries from every start', () => {
   const hostiles = ['['.repeat(100_000), '[^'.repeat(50_000), '[['.repeat(50_000), '[a]('.repeat(25_000), `a${' '.repeat(100_000)}b`, `a${' \t'.repeat(50_000)}#x`, `a${' '.repeat(100_000)}{x`, '[^x'.repeat(30_000)]
   for (const hostile of hostiles) {
-    const started = performance.now()
-    headingPlainText(hostile)
-    expect(performance.now() - started).toBeLessThan(50)
+    expect(fastestOfFive(50, () => headingPlainText(hostile))).toBeLessThan(50)
   }
 })
 

@@ -34,11 +34,13 @@ export async function addCollectionTagsFlushed(
   dir: string,
   path: string,
   tags: string[],
+  askAbout: (path: string, diskText: string) => void,
 ): Promise<void> {
   const result = await owner.withFlushed([path], async snapshots => {
     const snapshot = snapshots.get(path)!
     const saved = await addTags(dir, path, tags)
-    owner.replaceFromMain(path, saved, { since: snapshot.gen, mode: 'replace' })
+    const outcome = owner.replaceFromMain(path, saved, { since: snapshot.gen, mode: 'replace' })
+    if (outcome.kind === 'moved') askAbout(path, outcome.diskText)
   })
   if (result.status !== 'acted') throw new Error('Could not save this document. Try again.')
 }
