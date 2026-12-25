@@ -24,6 +24,8 @@ import { assertCollectionWritable } from './collection-write-gate'
 import { DocumentReadRefused, asFileSystemError, readDocumentBytesGuarded, readDocumentFile } from './guarded-document-read'
 import { GuardedMoveRefused, moveDocumentGuarded, type PathIdentity } from './guarded-document-move'
 import { recordMainProcessDiagnostic } from './shutdown'
+import { isOnlineOnly as hasNoBytesHere, type CloudPresence } from './cloud-presence'
+import type { SearchCoverage } from '../shared/cloud-files'
 import { GuardedWriteRefused, carryLeftover, documentSaveSeams, standsAsPinnedFolder, writeDocumentGuarded, type CommitTarget, type FolderIdentity } from './guarded-document-write'
 import { removeAreaImage, type AreaImageJournal } from './area-image-journal'
 import { CollectionWriteTurn } from './collection-write-turn'
@@ -97,7 +99,14 @@ export type SearchMatch = {
 /** The search result: one match per piece, ranked, capped; `total` counts every matching piece so
  *  the panel can say how many the cap left out. `note` is 'literal' when an invalid /regex/ fell
  *  back to a literal search. */
-export type SearchResult = { matches: SearchMatch[]; total: number; note?: 'literal'; scope?: SearchScopeCounts }
+export type SearchResult = {
+  matches: SearchMatch[]
+  total: number
+  note?: 'literal'
+  scope?: SearchScopeCounts
+  /** In a cloud folder: how many of the documents had their text searched; the others only their names. */
+  searched?: SearchCoverage
+}
 /** A folder scope for `search` (focus a folder, ticket 03): `folder` is workspace-relative; `results`
  *  says which side the matches come from — the focused folder (the default) or everywhere. Both
  *  counts come back either way, so the panel always shows what the narrowing leaves out. */
@@ -467,13 +476,28 @@ export class Workspace {
   readonly searchIndex: SearchIndex
 
   readonly #areaImageJournal: AreaImageJournal | undefined
+  /** Set for a Collection in a cloud folder: every document listed is noted in it (cloud-presence.ts). */
+  cloud: CloudPresence | undefined = undefined
 
   constructor(readonly root: string, options: { searchCacheDir?: string; areaImageJournal?: AreaImageJournal } = {}) {
     this.#areaImageJournal = options.areaImageJournal
     this.searchIndex = new SearchIndex(
-      (path) => readFile(this.absolute(path), 'utf8'),
+      async (path, leaveAway) => {
+        const absolute = this.absolute(path)
+        if (leaveAway && this.cloud) {
+          // Looked at again just before: it may have left while it waited for its turn.
+          const info = await lstat(absolute)
+          this.cloud.note(path, info)
+          if (hasNoBytesHere(info)) throw new Error('Not on this computer.')
+        }
+        return readFile(absolute, 'utf8')
+      },
       extractFrontmatterTags,
-      (path) => isOnlineOnly(join(root, path)),
+      (path) => {
+        const away = isOnlineOnly(join(root, path))
+        if (away) this.cloud?.noteAway(path)
+        return away
+      },
       pieceTitle,
       options.searchCacheDir ? { root, dir: options.searchCacheDir } : undefined,
     )
@@ -827,6 +851,7 @@ export class Workspace {
     })
     if (!info) return null
     const rel = this.relative(absolute)
+    this.cloud?.note(rel, info)
     const directory = dirname(rel)
     return { path: rel, name, directory: directory === '.' ? '' : directory, modifiedAt: info.mtimeMs, size: info.size }
   }
@@ -1818,7 +1843,7 @@ export class Workspace {
   async checklistProgress(paths?: readonly string[]): Promise<ChecklistProgress[]> {
     if (paths) return this.#checklistProgressOf(paths)
     const files = (await this.listFiles()).filter((candidate) => isPathInSearchScope(candidate.path))
-    await this.searchIndex.refresh(files)
+    await this.searchIndex.refresh(this.#withoutFetching(files), Boolean(this.cloud))
     const progress: ChecklistProgress[] = []
     // The entries as they are now: the counts are of one moment, though the work is done in slices.
     const entries = files.map((file) => ({ file, entry: this.searchIndex.get(file.path) }))
@@ -1847,18 +1872,26 @@ export class Workspace {
       try {
         const absolute = this.absolute(path)
         const info = await lstat(absolute)
-        if (info.isFile()) files.push({ path: this.relative(absolute), modifiedAt: info.mtimeMs, size: info.size })
+        if (!info.isFile()) continue
+        this.cloud?.note(this.relative(absolute), info)
+        files.push({ path: this.relative(absolute), modifiedAt: info.mtimeMs, size: info.size })
       } catch {
         // Gone or refused: no row, as the listing would have none.
       }
     }
-    await this.searchIndex.ensure(files)
+    await this.searchIndex.ensure(files.filter((file) => !this.cloud?.isAway(file.path)), undefined, Boolean(this.cloud))
     const progress: ChecklistProgress[] = []
     for (const file of files) {
       const tasks = this.searchIndex.current(file) ? this.searchIndex.tasks(file.path) : undefined
       if (tasks?.isChecklistNote) progress.push({ path: file.path, done: tasks.done, total: tasks.open + tasks.done })
     }
     return progress
+  }
+
+  /** The listing for a search or a chip: a document whose text is only in the cloud is not fetched for it. */
+  #withoutFetching(files: MarkdownFile[]): Array<MarkdownFile & { away?: boolean }> {
+    const cloud = this.cloud
+    return cloud ? files.map((file) => cloud.isAway(file.path) ? { ...file, away: true } : file) : files
   }
 
   /**
@@ -1885,11 +1918,20 @@ export class Workspace {
     const { files: listed } = await this.listFilesAndFolders()
     const files = listed.filter((candidate) => isPathInSearchScope(candidate.path))
     // Freshness comes from the listing's own stat; only changed or new files touch the disk.
-    await this.searchIndex.refresh(files)
+    await this.searchIndex.refresh(this.#withoutFetching(files), Boolean(this.cloud))
     const found: Array<{ path: string; lines: string[]; piece: PieceHit | null; key: RankKey }> = []
+    const unread: string[] = []
     for (const file of files) {
       const entry = this.searchIndex.get(file.path)
-      if (!entry) continue
+      if (!entry) {
+        if (!this.cloud) continue
+        // Its text is only in the cloud, or could not be read, so its name is all there is to match.
+        unread.push(file.path)
+        if (matcher.matchNameAlone(file.name)) {
+          found.push({ path: file.path, lines: [''], piece: null, key: { nameMatch: true, distinct: 0, hits: 0, modifiedAt: file.modifiedAt } })
+        }
+        continue
+      }
       if (matcher.usesTags && !matcher.matchTags(entry.tags)) continue
       // Flag tags are blanked (same length, so positions hold): a search never matches `needs-citation`.
       const lines = (this.searchIndex.derive(file.path, 'flagBlanked', blankFlagTags) ?? entry.content).split('\n')
@@ -1929,9 +1971,13 @@ export class Workspace {
     })
     const total = shown.length
     const scope = counts(inFolder.length, found.length)
+    const searched = scopeFolder !== null && scopeResults === 'folder' ? (path: string) => isPathInFolder(path, scopeFolder) : () => true
+    const missed = unread.filter(searched)
+    const documents = this.cloud ? files.filter((file) => searched(file.path)).length : 0
     return {
       matches,
       total,
+      ...(this.cloud ? { searched: { read: documents - missed.length, documents, away: missed.filter((path) => this.cloud?.isAway(path)).length, names: matcher.hasTerms && !matcher.usesTags } } : {}),
       ...(matcher.note ? { note: matcher.note } : {}),
       ...(scope ? { scope } : {}),
     }

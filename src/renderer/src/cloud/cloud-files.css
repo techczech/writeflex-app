@@ -1,0 +1,28 @@
+.od-note{margin:8px 10px 10px;padding:11px 12px 12px;border:1px solid var(--line);border-radius:10px;background:var(--bg-elev);color:var(--ink);font:12.5px/1.45 var(--ui);flex:none}
+.od-head{display:flex;gap:8px;align-items:flex-start;font-weight:600;font-size:13px;line-height:1.35}
+.od-head>svg{width:16px;height:16px;flex:none;margin-top:1px;color:var(--ink-2)}
+.od-note.amber .od-head>svg{color:var(--amber)}
+.od-note.blue .od-head>svg{color:var(--accent)}
+.od-head>span{flex:1;min-width:0}
+.od-note p{margin:5px 0 0;color:var(--ink-2)}
+.od-hide{flex:none;padding:1px;margin:-1px -3px 0 0;border-radius:5px;color:var(--ink-3)}
+.od-hide:hover{background:var(--hover);color:var(--ink)}
+.od-hide svg{display:block;width:14px;height:14px}
+.od-act{display:inline-flex;align-items:center;gap:6px;max-width:100%;margin-top:9px;border:1px solid var(--line);background:var(--bg-elev);border-radius:7px;padding:5px 11px;font:600 12px var(--ui);color:var(--ink);text-align:left}
+.od-act:hover{background:var(--hover)}
+.od-act svg{flex:none;width:14px;height:14px}
+.od-track{height:6px;border-radius:3px;background:var(--pill);overflow:hidden;margin-top:9px}
+.od-track i{display:block;height:100%;background:var(--accent)}
+.search-results .od-note{margin:4px 2px 10px}
+.version-spine .od-note{margin:6px 0 12px}
+.od-cloud{display:block;flex:none;width:13px;height:13px;color:var(--ink-3)}
+.od-cloud svg{display:block;width:13px;height:13px}
+.od-page{position:absolute;inset:0;z-index:3;overflow:auto;background:var(--bg-pane)}
+.od-doc{max-width:660px;width:calc(100% - 144px);margin:0 auto;padding:92px 0 40px}
+.od-doc h1{font:700 41px/1.2 var(--prose);margin:0 0 30px;color:var(--prose-ink);overflow-wrap:anywhere}
+.od-doc .od-note{margin:0 0 30px;padding:15px 17px;font-size:14px;max-width:520px}
+.od-doc .od-head{font-size:15px}
+.od-doc .od-head>svg{width:19px;height:19px}
+.od-lines i{display:block;height:13px;border-radius:4px;background:var(--pill);margin:0 0 18px}
+.od-git{margin:12px 12px 0;font:12.5px/1.45 var(--ui);color:var(--ink-2)}
+.od-git b{color:var(--ink)}

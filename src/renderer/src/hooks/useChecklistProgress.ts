@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { ChecklistProgress, MarkdownFile } from '../../../preload'
+import { onCloudArrivals } from '../cloud/cloud-files-store'
 import { changedEntryPaths } from '../../../shared/listing-patch'
 
 /** A checklist note's progress by path: the Files tree's and Quick Open's "done / total" chip. */
@@ -43,5 +44,9 @@ export function useChecklistProgress(files: readonly MarkdownFile[]): ChecklistP
       .finally(() => { pending.current -= 1 })
     return () => { current = false }
   }, [files])
+  // Main leaves a document that is only in OneDrive's cloud out of the rows; its chip comes when its text does.
+  useEffect(() => onCloudArrivals((paths) => {
+    void window.writeflex.getChecklistProgress?.({ paths }).then((rows) => setProgress((shown) => mergeChecklistProgress(shown, paths, rows)), () => {})
+  }), [])
   return progress
 }

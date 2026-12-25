@@ -19,7 +19,7 @@ export const TITLE_WRITERS = new Set<PropertyKey>(['saveFile', 'saveFileWithoutR
 /** Each other writer is classified explicitly: it creates a new file, moves/removes one, writes assets or app state;
  * none replaces an existing chapter's text. Unknown future members are refused until classified here. */
 export const TITLE_PASSTHROUGH = new Set<PropertyKey>([
-  'root', 'onDocumentWritten', 'onWriteNotice', 'searchIndex',
+  'root', 'onDocumentWritten', 'onWriteNotice', 'searchIndex', 'cloud',
   'absolute', 'relative', 'isVisiblePath', 'classifyPath', 'assertDocumentPath', 'renameTarget',
   'readFile', 'hasListedDocument', 'listFiles', 'listFilesAndFolders', 'listFilesIn', 'listFolders', 'listSources', 'checklistProgress', 'search',
   'exclusive', 'exclusiveAll', 'writersWaiting', 'assertWritable', 'commitOnlyOver', 'assertOnDisk',

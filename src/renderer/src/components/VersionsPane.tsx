@@ -2,6 +2,9 @@ import { Fragment, useCallback, useLayoutEffect, useMemo, useRef, useState } fro
 import { ArrowLeftRight, CircleCheck, Clock3, Pencil, RotateCcw, Save } from 'lucide-react'
 import type { Change, Version, VersionCompareEndpointId } from '../../../preload'
 import type { DocumentVersionsStatus } from '../app/document-versions'
+import { CloudHistoryNote } from '../cloud/CloudNotes'
+import { TEXT_AWAITED } from '../commands/document-text'
+import { useCloudWaiting } from '../cloud/cloud-files-store'
 import {
   sessionsByVersionStamp,
   sessionsForDocument,
@@ -65,6 +68,8 @@ export type VersionsPaneProps = {
   onRenameVersion: (id: string, name: string) => boolean
   onReturnToCurrent: () => void
   onSaveVersion: () => void
+  /** The document's text is still on its way: there is nothing to make a version of. */
+  textAwaited?: boolean
   /** In a Folio the one Save version button asks "whole Folio or this part?" first, so its label ends in …. */
   saveAsksScope?: boolean
 }
@@ -122,6 +127,7 @@ export function VersionsPane({
   onRenameVersion,
   onReturnToCurrent,
   onSaveVersion,
+  textAwaited = false,
   saveAsksScope = false,
 }: VersionsPaneProps): JSX.Element {
   const [renamingVersionId, setRenamingVersionId] = useState<string | null>(null)
@@ -154,6 +160,8 @@ export function VersionsPane({
     }
     return counts
   }, [allChanges])
+
+  const cloudWaiting = useCloudWaiting()
 
   const openCompare = useCallback(() => {
     if (!canUseVersions || versions.length === 0) return
@@ -219,7 +227,7 @@ export function VersionsPane({
         <span className="spine-node current" aria-hidden="true" />
         <span className="vcopy">
           <b>Working</b>
-          <small>{dockChangesLabel(pendingCount)}</small>
+          <small>{cloudWaiting !== null && cloudWaiting === activePath ? 'Waiting for the document' : dockChangesLabel(pendingCount)}</small>
         </span>
       </button>
       {(sessionBuckets.get(null) ?? []).map((session) => (
@@ -310,7 +318,8 @@ export function VersionsPane({
       ) : canUseVersions ? (
         <div className="version-empty">No saved versions yet.</div>
       ) : null}
-      <button className="btn primary save-version-wide" type="button" onClick={onSaveVersion}>
+      <CloudHistoryNote />
+      <button className="btn primary save-version-wide" type="button" disabled={textAwaited} title={textAwaited ? TEXT_AWAITED : undefined} onClick={onSaveVersion}>
         <Save className="icon" aria-hidden="true" />
         {saveAsksScope ? 'Save version…' : 'Save version'} <kbd>⇧⌘S</kbd>
       </button>

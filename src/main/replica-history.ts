@@ -49,6 +49,9 @@ export class ReplicaHistory {
   /** A record this process just wrote: known without reading it back. */
   add(name: string, record: ReplicaRecord): void { this.#records.set(name, record) }
 
+  /** Whether this record is among those `arrived()` answers with. Looks at no file. */
+  hasRead(name: string): boolean { return this.#records.has(name) }
+
   /** Told when records read since have changed what `arrived()` answers. Returns the way to stop. */
   onArrived(listener: () => void): () => void {
     this.#listeners.add(listener)

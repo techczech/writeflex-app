@@ -100,6 +100,7 @@ import type { ExportPresetSettings } from '../shared/export-presets'
 import type { ShelfCollectionNode } from '../shared/shelf-collections'
 import type { AttachAddressRequest, SharingDomainsResult, SharingRemovalQuestion, SharingRemoveRequest, SharingResult, SharingSetupStatus } from '../shared/sharing-setup'
 import type { MakeLinkRequest, PieceSharingView, SharingLinkResult } from '../shared/sharing-links'
+import type { CloudAction, CloudFilesView, CloudWaitFacts, SearchCoverage } from '../shared/cloud-files'
 import type { OpenedCounts, SharesListView } from '../shared/sharing-shares-list'
 import type { LimitsActionResult, NotesCounts } from '../shared/sharing-notes'
 import type { PlanAcceptEdits, PlanAcceptResult, PlanProposalView, PlanUndoResult } from '../shared/plan-proposal'
@@ -181,7 +182,14 @@ export type SearchMatch = {
 }
 /** A workspace search result: one match per piece, ranked and capped; `total` counts every matching
  *  piece; `note` is 'literal' when an invalid /regex/ fell back to a literal search. */
-export type SearchResult = { matches: SearchMatch[]; total: number; note?: 'literal'; scope?: SearchScopeCounts }
+export type SearchResult = {
+  matches: SearchMatch[]
+  total: number
+  note?: 'literal'
+  scope?: SearchScopeCounts
+  /** In a cloud folder: how many of the documents had their text searched; the others only their names. */
+  searched?: SearchCoverage
+}
 /** Folder-scoped search (ticket 03): which side `matches` came from, and both piece counts. */
 export type SearchScopeCounts = { folder: string; results: 'folder' | 'everywhere'; inFolder: number; everywhere: number }
 /** The folder focused in this window; `kind` picks the Search switch label. */
@@ -775,6 +783,16 @@ export type WriteFlexApi = {
   /** Keep Mission Control/window-switcher identity in sync with the renderer's document label. */
   setWindowTitle: (title: string) => Promise<void>
   /** Static preload-time fence used only to install the renderer's forced-crash e2e hook. */
+  /** Documents kept only in the cloud of the service (OneDrive) that syncs the vault. */
+  cloudFiles: {
+    get: () => Promise<CloudFilesView | null>
+    hide: () => Promise<void>
+    act: (action: CloudAction) => Promise<void>
+    waiting: () => Promise<CloudWaitFacts>
+    /** The documents on screen that have a cloud: main looks at them more often than at the others. */
+    visible: (root: string, rows: string[]) => Promise<void>
+    onChanged: (fn: (view: CloudFilesView | null) => void) => () => void
+  }
   e2eEnabled: boolean
   /** A test run that wants the real first open (right sidebar closed, Versions first); otherwise a test run keeps the earlier shell (open, Agent first), as before house rule R6. */
   e2eFreshSidebars: boolean
@@ -1784,6 +1802,14 @@ const api: WriteFlexApi = {
     },
   },
   setWindowTitle: (title) => ipcRenderer.invoke('window:set-title', title),
+  cloudFiles: {
+    get: () => ipcRenderer.invoke('cloud-files:get'),
+    hide: () => ipcRenderer.invoke('cloud-files:hide'),
+    act: (action) => ipcRenderer.invoke('cloud-files:act', action),
+    waiting: () => ipcRenderer.invoke('cloud-files:waiting'),
+    visible: (root, rows) => ipcRenderer.invoke('cloud-files:visible', root, rows),
+    onChanged: on<CloudFilesView | null>('cloud-files:changed'),
+  },
   e2eEnabled: process.env.WRITEFLEX_E2E === '1',
   e2eFreshSidebars: process.env.WRITEFLEX_E2E === '1' && process.env.WRITEFLEX_E2E_FRESH_SIDEBARS === '1',
   e2eEarlyKeys: process.env.WRITEFLEX_E2E === '1' ? process.env.WRITEFLEX_E2E_EARLY_KEYS ?? '' : '',

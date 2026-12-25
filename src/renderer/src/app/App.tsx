@@ -7,9 +7,13 @@ import { releaseEarlyChords, stopHoldingEarlyChords } from './early-chords'
 import { nativeEditRoleChord } from './shortcuts'
 import { useLiveMenuChecks } from '../commands/use-menu-command-state'
 import { menuCommands, dispatchMenuCommand, sameMenuModel } from '../commands/menu-model'
+import { needsDocumentText, TEXT_AWAITED } from '../commands/document-text'
 import { createDebouncedPublisher } from '../commands/menu-command-state'
 import type { MenuCommand, MenuFocus } from '../../../shared/command-menu'
 import { NATIVE_MENU_COMMANDS } from '../../../shared/native-menu-commands'
+import { CloudGitLine, DocumentWait } from '../cloud/CloudNotes'
+import { askForCloudFiles, useCloudFiles } from '../cloud/cloud-files-store'
+import { keepStep } from '../../../shared/cloud-files'
 import { SyncPanel, SyncTitleStatus, SyncTabStatus } from '../sync/SyncStatus'
 import { useSyncStatus } from '../sync/use-sync-status'
 import { createHelperSyncAdapter } from '../sync/helper-sync-adapter'
@@ -47,7 +51,7 @@ import type { ReadingRoomWriteRefusal, ReadingRoomWriteResult } from '../../../p
 import { createOutboxSyncRunner, outboxResultAnnouncement } from '../reading-room-sync'
 import { applyReadingRoomSetting } from '../reading-room-settings'
 import { humanReadableError, plainErrorForScreen } from '../error-text'
-import { AlignCenterVertical, Anchor, AudioLines, BookOpen, Bold, CaseLower, CaseSensitive, CaseUpper, Check, ClipboardCopy, ClipboardType, ChevronsDownUp, ChevronsLeft, ChevronsRight, ChevronsUpDown, ChevronLeft, ChevronRight, Columns3, Command, CornerUpLeft, CopyPlus, RemoveFormatting, Code, Download, Eraser, Focus, FileCode, FilePlus2, FoldVertical, FolderTree, Folder, Files as FilesIcon, FileDown, GitCommitHorizontal, Heading, Highlighter, Info, Italic, Keyboard, LayoutPanelLeft, Link, List, ListFilter, LayoutGrid, ListTree, FileText, Columns2, ListOrdered, ListPlus, LocateFixed, Maximize2, Minimize2, MessageSquare, Minus, Moon, Pause, PanelRightOpen, PanelTop, Plus, GitMerge, RefreshCw, Quote, RotateCcw, Save, Scan, Search, Settings, SlidersHorizontal, Sparkles, Square, SquarePen, Star, StickyNote, Sun, Target, Timer, Text, TextCursorInput, TriangleAlert, Volume2, X, Glasses, Lightbulb, Library, Undo2, ArrowUp, ArrowDown, Pin, PinOff, type LucideIcon, Compass, AppWindow, FolderOpen, Rows3, Send, Upload, History, Eye, GitCompare, Pencil, BookOpenCheck, Telescope, ScanLine, BookmarkPlus, BookMarked, Palette } from 'lucide-react'
+import { AlignCenterVertical, Anchor, AudioLines, BookOpen, Bold, CaseLower, CaseSensitive, CaseUpper, Check, ClipboardCopy, ClipboardType, ChevronsDownUp, ChevronsLeft, ChevronsRight, ChevronsUpDown, ChevronLeft, ChevronRight, Cloud, CloudDownload, Columns3, Command, CornerUpLeft, CopyPlus, RemoveFormatting, Code, Download, Eraser, Focus, FileCode, FilePlus2, FoldVertical, FolderTree, Folder, Files as FilesIcon, FileDown, GitCommitHorizontal, Heading, Highlighter, Info, Italic, Keyboard, LayoutPanelLeft, Link, List, ListFilter, LayoutGrid, ListTree, FileText, Columns2, ListOrdered, ListPlus, LocateFixed, Maximize2, Minimize2, MessageSquare, Minus, Moon, Pause, PanelRightOpen, PanelTop, Plus, GitMerge, RefreshCw, Quote, RotateCcw, Save, Scan, Search, Settings, SlidersHorizontal, Sparkles, Square, SquarePen, Star, StickyNote, Sun, Target, Timer, Text, TextCursorInput, TriangleAlert, Volume2, X, Glasses, HardDrive, Lightbulb, Library, Undo2, ArrowUp, ArrowDown, Pin, PinOff, type LucideIcon, Compass, AppWindow, FolderOpen, Rows3, Send, Upload, History, Eye, GitCompare, Pencil, BookOpenCheck, Telescope, ScanLine, BookmarkPlus, BookMarked, Palette } from 'lucide-react'
 import { documentIdentityLabel, Toolbar } from '../components/Toolbar'
 import { ActionBar } from '../components/ActionBar'
 import { filesHeaderSummary } from '../components/files-header-summary'
@@ -344,6 +348,8 @@ const EARLY_CHORD_COMMANDS = ['app.quickOpen', 'app.commandPalette', 'collection
 const OPEN_BOARD_COMMAND = registryCommand('collection.openBoard')
 const ACCEPT_SESSION_COMMAND = registryCommand('writer.acceptSession')
 const EMPTY_ID_SET: ReadonlySet<string> = new Set()
+const UNDO_COMMANDS: ReadonlySet<string> = new Set(['edit.undo', 'edit.redo'])
+const NOT_IN_CLOUD = 'This vault is not in a cloud folder.'
 const REVERT_TO_ACTIVE_COMMAND = registryCommand('change.revertToActive')
 const SEND_ORIGINAL_TO_SCRATCHPAD_COMMAND = registryCommand('change.sendOriginalToScratchpad')
 const ACTION_BAR_COMMAND = registryCommand('view.actionBar')
@@ -483,6 +489,10 @@ Object.assign(COMMAND_ICONS, {
 ['sync.now']: RefreshCw,
 ['sync.check']: RefreshCw,
 ['sync.history']: RefreshCw,
+['cloud.keepOnMac']: CloudDownload,
+['cloud.openApp']: Cloud,
+['cloud.openStorage']: HardDrive,
+['cloud.hideMessage']: X,
 ['view.toggleLeftPane']: LayoutPanelLeft,
 ['view.toggleRightPane']: Columns3,
 ['view.files']: LayoutPanelLeft,
@@ -925,6 +935,12 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
   // once this names the root it bound (vaults 06 review round 2). Again on every change of root.
   useEffect(() => {
     if (listingReady && root !== undefined) void window.writeflex.reportRendererReady(root).catch(() => {})
+  }, [listingReady, root])
+  // The file list is on the screen; its cloud icons follow.
+  useEffect(() => {
+    if (!listingReady || !root) return
+    const frame = requestAnimationFrame(() => setTimeout(askForCloudFiles))
+    return () => cancelAnimationFrame(frame)
   }, [listingReady, root])
   useEffect(() => {
     let live = true
@@ -1393,6 +1409,9 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
   // on disk, so a just-saved bookmark/comment/task re-scans into the folder view without a scope toggle.
   const [savedTick, setSavedTick] = useState(0)
   const readSyncDocument = useCallback(() => editorRef.current?.view()?.state.doc, [])
+  const cloudService = useCloudFiles((cloud) => cloud?.service ?? null)
+  const activeInCloud = useCloudFiles((cloud) => active !== null && (cloud?.away.has(active) ?? false))
+  const cloudMessageShown = useCloudFiles((cloud) => cloud?.note != null)
   const syncStatus = useSyncStatus(root ?? null, dirtyPaths, savedTick, syncAdapter, readSyncDocument, helperComposition.adapter)
   const gitSync = useGitSync(root ?? null, () => tabsRef.current.filter(path => ownerRef.current?.isDirty(path) || unsaved.diskIsUnknown(path)))
   const [syncPopoverOpen, setSyncPopoverOpen] = useState(false)
@@ -1940,6 +1959,15 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
     if (flashTimer.current) clearTimeout(flashTimer.current)
     flashTimer.current = setTimeout(() => setStatus(''), 3200)
   }, [])
+  /** The active document's text is still on its way: the editor holds the document before it, unseen, and nothing
+   *  the person asks for may act on that one. */
+  const textAwaited = useCallback((): boolean => activeRef.current !== null && loadedPath.current !== activeRef.current, [])
+  /** The one check every command that needs the text passes through; true, and said in the status bar, when it may not run. */
+  const refusedWhileAwaited = useCallback((): boolean => {
+    if (!textAwaited()) return false
+    flash(TEXT_AWAITED)
+    return true
+  }, [flash, textAwaited])
   const flashWithAction = useCallback((message: string, action?: FlashAction) => {
     if (!action) { flash(message); return }
     if (flashTimer.current) clearTimeout(flashTimer.current)
@@ -2031,6 +2059,7 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
   // plain text on the clipboard together, and one flavour is exactly what fails in Teams and Word.
   const copyOut = useCallback(
     async (kind: ClipboardKind) => {
+      if (refusedWhileAwaited()) return
       const selection = editorRef.current?.selectedText() ?? null
       const markdown = selection ?? editorRef.current?.currentDoc() ?? ''
       try {
@@ -2043,7 +2072,7 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
         flash(humanReadableError(error, 'Could not copy — the clipboard was left as it was.'))
       }
     },
-    [flash],
+    [flash, refusedWhileAwaited],
   )
 
   const openBoard = useCallback(() => {
@@ -2424,7 +2453,7 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
   }, [flushPaths, owner])
   const newRecordBrowser = useCallback(() => {
     if (active && typeof root === 'string') {
-      if (editorRef.current?.refusedByOlderVersion()) return
+      if (editorRef.current?.refusesEdit()) return
       // The new widget goes in at the caret's line (the engine checks it against the text it writes over).
       const view = editorRef.current?.path() === active ? editorRef.current?.view() : null
       openWorkbench(active, null, view ? view.state.doc.lineAt(view.state.selection.main.head).number : null)
@@ -2437,7 +2466,7 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
     let target: ReturnType<typeof embedTarget> = null
     if (named) target = embedTarget(documentPath, `[Simulation: ${named.rawPath}]`)
     else {
-      const view = editorRef.current?.view()
+      const view = editorRef.current?.path() === documentPath ? editorRef.current?.view() : null
       if (view) target = embedTarget(documentPath, view.state.doc.lineAt(view.state.selection.main.head).text)
     }
     if (!target) { flash('Put the cursor on a record browser to edit it'); return }
@@ -2546,6 +2575,7 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
   useEffect(() => window.writeflex.onChangesChanged(() => void reloadChanges()), [reloadChanges])
 
   const restageAgentNote = useCallback(async (note: AgentObjectNote): Promise<void> => {
+    if (refusedWhileAwaited()) return
     const sourceDocument = activeRef.current
     const point = editorRef.current?.insertionPoint()
     if (!sourceDocument || !point) {
@@ -2559,7 +2589,7 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
     } catch (error) {
       flash(humanReadableError(error, 'Could not restage this agent object'))
     }
-  }, [flash, reloadChanges])
+  }, [flash, refusedWhileAwaited, reloadChanges])
 
   // The Drafting/Reviewing writer-mode domain (per-file mode, debounced ledger flush, the Drafting fold)
   // lives in its own hook; `ledger: window.writeflex` is its one Bridle-facing binding.
@@ -2569,7 +2599,7 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
     modeForFile,
     flushWriterChanges,
     onWriterReviewChanged,
-    changeWriterMode,
+    changeWriterMode: switchWriterMode,
     startNewSession,
     openedAtForFile,
     currentSessionIdForFile,
@@ -2587,6 +2617,8 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
     reloadChanges,
     flash,
   })
+  // It shows or folds the marks in the text on screen, so it waits for that text like every command.
+  const changeWriterMode = useCallback((mode: Parameters<typeof switchWriterMode>[0]): void => { if (!refusedWhileAwaited()) switchWriterMode(mode) }, [refusedWhileAwaited, switchWriterMode])
 
   const reviewSkillChanges = useCallback(() => {
     changeWriterMode('reviewing')
@@ -2960,8 +2992,8 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
     [changes, changesPath, active],
   )
   useEffect(() => {
-    reviewCursorRef.current?.sync(dockChanges, editorRef.current?.currentDoc() ?? '')
-  }, [dockChanges, loadedFile])
+    reviewCursorRef.current?.sync(dockChanges, (active && editorRef.current?.docFor(active)) ?? '')
+  }, [active, dockChanges, loadedFile])
 
   // Changes from outside (command line, locked dock design 2026-10-07): the margin also lists the
   // outside changes of OTHER documents, the ledger's counts, the arrival notice and the writer's
@@ -3243,10 +3275,10 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
   const honouredRevealSerial = useRef<number | null>(null)
   useEffect(() => {
     const change = owedReveal(reviewCursorState, honouredRevealSerial.current, dockChanges)
-    if (!change) return
+    if (!change || textAwaited()) return // owed until its own document is there
     honouredRevealSerial.current = reviewCursorState.revealSerial
     editorRef.current?.revealChange(change)
-  }, [reviewCursorState, dockChanges])
+  }, [reviewCursorState, dockChanges, loadedFile, textAwaited])
 
   // A changes:resolve response can arrive after its changes/suggestions pushes. Re-list both stores
   // after reconciling the returned file, then run the SAME projection used by those pushes. If the
@@ -3510,6 +3542,7 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
         flash('This is a saved version, so the scrap was not inserted. Return to the current text first.')
         return
       }
+      if (editorRef.current?.refusesEdit()) return
       const pos = view.state.selection.main.head
       view.dispatch({ changes: { from: pos, insert: scrap.text }, selection: { anchor: pos + scrap.text.length }, scrollIntoView: true })
       view.focus()
@@ -4064,7 +4097,7 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
     if (!selection.annotation) {
       return { identity, initial, upgrade: Promise.resolve(null) }
     }
-    const title = documentTitle(editorRef.current?.currentDoc() ?? '', path)
+    const title = documentTitle(editorRef.current?.docFor(path) ?? '', path)
     const upgrade = window.writeflex.readingRoom
       .citeSelection({
         annotation: selection.annotation,
@@ -4225,6 +4258,15 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
     }
   }, [])
 
+  // Shown on the buttons and rows once the wait can be seen; the commands themselves refuse from the first moment.
+  const [textDueFor, setTextDueFor] = useState<string | null>(null)
+  useEffect(() => {
+    if (!active || loadedFile === active) return
+    const timer = setTimeout(() => setTextDueFor(active), 300)
+    return () => { clearTimeout(timer); setTextDueFor(null) }
+  }, [active, loadedFile])
+  const awaitingText = textDueFor !== null && textDueFor === active
+
   const moveDocumentFind = useCallback((direction: 1 | -1) => {
     setDocumentFindStatus(editorRef.current?.find(documentFindQuery, direction, documentFindReplacement) ?? { current: 0, total: 0 })
   }, [documentFindQuery, documentFindReplacement])
@@ -4237,6 +4279,17 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
     setDocumentFindReplaceOpen(false)
     editorRef.current?.clearFind()
   }, [])
+  // Find left open over a document still on its way counts nothing, and counts that document's matches once it is there.
+  const findWaited = useRef(false)
+  useEffect(() => {
+    if (awaitingText) {
+      findWaited.current = documentFindOpen
+      if (documentFindOpen) setDocumentFindStatus({ current: 0, total: 0 })
+    } else if (findWaited.current && active && loadedFile === active) {
+      findWaited.current = false
+      if (documentFindOpen) updateDocumentFindQuery(documentFindQuery)
+    }
+  }, [active, awaitingText, documentFindOpen, documentFindQuery, loadedFile, updateDocumentFindQuery])
   const replaceDocumentFind = useCallback((all: boolean) => {
     setDocumentFindStatus(editorRef.current?.replaceFind(documentFindQuery, documentFindReplacement, all) ?? { current: 0, total: 0 })
   }, [documentFindQuery, documentFindReplacement])
@@ -4403,7 +4456,7 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
   }, [])
   // The Place chip (ADR-0043): "Show where I am in the status bar" is on unless switched off. The
   // setting hides the chip only; ⌘K itself never reads it.
-  const place = usePlace(editorRef, active, settingValues[SHOW_PLACE_KEY] !== false)
+  const place = usePlace(editorRef, awaitingText ? null : active, settingValues[SHOW_PLACE_KEY] !== false)
   const onPlaceChip = useCallback(() => pressCommandK(focusEditor), [focusEditor])
   // EVERY palette exit routes through this focus-restoring close — Esc, backdrop, a run command, or a
   // file open. It drops the overlay AND puts the keyboard back somewhere real. Editor commands
@@ -4516,7 +4569,7 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
   const chooseWidget = useCallback((choice: { rawPath: string }): void => {
     closeOverlay()
     const view = editorRef.current?.view()
-    if (view && editorRef.current?.refusedByOlderVersion()) return
+    if (view && editorRef.current?.refusesEdit()) return
     if (view) insertWidgetLine(view, choice.rawPath)
     else focusEditor()
   }, [closeOverlay, focusEditor])
@@ -4528,11 +4581,11 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
   const openCheatSheet = useCallback(() => {
     const element = document.activeElement
     sheetReturnRef.current = element instanceof HTMLElement && element !== document.body ? element : null
-    const view = active ? editorRef.current?.view() ?? null : null
+    const view = active && !textAwaited() ? editorRef.current?.view() ?? null : null
     const row = paneRowFromElement(element)
     setSheetPlace(row ? placeOfRow(row) : row === null || !place ? (view ? placeAt(view.state) : null) : place.place)
     openOverlay('cheatsheet')
-  }, [active, openOverlay, place])
+  }, [active, openOverlay, place, textAwaited])
   const closeCheatSheet = useCallback(() => {
     closeOverlay()
     const element = sheetReturnRef.current
@@ -4543,7 +4596,7 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
   const startExplicitSession = useCallback((request: { durationMinutes: number | null; targetWords: number | null; tick: boolean }) => {
     const path = activeRef.current
     const text = editorRef.current?.currentDoc() ?? '' // the snapshot is of the screen, perhaps an older version
-    if (!path) return
+    if (!path || refusedWhileAwaited()) return // the words counted would be another document's
     void window.writeflex.diary.startSession({
       path,
       words: countUnits(text, { excludeCommentLines: true }).words,
@@ -4561,7 +4614,7 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
       setExplicitSession(result.session)
       closePalette()
     }).catch((error: unknown) => flash(humanReadableError(error, 'Could not start that session.')))
-  }, [closePalette, flash, openSettings])
+  }, [closePalette, flash, openSettings, refusedWhileAwaited])
   const endExplicitSession = useCallback(() => {
     void window.writeflex.diary.endSession().then((session) => {
       setExplicitSession(session)
@@ -4922,6 +4975,7 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
   }, [dismissNameVersion, openPartVersionSheetFor])
   // ⇧⌘S: in a Folio it asks "Whole Folio or this part only?" with the last answer first; elsewhere it is the per-part sheet.
   const requestNameVersion = useCallback(() => {
+    if (refusedWhileAwaited()) return
     dismissNameVersion()
     if (folioSaveGate.current.held() === 'saving') { flash(SAVING_NOW); return }
     void nameVersionChooser.request({
@@ -4938,7 +4992,7 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
         openOverlay('folioSaveChoose')
       },
     })
-  }, [dismissNameVersion, nameVersionChooser, openPartVersionSheetFor, openOverlay, flash, setFolioSave, folioSheetIsUp])
+  }, [refusedWhileAwaited, dismissNameVersion, nameVersionChooser, openPartVersionSheetFor, openOverlay, flash, setFolioSave, folioSheetIsUp])
   // File ▸ Save Folio Version… and the palette entry: straight to the sheet, no question.
   // Folio versions ticket 07: Open Folio Version Read-only opens the version the Versions tab shows. From any other tab it takes the writer to the Versions tab to choose one.
   const versionRead = useAnyVersionRead()
@@ -5193,13 +5247,14 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
       flash(launch.message)
       return
     }
+    if (launch.kind !== 'folder' && refusedWhileAwaited()) return
     const pieceCollectionDir = activeFile === null ? shownCollectionDir ?? ''
       : activeCollectionPath === activeFile ? activeCollectionDir : activeParentDir
     const scope = launch.kind === 'folder'
       ? { activeFile: null, activeCollectionDir: launch.dir, runOnFolder: launch.dir }
       : { activeFile, activeCollectionDir: pieceCollectionDir }
     void launchPaletteSkill(name, scope)
-  }, [active, activeCollectionDir, activeCollectionPath, activeParentDir, closePalette, collectionDir, flash, folderFocus, launchPaletteSkill, paletteSkills, roomTextPath, shownCollectionDir])
+  }, [active, activeCollectionDir, activeCollectionPath, activeParentDir, closePalette, collectionDir, flash, folderFocus, launchPaletteSkill, paletteSkills, refusedWhileAwaited, roomTextPath, shownCollectionDir])
   const openPaletteSkill = useCallback((name: string) => {
     closeOverlay()
     void launchPaletteSkill(name)
@@ -5233,14 +5288,14 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
   // Run an editing StateCommand against the live view, then return focus to it.
   const runEditorCommand = useCallback((command: StateCommand | EditorViewCommand, id?: string) => {
     const view = editorRef.current?.view()
-    if (!view) return
+    if (!view || refusedWhileAwaited()) return
     command(view)
     // An explicit run (the palette, Actions here, a toolbar button) is a run even when the command had
     // nothing to change (Unfold All with nothing folded); the Guide ticks it. Only the editor keymap,
     // where a command that declines lets the key fall through, reports a run when it handled the key.
     if (id) commandRan(id)
     view.focus()
-  }, [])
+  }, [refusedWhileAwaited])
 
   // --- Workspace search tab (Task 14, CH-1) ---
   // Search now lives in the left tabbed pane. Opening it uncollapses the pane, selects Search, and the
@@ -5278,7 +5333,7 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
   const insertArchiveQuote = useCallback((result: ArchiveResult, block: string): boolean => {
     const view = editorRef.current?.view()
     if (!view || !active || active.startsWith("writeflex://")) return false
-    if (editorRef.current?.refusedByOlderVersion()) return false
+    if (editorRef.current?.refusesEdit()) return false
     const spec = archiveQuoteInsert(view.state, block)
     view.dispatch(spec)
     const range = insertedRange(spec)
@@ -5290,7 +5345,7 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
   const insertArchiveLink = useCallback((result: ArchiveResult, link: string): boolean => {
     const view = editorRef.current?.view()
     if (!view || !active || active.startsWith("writeflex://")) return false
-    if (editorRef.current?.refusedByOlderVersion()) return false
+    if (editorRef.current?.refusesEdit()) return false
     view.dispatch(archiveLinkInsert(view.state, link))
     flash(`Linked “${result.title}” · ⌘Z undoes`)
     closeArchiveSearch()
@@ -5688,7 +5743,7 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
     root && active && loadedFile === active && !boardActive && (collectionDir === null || roomTextPath === active)
       && files.some(file => file.path === active) ? active : null
   ), [root, active, loadedFile, boardActive, collectionDir, roomTextPath, files])
-  const activeFileUnavailable = !activeFilePath ? 'Open a document first'
+  const activeFileUnavailable = !activeFilePath ? awaitingText ? TEXT_AWAITED : 'Open a document first'
     : versionRead ? 'Go back to the working draft first' : undefined
   const runActiveFileCommand = useRef<(id: ActiveFileCommand, path: string, filesTarget?: SidebarFocusedRow) => void>(() => {})
   // The Room clears its report as it unmounts, so a closed Room can never leave these commands enabled.
@@ -5753,6 +5808,10 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
       { id: 'sync.now',   disabled: gitSync.view?.result.enabled ? false : syncStatus.reason('syncNow') !== null, run: () => { if (gitSync.view?.result.enabled) void gitSync.call('fetch'); else void syncStatus.run('syncNow') } },
       { id: 'sync.check',   disabled: syncStatus.reason('check') !== null, disabledReason: syncStatus.reason('check') ?? undefined, run: () => { void syncStatus.run('check') } },
       { id: 'sync.history',   disabled: syncStatus.reason('history') !== null, disabledReason: syncStatus.reason('history') ?? undefined, run: () => { void syncStatus.run('history') } },
+      { id: 'cloud.keepOnMac', disabled: cloudService === null, disabledReason: NOT_IN_CLOUD, run: () => { flash(keepStep(root?.split('/').at(-1) ?? '')); void window.writeflex.cloudFiles.act('show') } },
+      { id: 'cloud.openApp', disabled: cloudService === null, disabledReason: NOT_IN_CLOUD, run: () => { void window.writeflex.cloudFiles.act('open-service') } },
+      { id: 'cloud.openStorage', disabled: cloudService === null, disabledReason: NOT_IN_CLOUD, run: () => { void window.writeflex.cloudFiles.act('storage') } },
+      { id: 'cloud.hideMessage', disabled: !cloudMessageShown, disabledReason: 'No message about OneDrive is showing.', run: () => { void window.writeflex.cloudFiles.hide() } },
       { id: 'view.toggleLeftPane', checked: !leftPaneCollapsed, run: toggleLeftPane },
       { id: 'view.toggleRightPane', checked: !rightPaneCollapsed, run: toggleRightPane },
       { id: 'view.files', run: openFilesTab },
@@ -6129,7 +6188,12 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
     // An app row reports its own run through the one notifier; an editor row reports from
     // runEditorCommand, which knows whether the command took effect.
     const reporting = appRows.map((row) => ({ ...row, run: () => { row.run(); commandRan(row.id) } }))
-    return [...editorRows, ...reporting].map((row): AppCommand => {
+    // Every route to a command (palette, action bar, app shortcut, app menu, Actions here) runs one of these rows.
+    const rows = [...editorRows, ...reporting].map((row) => !needsDocumentText(row.id) ? row : {
+      ...row, ...(awaitingText ? { disabled: true, disabledReason: TEXT_AWAITED } : {}),
+      run: () => { if (!refusedWhileAwaited()) row.run() },
+    })
+    return rows.map((row): AppCommand => {
       const registered = registryCommand(row.id)
       const keywords = registered.keywords
       const override = shortcutOverrides[row.id]
@@ -6138,6 +6202,7 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
       return { ...presented, keys: override === '' ? undefined : override }
     })
   }, [
+    awaitingText, refusedWhileAwaited,
     settingValues, theme, fixedLine, roomTextPath, root, active, activeFilePath, activeFileUnavailable, typewriterOn, viewMode, focusMode, lineOverlay, distractionFree, hideStrikes, hideInserts,
     leftPaneCollapsed, rightPaneCollapsed, actionBarVisible, marginHidden, contextCounted,
     shownTitleConflict,
@@ -6206,7 +6271,7 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
     runEditorCommand,
     openFilesTab,
     openSyncTab,
-    syncStatus.run, syncStatus.reason, syncStatus.commandState, gitSync.call, gitSync.view?.result.enabled, gitSync.view?.experimentalOff,
+    root, cloudService, cloudMessageShown, syncStatus.run, syncStatus.reason, syncStatus.commandState, gitSync.call, gitSync.view?.result.enabled, gitSync.view?.experimentalOff,
     toggleLeftPane,
     toggleRightPane,
     toggleActionBar,
@@ -6307,10 +6372,10 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
   // app has no runnable command for is dropped rather than drawn dead (action-bar-commands.ts).
   const actionBarGroups = useMemo(() => {
     const runnable = new Map<string, RunnableCommand>(
-      paletteCommandList.map((row) => [row.id, { label: row.label, keys: row.keys, icon: row.icon, disabled: row.disabled, run: row.run }]),
+      paletteCommandList.map((row) => [row.id, { label: row.label, keys: row.keys, icon: row.icon, disabled: row.disabled || (awaitingText && UNDO_COMMANDS.has(row.id)), run: row.run }]),
     )
     return resolveActionBarItems(actionBarItems, runnable, { reviewing: writerMode === 'reviewing' })
-  }, [actionBarItems, paletteCommandList, writerMode])
+  }, [actionBarItems, paletteCommandList, writerMode, awaitingText])
   // The configure sheet's left list IS the palette's list — "every command the app can do" has one
   // meaning in this app, and it is the one ⇧⌘P already shows. It goes through `configureCommands`,
   // which resolves each icon the way the BAR resolves it, so a row in the sheet and the button it
@@ -6370,7 +6435,7 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
   publishMenuRef.current = () => {
     if (!menuMounted.current) return
     const state = editorRef.current?.view()?.state
-    const commands = menuCommands([...paletteCommandList, ...targetMenuRows()], shortcutOverrides, state, Boolean(active && (collectionDir === null || roomTextRef.current !== null)), liveMenuChecks)
+    const commands = menuCommands([...paletteCommandList, ...targetMenuRows()], shortcutOverrides, state, Boolean(active && !textAwaited() && (collectionDir === null || roomTextRef.current !== null)), liveMenuChecks)
     const activeElement = document.activeElement
     const focus: MenuFocus = activeElement?.closest('.cm-content[contenteditable="true"]') ? 'editor'
       : activeElement instanceof HTMLElement && (activeElement.matches('input, textarea') || activeElement.isContentEditable) ? 'plain-text-field' : 'other'
@@ -6403,7 +6468,8 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
   const menuDispatchRef = useRef<(id: string) => void>(() => {})
   menuDispatchRef.current = id => {
     // A menu or native-key run is not a palette run: it never touches the palette's Recent list.
-    dispatchMenuCommand(id, [...paletteCommandList, ...targetMenuRows()], editorRef.current?.view()?.state, Boolean(active && (collectionDir === null || roomTextRef.current !== null)), row => row.run(), command => runEditorCommand(command.run!, command.id))
+    if (needsDocumentText(id) && refusedWhileAwaited()) return
+    dispatchMenuCommand(id, [...paletteCommandList, ...targetMenuRows()], editorRef.current?.view()?.state, Boolean(active && !textAwaited() && (collectionDir === null || roomTextRef.current !== null)), row => row.run(), command => runEditorCommand(command.run!, command.id))
     // A native checkbox toggles before its click; restore live state even if a final guard refused.
     lastMenuModel.current = null
     publishMenuRef.current()
@@ -6470,17 +6536,25 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
   const appChordIndexRef = useRef<Map<string, () => void>>(new Map())
   // ⌫ chords the app table dispatches (eventToChord leaves ⌫ to the places that own it): ⇧⌘⌫ Decline all (ticket 04).
   const backspaceChordIndexRef = useRef<Map<string, () => void>>(new Map())
+  // The editor's own chords while the document is awaited: the editor cannot have the keyboard to refuse them itself.
+  const refusedEditorChordsRef = useRef<ReadonlySet<string>>(EMPTY_ID_SET)
   useEffect(() => {
     const index = new Map<string, () => void>()
     const backspace = new Map<string, () => void>()
     const collectionChords = new Set<string>()
+    const refused = new Set<string>()
     for (const row of paletteCommandList) {
       if (LEDGER_EXCLUDED.has(row.id)) continue
       // Existing physical zoom keys also accept unshifted = and Option-produced characters.
       if (NATIVE_MENU_COMMANDS.some(c => c.id === row.id && 'keyAliases' in c) && shortcutOverrides[row.id] === undefined) continue
-      if (row.disabled) continue
+      const refusesNow = awaitingText && needsDocumentText(row.id) // its shortcut says why nothing happened
+      if (row.disabled && !refusesNow) continue
       const registryEntry = commandRegistry.find((command) => command.id === row.id)
-      if (registryEntry?.run && !APP_DISPATCHED_EDITOR_IDS.has(row.id)) continue // editor keymap owns it
+      if (registryEntry?.run && !APP_DISPATCHED_EDITOR_IDS.has(row.id)) { // editor keymap owns it
+        const chord = refusesNow && resolveChord(row.id, shortcutOverrides)
+        if (chord) refused.add(canonicalChord(chord))
+        continue
+      }
       if (registryEntry?.keysPlaceBound && isActiveFileCommand(row.id) && shortcutOverrides[row.id] === undefined) continue
       const chord = resolveChord(row.id, shortcutOverrides)
       if (!chord) continue
@@ -6493,7 +6567,8 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
     collectionChordsRef.current = collectionChords
     appChordIndexRef.current = index
     backspaceChordIndexRef.current = backspace
-  }, [paletteCommandList, shortcutOverrides, toggleSearch])
+    refusedEditorChordsRef.current = refused
+  }, [awaitingText, paletteCommandList, shortcutOverrides, toggleSearch])
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent): void {
       if (shortcutCaptureActive.current) return
@@ -6511,7 +6586,10 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
       if (archiveSearchOpenRef.current && (e.target as Element | null)?.closest?.('.archive-dock')
         && !paneChord && !paletteChord && chord !== resolveChord('archive.search', shortcutOverrides)) return
       const run = chord === backspace ? backspaceChordIndexRef.current.get(chord) : appChordIndexRef.current.get(chord)
-      if (!run) return
+      if (!run) {
+        if (refusedEditorChordsRef.current.has(chord) && !(e.target as Element | null)?.closest?.('input, textarea, select, [contenteditable="true"]') && refusedWhileAwaited()) e.preventDefault()
+        return
+      }
       // The room's Text and Split panes are the editor: its line-move keys must reach CodeMirror,
       // rather than being prevented here and then refused as running-order moves by the room.
       if (roomTextRef.current !== null && (e.target as Element | null)?.closest?.('.cm-editor')
@@ -6653,14 +6731,6 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
     const frame = requestAnimationFrame(() => { void window.writeflex.reportTextShown?.(root).catch(() => {}) })
     return () => cancelAnimationFrame(frame)
   }, [textShown, root])
-  // A document still being downloaded says so. One on this Mac is shown before the line would be.
-  const noticeShown = active !== null && externalDiskNotices.has(active)
-  const [waitingForText, setWaitingForText] = useState<string | null>(null)
-  useEffect(() => {
-    if (!active || loadedFile === active || noticeShown) return
-    const timer = setTimeout(() => setWaitingForText(active), 300)
-    return () => { clearTimeout(timer); setWaitingForText(null) }
-  }, [active, loadedFile, noticeShown])
 
   const previousEditorCommit = useRef<{ active: string | null; loaded: string | null } | null>(null)
   const alternateReader = historicalActive || compareActive || readingVersionNow !== null || sharingPageOpen || sharesListOpen
@@ -6819,11 +6889,11 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
   // snapshot it as a returnable point. Saving itself is automatic, so this is the deliberate "mark this
   // point" gesture — labelled Checkpoint in the File menu and cheat-sheet.
   const save = useCallback(async () => {
-    if (!active || loadedPath.current !== active) return
+    if (!active || refusedWhileAwaited()) return
     if (!finishEdit(active)) return
     const recorded = await checkpointPath(active, false)
     if (recorded !== null) flash(recorded ? 'Saved to disk · checkpoint kept in history' : 'Saved')
-  }, [active, checkpointPath, finishEdit, flash])
+  }, [active, checkpointPath, finishEdit, flash, refusedWhileAwaited])
 
   // Flush any pending auto-save when the writer switches tabs (the buffer just left is written before it
   // stops being active — savePath then reads it from EditorPane's cache) or blurs the window.
@@ -6876,7 +6946,9 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
     return flushUntilClean({
       unsaved: () => {
         if (!editorIsPresent()) return []
-        if (activeRef.current && !finishEdit(activeRef.current)) refusedEdit = activeRef.current
+        // The document the editor holds: not the active one while that one's text is still on its way.
+        const held = editorRef.current?.path()
+        if (held && !finishEdit(held)) refusedEdit = held
         return unsaved.pending()
       },
       save: async (path) => {
@@ -7167,7 +7239,7 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
       if (turnBackUndo.current && turnBackUndo.current.root === root && collectionDir === turnBackUndo.current.dir && !document.activeElement?.closest('input, textarea, [contenteditable="true"], .cm-editor')) { undoTurnBack(); return }
       if (document.activeElement?.closest('[data-folio-details]')) return
       if (document.activeElement?.closest('.cm-editor')) runEditorCommand(undo)
-      else document.execCommand('undo')
+      else if (document.activeElement?.closest('input, textarea, [contenteditable="true"]') || !refusedWhileAwaited()) document.execCommand('undo')
       return
     }
     if (document.activeElement?.closest('input, textarea, [contenteditable="true"]') && !document.activeElement?.closest('.cm-editor')) document.execCommand('redo')
@@ -7232,10 +7304,10 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
       if (overlayOpenRef.current) return
       if (inFilesPane && !e.shiftKey && !e.altKey && e.code === 'KeyF') return
       if (!e.shiftKey && !e.altKey && e.code === 'KeyF') {
-        e.preventDefault(); setDocumentFindOpen(true); return
+        e.preventDefault(); if (!documentFindOpen && refusedWhileAwaited()) return; setDocumentFindOpen(true); return
       }
       if (!e.shiftKey && e.altKey && e.code === 'KeyF') {
-        e.preventDefault(); setDocumentFindOpen(true); setDocumentFindReplaceOpen((open) => !open); return
+        e.preventDefault(); if (!documentFindOpen && refusedWhileAwaited()) return; setDocumentFindOpen(true); setDocumentFindReplaceOpen((open) => !open); return
       }
       if (!e.altKey && e.code === 'KeyG') {
         if (!documentFindOpen) return
@@ -7245,7 +7317,7 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
     }
     window.addEventListener('keydown', onKeyDown, true)
     return () => window.removeEventListener('keydown', onKeyDown, true)
-  }, [closeDocumentFind, documentFindOpen, moveDocumentFind, overlayOpenRef, collectionDir, overlayActive])
+  }, [closeDocumentFind, documentFindOpen, moveDocumentFind, overlayOpenRef, collectionDir, overlayActive, refusedWhileAwaited])
 
   // ⌘, opens the Settings window (the frame's Settings… command; the menu shows the chord but does not
   // register it, so this window's key handler runs it). Deliberately NOT behind the overlay guard: it
@@ -8957,7 +9029,7 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
                 </RoomBinderSwitch>
               </div>
               <div className={leftTab === 'sync' ? 'pane-view active' : 'pane-view hidden'} role="tabpanel" aria-label="Sync">
-                {gitSync.view && (gitSync.view.gitFolder || gitSync.view.result.enabled) ? <><GitPanel controller={gitSync} modifiedAt={tabModifiedAt} open={open} />{syncStatus.input.availability === 'ready' && <details><summary>Backup receipts</summary><SyncPanel controller={syncStatus} selectedPath={active} label="Backup receipts" /></details>}</> : <SyncPanel controller={syncStatus} selectedPath={active} />}
+                {gitSync.view && (gitSync.view.gitFolder || gitSync.view.result.enabled) ? <>{!gitSync.view.result.enabled && <CloudGitLine />}<GitPanel controller={gitSync} modifiedAt={tabModifiedAt} open={open} />{syncStatus.input.availability === 'ready' && <details><summary>Backup receipts</summary><SyncPanel controller={syncStatus} selectedPath={active} label="Backup receipts" /></details>}</> : <SyncPanel controller={syncStatus} selectedPath={active} />}
               </div>
               <div className={leftTab === 'search' ? 'pane-view active' : 'pane-view hidden'} role="tabpanel" aria-label="Search vault">
                 <SearchPanel onOpenHit={(match) => { jumpToMatch(match); noteOpenSource(match.path, 'search') }} onClose={closeSearch} focus={folderFocus} filePaths={searchFilePaths} key={root} />
@@ -9164,7 +9236,7 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
               )}
             </div>
           )}
-          {activeExternalDiskNotice && !historicalView && (
+          {activeExternalDiskNotice && !historicalView && !(activeInCloud && loadedFile !== active && activeExternalDiskNotice.kind === 'unavailable') && (
             <div className={`external-change-banner${activeExternalDiskNotice.kind === 'removed' ? ' removed' : ''}`} role="status" aria-live="polite">
               <TriangleAlert className="icon" aria-hidden="true" />
               <span className="external-change-copy">
@@ -9215,7 +9287,8 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
               }}
             />
           )}
-          {waitingForText !== null && waitingForText === active && !historicalView && <div className="cv-empty" role="status">Loading file…</div>}
+          {/* A document still being downloaded says so. One on this Mac is shown before the line would be. */}
+          {awaitingText && !activeExternalDiskNotice && !historicalView && !activeInCloud && <div className="cv-empty" role="status">Loading file…</div>}
           <SkillProvenanceBelt skill={activeSkillForPath(paletteSkills, root, active)} />
           <ReadAloudBar
             state={playerState}
@@ -9235,6 +9308,9 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
             onInsertWidget={insertWidget}
             ref={editorRef}
             hasDocument={active !== null && loadedFile === active}
+            textAwaited={active !== null && loadedFile !== active}
+            waitingPage={cloudService !== null && active !== null && loadedFile !== active && !historicalView && <DocumentWait key={active} path={active}
+              failed={activeExternalDiskNotice?.kind === 'unavailable'} retry={() => activateDocument(active, activeExternalDiskNotice)} />}
             folioPlace={active !== null && collectionDir === null && !distractionFree ? shownFolioPlace : null}
             onOpenFolioPlan={openFolioPlan}
             onOpenFolioPiece={open}
@@ -9562,7 +9638,7 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
               dir={railDir}
               name={collectionName ?? workspaceName ?? 'Vault'}
               activePath={railActivePath}
-              activeContent={railActivePath ? editorRef.current?.currentDoc() ?? snapshot?.docText ?? null : null}
+              activeContent={railActivePath ? editorRef.current?.docFor(railActivePath) ?? (snapshot?.path === railActivePath ? snapshot.docText : null) : null}
               onClose={dismissRail}
               onOpenPiece={open}
               onQueryContext={updateQueryInsertionContext}
@@ -9743,6 +9819,7 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
                       onRenameVersion={renameVersion}
                       onReturnToCurrent={exitHistoricalView}
                       onSaveVersion={requestNameVersion}
+                      textAwaited={awaitingText}
                       saveAsksScope={cueDir !== null}
                     />
                     <div className="comments-lane" aria-hidden="true" />
@@ -9979,6 +10056,7 @@ export default function App({ syncAdapter }: { syncAdapter?: SyncAdapter } = {})
         editorPath={() => loadedPath.current ?? active}
         // A saved Folio version open read-only is not the current text either: the Scratchpad inserts nothing into the working draft behind it (ticket 10).
         editable={() => !historicalActiveRef.current && !anyVersionRead()}
+        awaited={textAwaited}
         suspended={workbenchActive}
         liveKey={historicalActive}
         say={(message, action) => flashWithAction(message, action ? { ...action, kind: 'scratchpad' } : undefined)}

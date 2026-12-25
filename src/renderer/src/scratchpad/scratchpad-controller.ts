@@ -26,6 +26,8 @@ export type ControllerPorts = {
    *  action may select, capture or write in the hidden editor. Asked again after every await, so an
    *  action started before the suspension cannot land in the covered editor either. */
   suspended?: () => boolean
+  /** The active document's text is still on its way: the editor holds the one before it, unseen. */
+  awaited?: () => boolean
 }
 
 export type CutOutcome = 'cut' | 'cut-recorded-as-copy' | 'kept-as-copy' | 'failed' | 'nothing'
@@ -38,16 +40,19 @@ const describe = (markdown: string): string => {
 let useCounter = 0
 const newUseId = (): string => `u_${Date.now().toString(36)}${(useCounter++).toString(36)}${Math.random().toString(36).slice(2, 6)}`
 
+export const SCRATCHPAD_AWAITED = 'This document has not loaded yet, so the Scratchpad did nothing.'
 const READ_ONLY = 'This is a saved version, not the current text, so the Scratchpad did not change it. Return to the current text first.'
 export const SCRATCHPAD_SUSPENDED = 'The Scratchpad is paused while the widget workbench is open, so nothing was changed in the covered text. Go back to the document to use it.'
 
 export function createScratchpadController(ports: ControllerPorts) {
   const where = () => ({ view: ports.view(), root: ports.root(), path: ports.activePath() })
   const suspended = (): boolean => ports.suspended?.() ?? false
-  /** Why this editor must not be written now, naming the suspension when that is the cause. */
-  const notWritable = (): string => (suspended() ? SCRATCHPAD_SUSPENDED : READ_ONLY)
+  /** Why the document in front of the writer cannot be used at all now, or null. */
+  const covered = (): string | null => (suspended() ? SCRATCHPAD_SUSPENDED : ports.awaited?.() ? SCRATCHPAD_AWAITED : null)
+  /** Why this editor must not be written now. */
+  const notWritable = (): string => covered() ?? READ_ONLY
   /** The live editable document is in front of the writer now (asked again after every await). */
-  const writable = (view: EditorPort | null): view is EditorPort => !!view && !suspended() && writableState(view.state) && (ports.editable?.() ?? true)
+  const writable = (view: EditorPort | null): view is EditorPort => !!view && covered() === null && writableState(view.state) && (ports.editable?.() ?? true)
   const unchanged = (then: ReturnType<typeof where>): boolean => {
     const now = where()
     return now.view === then.view && now.root === then.root && now.path === then.path
@@ -60,7 +65,7 @@ export function createScratchpadController(ports: ControllerPorts) {
    * Selection only: nothing is captured or written until Send a copy or Cut is pressed.
    */
   function selectSection(): boolean {
-    if (suspended()) { ports.say(SCRATCHPAD_SUSPENDED); return false }
+    if (covered()) { ports.say(notWritable()); return false }
     const then = where()
     if (!then.view || !then.path) { ports.say('Open a document first.'); return false }
     if (!writable(then.view)) { ports.say('This is a saved version, so nothing was selected for the Scratchpad. Return to the current text first.'); return false }
@@ -70,7 +75,7 @@ export function createScratchpadController(ports: ControllerPorts) {
   }
 
   async function sendCopy(): Promise<'copied' | 'failed' | 'nothing'> {
-    if (suspended()) { ports.say(SCRATCHPAD_SUSPENDED); return 'nothing' }
+    if (covered()) { ports.say(notWritable()); return 'nothing' }
     const then = where()
     if (!then.view || !then.root || !then.path) { ports.say('Open a document and select text first.'); return 'nothing' }
     // A saved version's words are not the current document's; sending them would credit the wrong source.

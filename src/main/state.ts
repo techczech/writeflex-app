@@ -20,6 +20,7 @@ import { randomUUID } from 'node:crypto'
 import { recordMainProcessDiagnostic } from './shutdown'
 import type { RequestInboxWatch } from './request-inbox-watch'
 import type { SyncReplicaSession } from './sync-replica-session'
+import type { CloudFiles } from './cloud-files'
 
 export type WindowState = {
   collectionPageActive?: boolean
@@ -35,6 +36,8 @@ export type WindowState = {
   /** Replica versions and sync-copy reconciliation, when this window's Collection is in a synced folder
    *  (OneDrive: sync-replica-session.ts); null otherwise. Disposed (pending save versions kept) on rebind/close. */
   syncReplicas?: SyncReplicaSession | null
+  /** Which documents are only in OneDrive's cloud (cloud-files.ts); null when the Collection is not in a cloud folder. */
+  cloudFiles?: CloudFiles | null
   /** Readers' notes collected into this Collection's ledger (0.24 ticket 07). */
   /** Readers' notes in, and (ticket 08) outcomes and replies back: `look` runs one look now. */
   readerNotes: { dispose(): void; look?(): Promise<void> } | null
@@ -231,6 +234,8 @@ export function registerWindow(window: BrowserWindow): WindowState {
     void state.requestInbox?.dispose()
     if (state.syncReplicas) trackPendingDisposal(state.syncReplicas.dispose())
     state.syncReplicas = null
+    if (state.cloudFiles) trackPendingDisposal(state.cloudFiles.dispose())
+    state.cloudFiles = null
     state.readerNotes?.dispose()
     state.readerNotes = null
     state.requestInbox = null

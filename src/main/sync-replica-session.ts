@@ -36,6 +36,7 @@
  * version into the synced store; a text not written there stays in local recovery for the next open.
  */
 import { isSyncedLocation } from './sync-location'
+import type { ReplicaHistory } from './replica-history'
 import { replicaHistoryFor, REPLICA_DIR, REPLICA_SNAPSHOT_PREFIX, replicaVersionsFor, sha256Hex, wasPublishedByThisApp, type ReplicaVersions } from './replica-versions'
 import type { HistoryRoute } from './workspace-watcher'
 import { localRecoveryBytes, localRecoveryVersions, ReplicaSaveCycles, withinGrace } from './replica-save-cycles'
@@ -79,6 +80,7 @@ const isDocument = (path: string): boolean => /\.(?:md|markdown|mdx)$/i.test(pat
 
 export class SyncReplicaSession {
   readonly store: ReplicaVersions
+  readonly history: ReplicaHistory
   readonly cycles: ReplicaSaveCycles
   #running: Promise<ReconcileReport | null> | null = null
   #again: Set<string> | 'all' | null = null
@@ -120,7 +122,8 @@ export class SyncReplicaSession {
     })
     // Records another computer wrote may be online-only: the Versions list shows what has been read and is
     // listed again as more of them arrive.
-    this.#stopListening = replicaHistoryFor(workspace.root).onArrived(() => { if (!this.#closing) this.events.versionsChanged?.() })
+    this.history = replicaHistoryFor(workspace.root)
+    this.#stopListening = this.history.onArrived(() => { if (!this.#closing) this.events.versionsChanged?.() })
   }
 
   /** Whether the session still accepts work. */

@@ -85,7 +85,7 @@ export const FOLIO_WRITERS: ReadonlySet<string> = new Set([
  *  removes nor makes a file or folder, nor commits a write by a route of its own. */
 export const FOLIO_READERS: ReadonlySet<PropertyKey> = new Set<PropertyKey>([
   // Instance fields (not on the prototype).
-  'root', 'searchIndex', 'onWriteNotice', 'onDocumentWritten',
+  'root', 'searchIndex', 'cloud', 'onWriteNotice', 'onDocumentWritten',
   // Paths and their judgement.
   'absolute', 'relative', 'isVisiblePath', 'classifyPath', 'assertDocumentPath', 'renameTarget',
   // Reads and listings.
