@@ -33,6 +33,7 @@ import { BridleAuth, createModelService, scriptedSessionFactory, SnapshotStore, 
 import { registerWriteFlexAuth } from './auth'
 import { settingsWindowOnlyAuth } from './auth-guard'
 import { fetchLinkTitle } from './fetch-title'
+import { openCloudFiles, registerCloudFilesIpc } from './cloud-files-ipc'
 import { allStates, focusFile, notifyWindowReleased, onWindowReleased, pageListens, stateForSender, setQuitting, trackPendingDisposal, type WindowState } from './state'
 import { duringRestartHold } from './restart-holds'
 import { saveReceiptPort } from './backup-helper/save-port'
@@ -879,10 +880,13 @@ export function registerIpc(
     if (!state.versions) throw new Error('No Version journal for this window (open a Workspace first).')
     return state.versions
   }
-  const workspaceState = async (state: WindowState) =>
-    state.workspace
-      ? { root: state.workspace.root, ...(await state.workspace.listFilesAndFolders()), assetBaseUrl: `wf-asset://${state.assetToken}` }
-      : { root: null, files: [], folders: [], assetBaseUrl: null }
+  const workspaceState = async (state: WindowState) => {
+    const { workspace, cloudFiles } = state
+    if (!workspace) return { root: null, files: [], folders: [], assetBaseUrl: null }
+    const listing = await workspace.listFilesAndFolders()
+    cloudFiles?.listed(listing.files)
+    return { root: workspace.root, ...listing, assetBaseUrl: `wf-asset://${state.assetToken}` }
+  }
   const agentState = async (state: WindowState) => {
     // `catalogue` is the shared full registry (for naming a signed-out selection, M7); `models`
     // stays credential-filtered (the select's options). Present in both branches — Settings can
@@ -2264,11 +2268,13 @@ export function registerIpc(
     try { path = fileMutationPath(raw, 'the document path') } catch { return { kind: 'unavailable' } }
     const bound = state.bindGeneration
     const reading = readEditorFile(workspace, path)
+    state.cloudFiles?.opening(path)
     const result = await (state.textFirst?.reading(reading) ?? reading)
     if (state.bindGeneration !== bound || state.workspace !== workspace) return { kind: 'stale' }
     if (result.kind === 'read') {
       state.workspaceWatcher?.noteRead(result.file.path, result.content, async () =>
         (await workspace.readFile(path)).content)
+      state.cloudFiles?.read(result.file.path)
     }
     return result
   })
@@ -2681,6 +2687,7 @@ export function registerIpc(
     sender: state.window.webContents.id, root: state.workspace.root,
     send: (request) => sendSafe(state, 'scratchpad:read-buffers', request),
   }] : []))
+  registerCloudFilesIpc(ipcMain)
   registerScratchpadIpc(ipcMain, {
     // The optional-source service reads the two Settings switches live from this store; its
     // onChange subscription kills outstanding result handles the moment a switch moves.
@@ -4019,10 +4026,8 @@ export async function bindWorkspace(
   if (previousWorkspace) clearFolioDeclarations(previousWorkspace.root)
   // The Collection left behind hears of no more changes: save its search cache now, not minutes later.
   void previousWorkspace?.searchIndex.close()
-  state.workspace = withFolioTitleIdentity(new Workspace(root, {
-    searchCacheDir: join(app.getPath('userData'), 'search-index'),
-    areaImageJournal,
-  }), {
+  const storage = new Workspace(root, { searchCacheDir: join(app.getPath('userData'), 'search-index'), areaImageJournal })
+  state.workspace = withFolioTitleIdentity(storage, {
     beforeIndexWrite: async path => { if (state.agent) await state.agent.checkpointFile(path) },
     onLinked: result => {
       // A title write links only its own file; it does not complete the whole-Folio opening migration.
@@ -4106,6 +4111,7 @@ export async function bindWorkspace(
     report: (event, details) => { void recordMainProcessDiagnostic(event, { root: workspace.root, ...details }) },
   }, { recoveryDir: replicaRecoveryDir(app.getPath('userData')) })
   const replicas = state.syncReplicas
+  storage.cloud = openCloudFiles(state, root, replicas, e2eHooksAllowed() ? process.env.WRITEFLEX_E2E_CLOUD : undefined)
   onceTextIsShown(() => void replicas?.reconcile())
   // With "watch outside changes" off, the watcher made above was none: a OneDrive Collection still gets its
   // arrivals-only watcher.

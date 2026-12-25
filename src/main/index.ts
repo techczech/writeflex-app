@@ -1,5 +1,6 @@
 import { installQuitTrace } from './quit-trace'
 import { HISTORY_APPROVAL_BASENAME } from '../backup-helper/history-approvals'
+import { lookAtCloudSoon } from './cloud-files-ipc'
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, powerMonitor, protocol, shell } from 'electron'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -700,7 +701,7 @@ if (!app.requestSingleInstanceLock()) {
       void exampleCollection.current().then((now) => { if (now !== before) buildMenu() })
     }
     manager.refreshMenu()
-    app.on('browser-window-focus', (_event, window) => { noteFocusedWindow(window); updateCollectionMenu() })
+    app.on('browser-window-focus', (_event, window) => { noteFocusedWindow(window); updateCollectionMenu(); lookAtCloudSoon(window) })
     app.on('browser-window-blur', updateCollectionMenu)
     app.on('browser-window-created', (_event, window) => {
       window.once('closed', updateCollectionMenu)

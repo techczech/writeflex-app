@@ -51,7 +51,7 @@ export function SyncPanel({ controller, selectedPath, label = 'Vault sync' }: { 
     <header className={`sync-head ${p.tone}`}>
       <div className="sync-heading"><i className={`sync-dot ${p.tone}`} aria-hidden="true" />{p.heading}</div>
       <p>{p.description}</p>
-      <div className="sync-actions"><Action controller={controller} action="syncNow">{input.connection === 'offline' ? 'Try again' : 'Sync now'}</Action><span>{p.checked} · Automatic backup is {input.automatic === null ? 'unknown' : input.automatic ? 'on' : 'off'}</span></div>
+      {p.service === undefined && <div className="sync-actions"><Action controller={controller} action="syncNow">{input.connection === 'offline' ? 'Try again' : 'Sync now'}</Action><span>{p.checked} · Automatic backup is {input.automatic === null ? 'unknown' : input.automatic ? 'on' : 'off'}</span></div>}
     </header>
     {controller.coverageExplanation && <details className="sync-coverage"><summary>What this does not cover</summary><p>{controller.coverageExplanation}</p></details>}
     {error && <p role="alert" className="sync-error">{error}</p>}
@@ -67,7 +67,7 @@ export function SyncPanel({ controller, selectedPath, label = 'Vault sync' }: { 
         </div>)}
       </section>)}
       {p.unchangedDocuments !== null && p.unchangedDocuments > 0 && <h3 className="sync-unchanged">{p.unchangedDocuments} up to date</h3>}
-      {!p.groups.length && <p className="sync-empty">{input.availability === 'ready' ? 'No document changes reported.' : 'Document sync status is not available yet.'}</p>}
+      {!p.groups.length && p.service === undefined && <p className="sync-empty">{input.availability === 'ready' ? 'No document changes reported.' : 'Document sync status is not available yet.'}</p>}
     </div>
   </section>
 }
@@ -83,10 +83,10 @@ export function SyncTitleStatus({ controller, onOpenSync, open, onOpenChange }: 
     return () => document.removeEventListener('pointerdown', outside)
   }, [open, onOpenChange])
   return <div className="sync-title-status" ref={ref}>
-    <span className="sync-announcement" role="status" aria-live="polite">{controller.error ? 'Sync status could not be read' : syncAnnouncement(controller.input)}</span>
+    <span className="sync-announcement" role="status" aria-live="polite">{controller.error ? 'Sync status could not be read' : p.service !== undefined ? p.label : syncAnnouncement(controller.input)}</span>
     <button type="button" className={`sync-status-button ${p.tone}`} aria-label={`Sync status: ${p.label}`} title="Sync status" aria-haspopup="dialog" aria-expanded={open} onClick={() => onOpenChange(!open)}><i className={`sync-dot ${p.tone}`} aria-hidden="true" /><span className="sync-label">{p.label}</span></button>
-    {open && <div className="sync-popover" tabIndex={-1} role="dialog" aria-label="Sync status"><strong>{p.label}</strong>{p.summary && <p>{p.summary}</p>}<p>{p.facts.local}</p><p>{p.facts.backup}</p><p>{p.facts.branch}</p>{controller.coverageExplanation && <p className="sync-coverage">{controller.coverageExplanation}</p>}{controller.error && <p role="alert">{controller.error}</p>}
-      <div className="sync-actions"><Action controller={controller} action="syncNow">Sync now</Action><Action controller={controller} action="check">Check</Action><Action controller={controller} action="history">History</Action></div>
+    {open && <div className="sync-popover" tabIndex={-1} role="dialog" aria-label="Sync status"><strong>{p.label}</strong>{p.summary && <p>{p.summary}</p>}{p.service !== undefined ? <p>{p.description}</p> : <><p>{p.facts.local}</p><p>{p.facts.backup}</p><p>{p.facts.branch}</p></>}{controller.coverageExplanation && <p className="sync-coverage">{controller.coverageExplanation}</p>}{controller.error && <p role="alert">{controller.error}</p>}
+      {p.service === undefined && <div className="sync-actions"><Action controller={controller} action="syncNow">Sync now</Action><Action controller={controller} action="check">Check</Action><Action controller={controller} action="history">History</Action></div>}
       <button type="button" className="sync-open" onClick={() => { onOpenChange(false); onOpenSync() }}>Open Sync</button>
     </div>}
   </div>

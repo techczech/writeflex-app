@@ -4,11 +4,15 @@ import type { KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { ChevronLeft } from 'lucide-react'
 import type { FolderFocus, SearchMatch } from '../../../preload'
 import { createSequencer, scopeLabel } from '../search-hits'
+import { CloudSearchNote } from '../cloud/CloudNotes'
+import { onCloudArrivals } from '../cloud/cloud-files-store'
 import { SearchExcerpt, SearchResultList, type SearchResults } from './SearchResultList'
 
 /** Debounce for the live search: long enough that a fast typist fires one workspace read, not one
  *  per keystroke; short enough to feel immediate. The sequencer below still guards the race. */
 const SEARCH_DEBOUNCE_MS = 160
+/** Documents arrive from the cloud many at a time: the search is repeated once for those of this long. */
+const ARRIVALS_MS = 1_000
 
 type SearchPanelProps = {
   /** Open the hit: App opens the tab, places the caret, and selects the match (jump-to-match). */
@@ -24,6 +28,10 @@ type SearchPanelProps = {
 
 type ScopeSide = 'folder' | 'everywhere'
 type SearchIdentity = { query: string; folder: string | null; side: ScopeSide; filePaths?: string }
+const search = (identity: SearchIdentity): Promise<SearchOutcome> => (identity.folder
+  ? window.writeflex.searchWorkspace(identity.query, { scope: { folder: identity.folder, results: identity.side } })
+  : window.writeflex.searchWorkspace(identity.query)
+).then((result) => ({ results: { ...result, query: identity.query } }), (err: unknown) => ({ error: err instanceof Error ? err.message : String(err) }))
 type SearchOutcome = { results: SearchResults; error?: never } | { error: string; results?: never }
 
 /**
@@ -76,19 +84,36 @@ export default function SearchPanel({ onOpenHit, onClose, focus = null, filePath
       setSelected(0)
     }
     const handle = setTimeout(() => {
-      const searching = identity.folder
-        ? window.writeflex.searchWorkspace(identity.query, { scope: { folder: identity.folder, results: identity.side } })
-        : window.writeflex.searchWorkspace(identity.query)
-      void searching.then(
-        (result) => accept({ results: { ...result, query: identity.query } }),
-        (err: unknown) => accept({ error: err instanceof Error ? err.message : String(err) }),
-      )
+      void search(identity).then(accept)
     }, SEARCH_DEBOUNCE_MS)
     return () => {
       clearTimeout(handle)
       sequencer.begin()
     }
   }, [identity])
+
+  // Documents this search could not read have arrived: ask again, with its rows and the highlighted one kept meanwhile.
+  const incomplete = results?.searched !== undefined && results.searched.read < results.searched.documents
+  const highlighted = useRef<string | undefined>(undefined)
+  highlighted.current = selectedHit?.path
+  useEffect(() => {
+    if (!incomplete) return
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const leave = onCloudArrivals(() => {
+      timer ??= setTimeout(() => {
+        timer = undefined
+        const sequencer = sequencerRef.current
+        const seq = sequencer.begin()
+        void search(identity).then((outcome) => {
+          if (!sequencer.isCurrent(seq) || !outcome.results) return
+          const path = highlighted.current
+          setReply({ identity, outcome })
+          setSelected(Math.max(0, outcome.results.matches.findIndex((match) => match.path === path)))
+        })
+      }, ARRIVALS_MS)
+    })
+    return () => { clearTimeout(timer); leave() }
+  }, [identity, incomplete])
 
   // Keep the highlighted hit scrolled into view as arrows move it past the fold.
   useEffect(() => {
@@ -172,9 +197,12 @@ export default function SearchPanel({ onOpenHit, onClose, focus = null, filePath
         ) : !current.results ? (
           <div className="search-empty">Search failed: {current.error}</div>
         ) : current.results.matches.length === 0 ? (
-          <div className="search-empty">
-            No matches for <span className="search-q">{current.results.query}</span>.
-          </div>
+          <>
+            <div className="search-empty">
+              No matches for <span className="search-q">{current.results.query}</span>.
+            </div>
+            <CloudSearchNote searched={current.results.searched} />
+          </>
         ) : (
           <SearchResultList
             results={current.results}

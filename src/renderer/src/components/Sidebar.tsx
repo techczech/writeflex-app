@@ -48,6 +48,7 @@ import type { ActionRow } from '../commands/actions-here'
 import { BinPopover, MoveFolderPicker } from './file-menu'
 import { ActionsHere } from './ActionsHere'
 import { WorkspaceReadProblem } from './WorkspaceReadProblem'
+import { CloudFilesNote, CloudIcon } from '../cloud/CloudNotes'
 import { placeOfRow } from '../commands/place'
 
 type NameRefusal = { problem: string }
@@ -1021,6 +1022,8 @@ function SidebarView({
     if (renaming && !renaming.isNew && renaming.key === node.path) return renameRow('file', depth, node.name, node.path)
     const active = node.path === activePath
     const rowTip = vaultTipFor(node)
+    // One mark fits in the gutter, and a sync mark comes first.
+    const marked = Boolean(syncMarks && syncMarkFor(syncMarks, node.path)?.mark)
     return (
       <button
         key={node.path}
@@ -1049,13 +1052,14 @@ function SidebarView({
           setDropDir(null)
         }}
       >
-        <span className="gtr">{syncMark(node.path)}</span>
+        <span className="gtr">{syncMark(node.path)}{!marked && <CloudIcon path={node.path} />}</span>
         {glyphFor(node)}
         <span className="flex-name">{node.label ?? node.name}{hasFilter && <span className="file-result-path">{node.path.includes('/') ? node.path.slice(0, node.path.lastIndexOf('/')) : 'Vault root'}</span>}</span>
         {hasFilter && hiddenByView(node.path) && <span className="file-hidden-tag" data-testid="file-hidden-tag" title="Hidden by Writing only; shown here because a search includes everything">hidden</span>}
         <ChecklistProgressChip path={node.path} progress={checklistProgress} />
         {(waitingCounts?.[node.path] ?? 0) > 0 && <span className="wait-count" data-waiting-count={waitingCounts![node.path]} title={`${waitingCounts![node.path]} waiting for review`} aria-label={`${waitingCounts![node.path]} waiting for review`}><MessagesSquare className="icon" aria-hidden="true" />{waitingCounts![node.path]}</span>}
         {node.path.split('/').includes('agent-notes') && <Sparkles className="agent-provenance" aria-label="Agent-authored Piece" />}
+        {marked && <CloudIcon path={node.path} />}
         {!isVault && <StarButton path={node.path} on={favSet.has(node.path)} onToggle={onToggleFavourite} />}
         {pinButton(node.path, node.label ?? node.name, true, 'file')}
       </button>
@@ -1376,7 +1380,7 @@ function SidebarView({
                     </>
                   ) : (
                     <>
-                      {!isDocument && <span className="cnt">{row.countText}</span>}
+                      {isDocument ? <CloudIcon path={row.path} /> : <span className="cnt">{row.countText}</span>}
                       {row.unpinnable && (
                         <button
                           type="button"
@@ -1636,6 +1640,7 @@ function SidebarView({
                     <span className="gtr" aria-hidden="true" />
                     <StarButton path={file.path} on onToggle={onToggleFavourite} />
                     <span className="flex-name">{file.name}</span>
+                    <CloudIcon path={file.path} />
                     {syncMark(file.path, false, true)}
                   </button>
                 ))}
@@ -1645,6 +1650,7 @@ function SidebarView({
       </div>
       </div>
 
+      <CloudFilesNote />
       <div className="side-foot">
         <button
           className="tbtn"

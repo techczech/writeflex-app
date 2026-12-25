@@ -31,6 +31,10 @@
  * request or by a later one that took its place. If the index closes first they reject (SearchIndexClosed),
  * so nobody takes a part of the texts for all of them.
  *
+ * LEAVING AWAY. A request with `leaveAway` (search and the checklist chips, in a cloud folder) never makes this
+ * Mac fetch a document: one found to be only in the cloud is neither read nor waited for, and `get` has no
+ * entry for it unless its text was read before. A reader that does fetch is not disturbed by such a request.
+ *
  * THE PER-FILE FACTS CACHE (0.24.1). The same entries serve every listing that derives facts from a
  * file — Collection pieces, the agent's Digest, wikilink candidates, the vault index — so a file is
  * read once and its facts derived once per (path, mtime, size), whoever asks first:
@@ -67,7 +71,7 @@ export type SearchIndexEntry = {
   derived?: Map<string, unknown>
 }
 /** The listing shape the index needs to decide freshness — a subset of Workspace's MarkdownFile. */
-export type IndexableFile = { path: string; modifiedAt: number; size: number }
+export type IndexableFile = { path: string; modifiedAt: number; size: number; /** Only in the cloud: `refresh` forgets an older text and does not read it. */ away?: boolean }
 
 /** After a change, wait for this much quiet before saving, so one burst is one save. */
 const CACHE_QUIET_MS = 750
@@ -90,8 +94,9 @@ export class SearchIndexClosed extends Error {
   constructor() { super('This Collection was closed before all its documents were read.') }
 }
 
-/** A document to read. `started`: its read is under way, and may already hold an earlier text. */
-type Wanted = IndexableFile & { started: boolean }
+/** A document to read. `started`: its read is under way, and may already hold an earlier text. `leaveAway`: nobody
+ *  who asked for it wants it fetched from the cloud. */
+type Wanted = IndexableFile & { started: boolean; leaveAway: boolean }
 /** Someone waiting for `paths`; those before `at` have been read. */
 type Waiter = { paths: string[]; at: number; resolve: () => void; reject: (error: Error) => void }
 type CacheLocation = { root: string; dir: string; saveIntervalMs?: number }
@@ -127,7 +132,8 @@ export class SearchIndex {
   reads = 0
 
   constructor(
-    private readonly read: (path: string) => Promise<string>,
+    /** With `leaveAway` it refuses a file that is not on this Mac at that moment. */
+    private readonly read: (path: string, leaveAway: boolean) => Promise<string>,
     private readonly tagsOf: (content: string) => string[],
     /** Whether a file's bytes are known not to be on this Mac, so that reading it waits for a download. */
     private readonly onlineOnly: (path: string) => boolean = () => false,
@@ -349,7 +355,7 @@ export class SearchIndex {
    * forgotten here. After this resolves, `current(file)` answers for every named file that could
    * be read.
    */
-  async ensure(files: readonly IndexableFile[], listed?: ReadonlySet<string>): Promise<void> {
+  async ensure(files: readonly IndexableFile[], listed?: ReadonlySet<string>, leaveAway = false): Promise<void> {
     await this.#load()
     let removed = false
     if (listed) {
@@ -364,7 +370,7 @@ export class SearchIndex {
     }
     const stale = files.filter((file) => this.#needsRead(file))
     for (const file of files) this.#retained.add(file.path)
-    await this.#read(stale)
+    await this.#read(stale, leaveAway)
     if (removed || stale.length) this.#scheduleSnapshot()
   }
 
@@ -372,13 +378,13 @@ export class SearchIndex {
    * Bring the cache in line with a listing: re-read stale or missing files, forget files that have
    * gone. After this resolves, `get(path)` answers for every listed path that could be read.
    */
-  async refresh(files: readonly IndexableFile[]): Promise<void> {
+  async refresh(files: readonly IndexableFile[], leaveAway = false): Promise<void> {
     await this.#load()
     const listed = new Set<string>()
     const stale: IndexableFile[] = []
     for (const file of files) {
       listed.add(file.path)
-      if (this.#needsRead(file)) stale.push(file)
+      if (this.#needsRead(file)) { if (file.away) this.#leave(file.path); else stale.push(file) }
     }
     let removed = false
     for (const path of this.#entries.keys()) {
@@ -388,14 +394,33 @@ export class SearchIndex {
     if (this.#unchecked) for (const path of this.#unchecked.keys()) {
       if (!listed.has(path) && isPathInSearchScope(path)) removed = this.#unchecked.delete(path) || removed
     }
-    await this.#read(stale)
+    await this.#read(stale, leaveAway)
     if (removed || stale.length) this.#scheduleSnapshot()
+  }
+
+  /** A document that is not to be fetched: an older text is forgotten, and so is a read that waits only for
+   *  requests like this one. */
+  #leave(path: string): void {
+    const pending = this.#pendingReads.get(path)
+    if (pending?.leaveAway && !pending.started) this.#forget(path)
+    this.#entries.delete(path)
   }
 
   /** Read files into the cache, each when it gets a slot; a file that cannot be read is dropped. Resolves when
    *  none of them is still to be read. */
-  async #read(stale: readonly IndexableFile[]): Promise<void> {
-    if (stale.length === 0) return
+  async #read(files: readonly IndexableFile[], leaveAway: boolean): Promise<void> {
+    if (files.length === 0) return
+    if (this.#closed) throw new SearchIndexClosed()
+    let slice = performance.now()
+    // Waits only when it is due: even a finished promise would let another request take its turn between two files.
+    const breathe = (): Promise<void> | undefined => performance.now() - slice > LOOK_SLICE_MS ? nextTurn().then(() => { slice = performance.now() }) : undefined
+    const stale = leaveAway ? [] : files
+    if (leaveAway) for (const file of files) {
+      const due = breathe()
+      if (due) await due
+      if (this.onlineOnly(file.path)) this.#leave(file.path)
+      else (stale as IndexableFile[]).push(file)
+    }
     if (this.#closed) throw new SearchIndexClosed()
     const queued: Wanted[] = []
     for (const { path, modifiedAt, size } of stale) {
@@ -403,20 +428,21 @@ export class SearchIndex {
       if (pending && !pending.started) { // the read to come serves this request too
         pending.modifiedAt = modifiedAt
         pending.size = size
+        pending.leaveAway &&= leaveAway
         queued.push(pending)
         continue
       }
       // A read under way may hold an earlier text: its answer is dropped, and the document read again.
-      const wanted = { path, modifiedAt, size, started: false }
+      const wanted = { path, modifiedAt, size, started: false, leaveAway: leaveAway && (pending?.leaveAway ?? true) }
       this.#pendingReads.set(path, wanted)
       queued.push(wanted)
     }
-    let slice = performance.now()
     for (const wanted of queued) {
-      if (performance.now() - slice > LOOK_SLICE_MS) { await nextTurn(); slice = performance.now() }
+      const due = breathe()
+      if (due) await due
       if (this.#pendingReads.get(wanted.path) !== wanted || wanted.started) continue
       // Looked at again for a read that waits already: its file may have arrived on this Mac since, or left it.
-      const away = this.onlineOnly(wanted.path)
+      const away = !leaveAway && this.onlineOnly(wanted.path) // with `leaveAway`, just found to be here
       const [queue, other] = away ? [this.#queuedAway, this.#queuedLocal] : [this.#queuedLocal, this.#queuedAway]
       other.delete(wanted)
       queue.add(wanted)
@@ -457,10 +483,10 @@ export class SearchIndex {
     let text: Pick<SearchIndexEntry, 'content' | 'tags'> | undefined
     try {
       this.reads += 1
-      const content = await this.read(file.path)
+      const content = await this.read(file.path, file.leaveAway)
       if (this.#pendingReads.get(file.path) === file) text = { content, tags: this.tagsOf(content) }
     } catch {
-      // The file may have vanished between listing and reading.
+      // The file may have vanished, or left this Mac, between listing and reading.
     }
     if (this.#pendingReads.get(file.path) !== file) return
     this.#pendingReads.delete(file.path)

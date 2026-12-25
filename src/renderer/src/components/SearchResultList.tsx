@@ -1,9 +1,11 @@
 import type { SearchMatch, SearchScopeCounts } from '../../../preload'
+import type { SearchCoverage } from '../../../shared/cloud-files'
+import { CloudSearchNote } from '../cloud/CloudNotes'
 import { capNote, markSegments, piecesLabel } from '../search-hits'
 
 /** Matches and the query that PRODUCED them, kept in one state slot so a hit's offsets and the
  *  echoed query text can never be paired with a different search (the M1 stale-race lesson). */
-export type SearchResults = { query: string; matches: SearchMatch[]; total: number; note?: 'literal'; scope?: SearchScopeCounts }
+export type SearchResults = { query: string; matches: SearchMatch[]; total: number; note?: 'literal'; scope?: SearchScopeCounts; searched?: SearchCoverage }
 
 export function pathParts(path: string): { name: string; folder: string } {
   const slash = path.lastIndexOf('/')
@@ -73,6 +75,7 @@ export function SearchResultList({ results, selected, onHover, onOpen, folderBas
         {piecesLabel(results.total)} for <span className="search-q">{results.query}</span>
         {results.note === 'literal' && <span className="search-note">literal</span>}
       </div>
+      <CloudSearchNote searched={results.searched} />
       {results.matches.map((match, index) => {
         const parts = pathParts(match.path)
         const name = parts.name

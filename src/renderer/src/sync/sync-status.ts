@@ -46,6 +46,8 @@ export type SyncPresentation = {
   facts: { local: string; backup: string; branch: string }
   groups: { id: string; label: string; rows: SyncRow[] }[]
   marks: ReadonlyMap<string, SyncRow>
+  /** The cloud service that syncs this vault when WriteFlex does not: there is nothing here to set up or check. */
+  service?: string
 }
 export const sameSyncView = (a: SyncView, b: SyncView): boolean =>
   a.vaultId === b.vaultId && a.epoch === b.epoch && a.revision === b.revision

@@ -1,5 +1,31 @@
 # Changelog
 
+## [0.29.0-alpha.20] — 2026-12-25
+
+If your vault is in a OneDrive folder on a Mac, some documents may be only in the OneDrive cloud, not synced to this computer. WriteFlex now shows you which ones, and tells you when it is waiting for one.
+
+### Added
+- A cloud icon marks each document in Files that is only in the OneDrive cloud, not synced to this computer.
+- A message below the file list appears when more than a tenth of your documents are missing here. It says how many, how much space they need, and how to keep the whole vault on this Mac. It also tells you when documents that were here have left, and when the disk is nearly full. You can hide it.
+- If a document takes more than a second to arrive, you see a page that says so. It also tells you if OneDrive is not open or your Mac is offline. You can work in other documents meanwhile.
+- When many documents are missing, Search says how many it could read. It finds the others by name only, and does not download them. It searches again when they arrive.
+- The Versions tab says when more than a tenth of the saved versions are missing here. The Sync tab says when the vault is in your OneDrive folder.
+- There are four new commands in the command palette: **Keep the vault on this Mac…**, **Open OneDrive**, **Open Storage settings** and **Hide the OneDrive message**.
+
+### Fixed
+- While a document was still loading, some commands could change the document you had open before it. Now they do nothing until the text is there, and say so.
+- Words typed in an open table, diagram, code or metadata box were lost if you went by keyboard to a document that was still in the cloud and then quit. WriteFlex now saves them.
+
+**Before you update from alpha.18 or earlier:** press **Done** in any open table, diagram, code or metadata box. Those versions lose the words in an open box when you update.
+
+### Known limits
+- We tested this with imitation files only, not with a real OneDrive download. If something looks wrong with your own OneDrive folder, please tell us.
+- WriteFlex recognises only OneDrive, and only on a Mac. It says nothing about iCloud Drive or other services.
+- Opening a vault still reads every document, so OneDrive downloads the missing ones. Opening the page of a folder reads the documents in it. The file list and Search do not.
+- If you quit while a document is still arriving, WriteFlex may not close until it is there.
+- In one of our 17 test runs, WriteFlex had not closed 30 seconds after it was asked to quit. The documents were intact just before that; we did not check them again afterwards. We do not know the cause yet. If this happens to you, please tell us.
+- WriteFlex cannot use some edits, for example a table with everything deleted. It then tells you and stops the first time you save, close or quit. If you close again without changing the edit, or switch to another open tab, that edit is lost.
+
 ## [0.29.0-alpha.19] — 2026-12-24
 
 ### Fixed

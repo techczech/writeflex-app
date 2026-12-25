@@ -12,7 +12,7 @@ import { ScratchpadPanel, type ScratchpadPanelCommands } from '../components/scr
 import type { Placement, ScratchPlace } from '../components/scratchpad/ScratchpadParts'
 import { ScratchpadSelectionBubble } from './ScratchpadSelectionBubble'
 import { readFolioOpenParts } from '../components/FolioOpenButton'
-import { createScratchpadController, SCRATCHPAD_SUSPENDED } from './scratchpad-controller'
+import { createScratchpadController, SCRATCHPAD_AWAITED, SCRATCHPAD_SUSPENDED } from './scratchpad-controller'
 import { useScratchpadInventory } from './useScratchpadInventory'
 import { assetStillCurrent } from '../../../shared/scratchpad-inventory'
 import { writerReviewRemovedSpans } from '../editor/writer-review'
@@ -47,7 +47,7 @@ export type ScratchpadHostApi = {
 type Say = (message: string, action?: { label: string; run: () => void }) => void
 
 export function ScratchpadHost({
-  api, root, activePath, assetBaseUrl, view, say, dockSlot, dockVisible, railOpen, openDock, editorPath, editable, suspended = false, liveKey, buffer, owned, navigate, partName = defaultPartName, externalSources = null, onOpenSettings, onModeChange,
+  api, root, activePath, assetBaseUrl, view, say, dockSlot, dockVisible, railOpen, openDock, editorPath, editable, awaited, suspended = false, liveKey, buffer, owned, navigate, partName = defaultPartName, externalSources = null, onOpenSettings, onModeChange,
 }: {
   /** The editor shows the live document (not a saved version or a past session); see the controller.
    *  Inventory buffers are RAW editor text plus excluded old-role spans (the one coordinate contract). */
@@ -55,6 +55,8 @@ export function ScratchpadHost({
   owned: (path: string) => boolean
   navigate: (path: string) => void
   editable?: () => boolean
+  /** The active document's text is still on its way (see the controller). */
+  awaited?: () => boolean
   /** The widget workbench covers the ordinary editor: the Scratchpad (pill, panel, bubble, dock)
    *  is not rendered or reachable, its layout/selection/groups are kept as they stand, and no
    *  Scratchpad action may target the covered editor. */
@@ -98,10 +100,10 @@ export function ScratchpadHost({
   const selectedRef = useRef<string | null>(null)
   const panelCommands = useRef<ScratchpadPanelCommands | null>(null)
 
-  const live = useRef({ root, activePath, view, say, partName: displayPartName, editorPath, editable, suspended, navigate })
-  live.current = { root, activePath, view, say, partName: displayPartName, editorPath, editable, suspended, navigate }
+  const live = useRef({ root, activePath, view, say, partName: displayPartName, editorPath, editable, awaited, suspended, navigate })
+  live.current = { root, activePath, view, say, partName: displayPartName, editorPath, editable, awaited, suspended, navigate }
   /** The covered editor is never a Scratchpad target: suspended counts as not editable here too. */
-  const editorUsable = (): boolean => !live.current.suspended && (live.current.editable?.() ?? true)
+  const editorUsable = (): boolean => !live.current.suspended && !live.current.awaited?.() && (live.current.editable?.() ?? true)
   const controller = useMemo(() => createScratchpadController({
     bridge,
     view: () => live.current.view(),
@@ -111,6 +113,7 @@ export function ScratchpadHost({
     partName: (path) => live.current.partName(path),
     editable: () => live.current.editable?.() ?? true,
     suspended: () => live.current.suspended,
+    awaited: () => live.current.awaited?.() ?? false,
   }), [bridge])
 
   // A document shown afresh: uses this window recorded there whose anchors are gone no longer hold their
@@ -125,7 +128,7 @@ export function ScratchpadHost({
   }, [root, activePath, liveKey, controller])
 
   const show = useCallback(async (item: ScratchItem) => {
-    if (!root || !editorUsable()) { say(live.current.suspended ? SCRATCHPAD_SUSPENDED : 'Return to the current text before showing a Scratchpad source.'); return }
+    if (!root || !editorUsable()) { say(live.current.suspended ? SCRATCHPAD_SUSPENDED : live.current.awaited?.() ? SCRATCHPAD_AWAITED : 'Return to the current text before showing a Scratchpad source.'); return }
     if (item.document) {
       const current = await bridge.inventory({ root, activePath: item.origin.path, scope: 'part' })
       if (live.current.root !== root || live.current.suspended) return

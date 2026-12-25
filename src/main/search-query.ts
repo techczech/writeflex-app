@@ -33,6 +33,8 @@ export type PieceHit = {
  *   `matchLine`  — same-line semantics: the whole query holds on this one line (the pre-2026-09
  *                  behaviour; a quoted phrase is always same-line).
  *   `matchName`  — ranking rule 1: the file's name or its title contains every term.
+ *   `matchNameAlone` — for a file whose text is not known: the whole query on its name (any term in OR
+ *                  mode, and no negative term). Never with a `tag:`, which cannot be known.
  *   `matchTags`  — the frontmatter-tag filter. `usesLines`/`usesTags` tell search which passes run;
  *   `hasTerms`   — false for a tag-driven query with no positive term (nothing to mark or rank on).
  */
@@ -46,6 +48,7 @@ export type Matcher = {
   matchLine(line: string): LineHit | null
   matchPiece(lines: readonly string[]): PieceHit | null
   matchName(name: string, title: string): boolean
+  matchNameAlone(name: string): boolean
 }
 
 /** One positive or negative term: every non-overlapping span of it on a line. */
@@ -196,7 +199,7 @@ export function parseQuery(raw: string): Matcher {
   const q = raw.trim()
   const inert: Matcher = {
     usesLines: false, usesTags: false, hasTerms: false, tagTerms: [],
-    matchTags: () => true, matchLine: () => null, matchPiece: () => null, matchName: () => false,
+    matchTags: () => true, matchLine: () => null, matchPiece: () => null, matchName: () => false, matchNameAlone: () => false,
   }
   if (!q) return inert
 
@@ -283,6 +286,11 @@ export function parseQuery(raw: string): Matcher {
         return positives.every((term) => term.spans(text, lower).length > 0)
       }
       return holdsEvery(nameText(name)) || holdsEvery(title)
+    },
+    matchNameAlone: (name) => {
+      if (!hasTerms || usesTags) return false
+      const perTerm = scan(nameText(name))
+      return perTerm !== null && satisfied(perTerm.filter((spans) => spans.length > 0).length)
     },
   }
 }

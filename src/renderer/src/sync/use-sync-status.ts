@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { cloudSyncBody, cloudSyncHeading, cloudSyncLabel } from '../../../shared/cloud-files'
+import { useCloudFiles } from '../cloud/cloud-files-store'
 import { onEditorUpdate } from '../editor/setup'
 import { canonicalSyncPath, nextSyncBoundary, presentSync, SyncSession, type SyncAction, type SyncAdapter, type SyncDocument, type SyncInput, type SyncOperation, type SyncPresentation, type SyncSubscription } from './sync-status'
 
@@ -161,7 +163,14 @@ export function useSyncDisplay(controller: SyncStatusController): SyncPresentati
     const timer = setTimeout(() => setNow(Date.now()), Math.min(Math.max(1, next - Date.now()), 2_147_483_647))
     return () => clearTimeout(timer)
   }, [controller.input, now])
-  return useMemo(() => decorateSync(presentSync(controller.input, Date.now()), controller.stale, controller.busy,
-    controller.presentation.label.startsWith('Sync status unknown')), [controller, now])
+  const service = useCloudFiles((cloud) => cloud?.service ?? null)
+  return useMemo(() => {
+    const shown = decorateSync(presentSync(controller.input, Date.now()), controller.stale, controller.busy, controller.presentation.label.startsWith('Sync status unknown'))
+    return service !== null && controller.input.availability === 'unconfigured' ? syncedByService(shown, service) : shown
+  }, [controller, now, service])
+}
+/** A vault in OneDrive is synced, only not by WriteFlex. */
+export function syncedByService(p: SyncPresentation, service: string): SyncPresentation {
+  return { ...p, service, label: cloudSyncLabel(service), heading: cloudSyncHeading(service), summary: '', description: cloudSyncBody(service) }
 }
 export type SyncStatusController = ReturnType<typeof useSyncStatus>
